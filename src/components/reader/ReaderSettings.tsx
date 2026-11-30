@@ -279,12 +279,13 @@ export function ReaderSettings({
                 )}
               </div>
             ) : (
-              <div className={styles.modeRow} aria-label={isFixed ? 'Fixed-layout document' : 'Reading modes'}>
+              <div className={`${styles.modeRow} ${format === 'pdf' ? styles.modeRowPdf : ''}`} role="group" aria-label="Reading modes">
                 <button
                   className={`${styles.modeBtn} ${
                     settings.readingMode === 'scroll' ? styles.modeBtnActive : ''
                   }`}
                   onClick={() => onUpdate({ readingMode: 'scroll' })}
+                  aria-pressed={settings.readingMode === 'scroll'}
                   type="button"
                 >
                   <Scroll size={18} />
@@ -296,6 +297,7 @@ export function ReaderSettings({
                       settings.readingMode === 'horizontal' ? styles.modeBtnActive : ''
                     }`}
                     onClick={() => onUpdate({ readingMode: 'horizontal' })}
+                    aria-pressed={settings.readingMode === 'horizontal'}
                     type="button"
                   >
                     <MoveHorizontal size={18} />
@@ -308,6 +310,7 @@ export function ReaderSettings({
                       settings.readingMode === 'paginated' ? styles.modeBtnActive : ''
                     }`}
                     onClick={() => onUpdate({ readingMode: 'paginated' })}
+                    aria-pressed={settings.readingMode === 'paginated'}
                     type="button"
                   >
                     <BookOpen size={18} />
@@ -323,6 +326,7 @@ export function ReaderSettings({
                       : ''
                   }`}
                   onClick={() => onUpdate({ readingMode: 'vertical' })}
+                  aria-pressed={settings.readingMode === 'vertical' || (format === 'epub' && settings.readingMode === 'paginated')}
                   disabled={!canDoubleSided}
                   title={!canDoubleSided ? 'Double-sided spreads are unavailable for this format.' : undefined}
                   type="button"

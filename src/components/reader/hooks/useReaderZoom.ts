@@ -15,6 +15,7 @@ import {
   type DjvuReaderHandle,
   type ImageReaderHandle,
 } from '../../../formats';
+import { findLeadingPage } from '../../../formats/engines/visible-page';
 
 export const MIN_READER_ZOOM = 0.5;
 export const MAX_READER_ZOOM = 3;
@@ -105,16 +106,16 @@ export function useReaderZoom({
   const touchZoomFrameRef = useRef<number | null>(null);
   const lastTouchZoomAtRef = useRef(0);
 
-  const captureZoomAnchor = useCallback((clientX?: number, clientY?: number) => {
+  const captureZoomAnchor = useCallback((clientX?: number, clientY?: number, useCenter = false) => {
     const stage = readerStageRef.current;
     const viewport = stage?.querySelector<HTMLElement>('[data-reader-viewport]');
     if (!stage || !viewport) return undefined;
 
     const viewportRect = viewport.getBoundingClientRect();
-    const x = clientX === undefined
+    const x = useCenter || clientX === undefined
       ? viewportRect.left + viewportRect.width / 2
       : clientX;
-    const y = clientY === undefined
+    const y = useCenter || clientY === undefined
       ? viewportRect.top + viewportRect.height / 2
       : clientY;
     const viewportX = Math.max(0, Math.min(viewport.clientWidth, x - viewportRect.left));
@@ -134,7 +135,14 @@ export function useReaderZoom({
       ? flowElement.getBoundingClientRect()
       : undefined;
     let page = hitPage && stage.contains(hitPage) ? hitPage : null;
-    if (!page && viewport) {
+    const horizontalPdf = viewport.dataset.readerViewport === 'pdf-horizontal-scroll';
+    const pdfStack = !page && (horizontalPdf || viewport.dataset.readerViewport === 'pdf-vertical-scroll')
+      ? viewport.querySelector<HTMLElement>('[data-pdf-page-stack]')
+      : null;
+    if (pdfStack) {
+      page = (findLeadingPage(pdfStack.children, (rect) => horizontalPdf ? rect.right >= x : rect.bottom >= y)
+        ?? pdfStack.lastElementChild) as HTMLElement | null;
+    } else if (!page) {
       const pages = Array.from(viewport.querySelectorAll<HTMLElement>('[data-pdf-page], [data-cbz-page], [data-djvu-page], [data-image-page]'));
       for (const p of pages) {
         const rect = p.getBoundingClientRect();
@@ -187,10 +195,14 @@ export function useReaderZoom({
     } satisfies ReaderZoomAnchor;
   }, [readerStageRef, sourceFormat]);
 
-  const updateZoom = useCallback((nextZoom: number, fixedLayout: boolean, anchor?: ReaderZoomAnchor) => {
+  const updateZoom = useCallback((nextZoom: number, point: { x: number; y: number } | undefined, useCenter: boolean) => {
     if (Math.abs(nextZoom - readerZoomRef.current) < 1e-7) return;
     readerZoomRef.current = nextZoom;
-    if (!fixedLayout) {
+    const pdfReader = sourceFormat === 'pdf' ? previewRefs?.pdfReaderRef?.current : null;
+    const pdfViewport = pdfReader ? readerStageRef.current?.querySelector('[data-reader-viewport^="pdf-"]') : null;
+    const captureAnchor = () => captureZoomAnchor(point?.x, point?.y, useCenter);
+    const anchor = pdfViewport ? undefined : captureAnchor();
+    if (!isFixedLayout(sourceFormat)) {
       if (anchor) {
         pdfZoomAnchorRef.current = anchor;
         setZoomAnchor(anchor);
@@ -207,14 +219,23 @@ export function useReaderZoom({
       return;
     }
 
-    if (anchor) pdfZoomAnchorRef.current = anchor;
-    const activeAnchor = pdfZoomAnchorRef.current ?? captureZoomAnchor();
-    if (activeAnchor) {
-      pdfZoomAnchorRef.current = activeAnchor;
-      previewRefs?.pdfReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
-      previewRefs?.cbzReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
-      previewRefs?.djvuReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
-      previewRefs?.imageReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
+    if (pdfReader && pdfViewport) {
+      // During the gesture, the preview only needs a position in the viewport.
+      // Resolve the page and its coordinates once, from the final preview.
+      const rect = !useCenter && point ? pdfViewport.getBoundingClientRect() : undefined;
+      pdfReader.previewZoom(nextZoom, rect && point ? {
+        viewportX: point.x - rect.left,
+        viewportY: point.y - rect.top,
+      } : undefined);
+    } else {
+      const activeAnchor = anchor ?? pdfZoomAnchorRef.current ?? captureZoomAnchor();
+      if (activeAnchor) {
+        pdfZoomAnchorRef.current = activeAnchor;
+        previewRefs?.pdfReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
+        previewRefs?.cbzReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
+        previewRefs?.djvuReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
+        previewRefs?.imageReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
+      }
     }
     if (zoomLabelRef.current) {
       const percent = Math.round(nextZoom * 100);
@@ -226,40 +247,26 @@ export function useReaderZoom({
       window.clearTimeout(pdfZoomCommitTimerRef.current);
     }
     pdfZoomCommitTimerRef.current = window.setTimeout(() => {
-      setZoomAnchor(pdfZoomAnchorRef.current);
+      const settledAnchor = pdfViewport ? captureAnchor() : pdfZoomAnchorRef.current;
+      pdfZoomAnchorRef.current = settledAnchor;
+      setZoomAnchor(settledAnchor);
       setReaderZoom(readerZoomRef.current);
       pdfZoomCommitTimerRef.current = null;
     }, 120);
-  }, [captureZoomAnchor, previewRefs, sourceFormat]);
+  }, [captureZoomAnchor, previewRefs, readerStageRef, sourceFormat]);
 
   const zoomBy = useCallback((factor: number, point?: { x: number; y: number }) => {
-    const isZoomingOut = factor < 1;
-    const stage = readerStageRef.current;
-    const viewport = stage?.querySelector<HTMLElement>('[data-reader-viewport]');
-    const viewportRect = viewport?.getBoundingClientRect();
-    const effectivePoint = isZoomingOut && viewportRect
-      ? { x: viewportRect.left + viewportRect.width / 2, y: viewportRect.top + viewportRect.height / 2 }
-      : point;
-    const anchor = captureZoomAnchor(effectivePoint?.x, effectivePoint?.y);
     const fixedLayout = isFixedLayout(sourceFormat);
-    updateZoom(clampReaderZoom(readerZoomRef.current * factor, fixedLayout, sourceFormat === 'epub'), fixedLayout, anchor);
-  }, [sourceFormat, captureZoomAnchor, updateZoom, readerStageRef]);
+    updateZoom(clampReaderZoom(readerZoomRef.current * factor, fixedLayout, sourceFormat === 'epub'), point, factor < 1);
+  }, [sourceFormat, updateZoom]);
 
   const zoomTo = useCallback((targetZoom: number, point?: { x: number; y: number }) => {
-    const isZoomingOut = targetZoom < readerZoomRef.current;
-    const stage = readerStageRef.current;
-    const viewport = stage?.querySelector<HTMLElement>('[data-reader-viewport]');
-    const viewportRect = viewport?.getBoundingClientRect();
-    const effectivePoint = isZoomingOut && viewportRect
-      ? { x: viewportRect.left + viewportRect.width / 2, y: viewportRect.top + viewportRect.height / 2 }
-      : point;
-    const anchor = captureZoomAnchor(effectivePoint?.x, effectivePoint?.y);
     const fixedLayout = isFixedLayout(sourceFormat);
-    updateZoom(clampReaderZoom(targetZoom, fixedLayout, sourceFormat === 'epub'), fixedLayout, anchor);
-  }, [sourceFormat, captureZoomAnchor, updateZoom, readerStageRef]);
+    updateZoom(clampReaderZoom(targetZoom, fixedLayout, sourceFormat === 'epub'), point, targetZoom < readerZoomRef.current);
+  }, [sourceFormat, updateZoom]);
 
   const resetZoom = useCallback(() => {
-    const anchor = sourceFormat === 'epub' || sourceFormat === 'mht' ? captureZoomAnchor() : undefined;
+    const anchor = sourceFormat === 'pdf' || sourceFormat === 'epub' || sourceFormat === 'mht' ? captureZoomAnchor() : undefined;
     readerZoomRef.current = 1;
     setZoomAnchor(anchor);
     pdfZoomAnchorRef.current = undefined;
@@ -285,6 +292,7 @@ export function useReaderZoom({
     if (sourceFormat === 'epub') {
       previewRefs?.epubReaderRef?.current?.previewZoom(1, anchor);
     }
+    if (sourceFormat === 'pdf') previewRefs?.pdfReaderRef?.current?.previewZoom(1, anchor);
     if (zoomLabelRef.current) {
       zoomLabelRef.current.textContent = '100%';
       zoomLabelRef.current.setAttribute('aria-label', 'Book zoom 100 percent');
@@ -368,16 +376,10 @@ export function useReaderZoom({
 
       event.preventDefault();
       event.stopPropagation();
-      const viewport = stage.querySelector<HTMLElement>('[data-reader-viewport]');
-      const viewportRect = viewport?.getBoundingClientRect();
-      const isZoomingIn = event.deltaY < 0;
-      const point = isZoomingIn || !viewportRect
-        ? { x: event.clientX, y: event.clientY }
-        : {
-            x: viewportRect.left + viewportRect.width / 2,
-            y: viewportRect.top + viewportRect.height / 2,
-          };
-      queueWheelZoom(getWheelDeltaPixels(event, viewport), point);
+      const viewport = event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? stage.querySelector<HTMLElement>('[data-reader-viewport]')
+        : null;
+      queueWheelZoom(getWheelDeltaPixels(event, viewport), { x: event.clientX, y: event.clientY });
     };
 
     stage.addEventListener('wheel', handleNativeWheel, { capture: true, passive: false });
@@ -405,16 +407,7 @@ export function useReaderZoom({
       if (event.cancelable) event.preventDefault();
       event.stopPropagation();
       const nextZoom = (start.zoom * gesture.distance) / start.distance;
-      const isZoomingIn = nextZoom > readerZoomRef.current;
-      const viewport = stage.querySelector<HTMLElement>('[data-reader-viewport]');
-      const viewportRect = viewport?.getBoundingClientRect();
-      const point = isZoomingIn || !viewportRect
-        ? gesture.point
-        : {
-            x: viewportRect.left + viewportRect.width / 2,
-            y: viewportRect.top + viewportRect.height / 2,
-          };
-      queueTouchZoom(nextZoom, point);
+      queueTouchZoom(nextZoom, gesture.point);
     };
 
     const handleTouchEnd = (event: TouchEvent) => {

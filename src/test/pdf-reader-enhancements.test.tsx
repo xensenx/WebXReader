@@ -8,6 +8,7 @@ import { getPdfDisplayScale } from '../formats/engines/PdfPageView';
 import { formatSupportsFeature } from '../formats';
 import { PdfReader, type PdfReaderHandle } from '../formats/engines/PdfReader';
 import { PdfDoubleSidedReader } from '../formats/engines/PdfDoubleSidedReader';
+import { getPdfPageVisibility, getPdfPageWindow } from '../formats/engines/pdf-page-window';
 import { useReaderZoom } from '../components/reader/hooks/useReaderZoom';
 
 describe('PDF Reader Enhancements', () => {
@@ -63,6 +64,9 @@ describe('PDF Reader Enhancements', () => {
       const pagesBtn = screen.getByRole('button', { name: /^pages$/i });
       const doubleSidedBtn = screen.getByRole('button', { name: /double sided/i });
 
+      expect(screen.getByRole('group', { name: 'Reading modes' })).toHaveClass('modeRowPdf');
+      expect(scrollBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(doubleSidedBtn).toHaveAttribute('aria-pressed', 'false');
       expect(scrollBtn).toBeInTheDocument();
       expect(horizontalBtn).toBeInTheDocument();
       expect(pagesBtn).toBeInTheDocument();
@@ -115,6 +119,7 @@ describe('PDF Reader Enhancements', () => {
       );
 
       expect(doubleSidedBtn.className).toMatch(/modeBtnActive/);
+      expect(doubleSidedBtn).toHaveAttribute('aria-pressed', 'true');
       expect(pagesBtn.className).not.toMatch(/modeBtnActive/);
       expect(horizontalBtn.className).not.toMatch(/modeBtnActive/);
       expect(scrollBtn.className).not.toMatch(/modeBtnActive/);
@@ -199,6 +204,27 @@ describe('PDF Reader Enhancements', () => {
     });
   });
 
+  it.each([false, true])('finds the visible and buffered pages with bounded work (horizontal: %s)', (horizontal) => {
+    const stack = document.createElement('div');
+    const readBounds = vi.fn((index: number) => horizontal
+      ? new DOMRect(index * 100 - 40000, 0, 90, 500)
+      : new DOMRect(0, index * 100 - 40000, 500, 90));
+    for (let index = 0; index < 1024; index++) {
+      const page = document.createElement('div');
+      page.dataset.pdfPage = String(index + 1);
+      page.getBoundingClientRect = () => readBounds(index);
+      stack.appendChild(page);
+    }
+
+    const viewport = horizontal ? new DOMRect(0, 0, 600, 500) : new DOMRect(0, 0, 500, 600);
+    const bounds = getPdfPageWindow(stack.children, viewport, horizontal);
+    expect(bounds).toEqual({ firstVisible: 401, lastVisible: 407, firstBuffered: 395, lastBuffered: 413 });
+    expect(getPdfPageVisibility(405, bounds, false)).toBe('visible');
+    expect(getPdfPageVisibility(410, bounds, false)).toBe('buffered');
+    expect(getPdfPageVisibility(414, bounds, false)).toBe('offscreen');
+    expect(readBounds.mock.calls.length).toBeLessThan(48);
+  });
+
   describe('PdfReader Zoom Anchoring and Text Selection vs Grab-and-Pan', () => {
     const dummyBuffer = new ArrayBuffer(8);
 
@@ -241,7 +267,12 @@ describe('PDF Reader Enhancements', () => {
 
       expect(pageStack.style.transform).toContain('matrix(2');
 
-      // Zoom out to 1.0x: clears transform matrix to center cleanly
+      act(() => readerRef.current?.previewZoom(1.001));
+      expect(pageStack.style.transform).toContain('matrix(1.001');
+      act(() => readerRef.current?.previewZoom(0.8));
+      expect(pageStack.style.transform).toContain('matrix(0.8');
+
+      // Returning to the committed scale removes the preview.
       act(() => {
         readerRef.current?.previewZoom(1.0, {
           id: 2,
@@ -257,6 +288,29 @@ describe('PDF Reader Enhancements', () => {
 
       expect(pageStack.style.transform).toBe('');
       expect(pageStack.style.transformOrigin).toBe('');
+    });
+
+    it('keeps the first page in place when zooming out at the top of the document', () => {
+      const readerRef = React.createRef<PdfReaderHandle>();
+      const { container } = render(<PdfReader ref={readerRef} fileData={dummyBuffer} onProgressUpdate={vi.fn()} />);
+      const viewport = container.querySelector('[data-reader-viewport="pdf-vertical-scroll"]') as HTMLElement;
+      Object.defineProperties(viewport, {
+        clientWidth: { value: 800 },
+        clientHeight: { value: 600 },
+        scrollHeight: { value: 4000 },
+      });
+      const stack = document.createElement('div');
+      stack.className = 'pageStack';
+      Object.defineProperties(stack, {
+        offsetLeft: { value: 16 },
+        offsetTop: { value: 24 },
+        offsetWidth: { value: 768 },
+        offsetHeight: { value: 3904 },
+      });
+      viewport.appendChild(stack);
+
+      act(() => readerRef.current?.previewZoom(0.75));
+      expect(stack.style.transform).toBe('matrix(0.75, 0, 0, 0.75, 96, 0)');
     });
 
     it('allows text selection when clicking on text spans while zoomed in, without grabbing', () => {
@@ -552,17 +606,11 @@ describe('PDF Reader Enhancements', () => {
       }).not.toThrow();
     });
 
-    it('anchors double-sided previewZoom to pointer when zooming in and pulls back to center when zooming out', () => {
+    it('keeps the live spread zoom and pan when the zoom is committed', () => {
       const readerRef = React.createRef<PdfReaderHandle>();
-      const { container } = render(
-        <PdfDoubleSidedReader
-          ref={readerRef}
-          pdfDoc={mockPdfDoc}
-          totalPages={4}
-          pageSizes={{ 1: { width: 612, height: 792 } }}
-          onProgressUpdate={vi.fn()}
-        />
-      );
+      const props = { ref: readerRef, pdfDoc: mockPdfDoc, totalPages: 4,
+        pageSizes: { 1: { width: 612, height: 792 } }, onProgressUpdate: vi.fn() };
+      const { container, rerender } = render(<PdfDoubleSidedReader {...props} />);
 
       const bookStage = container.querySelector('[class*="bookStage"]') as HTMLElement;
       expect(bookStage).toBeInTheDocument();
@@ -580,7 +628,14 @@ describe('PDF Reader Enhancements', () => {
       });
 
       expect(bookStage.style.getPropertyValue('--pdf-reader-zoom')).toBe('1.8');
-      expect(bookStage.style.getPropertyValue('--pdf-pan-x')).not.toBe('');
+      const panX = bookStage.style.getPropertyValue('--pdf-pan-x');
+      const panY = bookStage.style.getPropertyValue('--pdf-pan-y');
+      expect(panX).not.toBe('0px');
+      const sheet = container.querySelector('[data-pdf-canvas="1"]');
+      rerender(<PdfDoubleSidedReader {...props} readerZoom={1.8} />);
+      expect(bookStage.style.getPropertyValue('--pdf-pan-x')).toBe(panX);
+      expect(bookStage.style.getPropertyValue('--pdf-pan-y')).toBe(panY);
+      expect(container.querySelector('[data-pdf-canvas="1"]')).toBe(sheet);
 
       // Zoom out towards 1.0 pulls pan back to center (0px, 0px)
       act(() => {

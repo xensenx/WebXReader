@@ -8,21 +8,26 @@
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
   useCallback,
   useImperativeHandle,
   forwardRef,
   type KeyboardEvent,
 } from 'react';
-import type { PageFlip } from 'page-flip';
 import { OnDemandPageFlip } from './on-demand-page-flip';
 import 'page-flip/src/Style/stPageFlip.css';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import type { PdfDocument, PageSize } from './PdfPageView';
-import type { PdfReaderHandle, PdfZoomAnchor } from './PdfReader';
+import type { PdfDocument, PdfRenderTask, PageSize } from './PdfPageView';
+import type { PdfReaderHandle, PdfZoomAnchor, PdfZoomTarget } from './PdfReader';
 import type { ReaderSearchResult } from '../../components/reader/search-types';
 import { getPageRasterScale } from './page-raster-budget';
 import styles from './PdfDoubleSidedReader.module.css';
+
+interface SpreadRender {
+  zoom: number;
+  task?: PdfRenderTask;
+}
 
 export interface PdfDoubleSidedReaderProps {
   pdfDoc: PdfDocument;
@@ -35,7 +40,6 @@ export interface PdfDoubleSidedReaderProps {
   zoomAnchor?: PdfZoomAnchor;
   onZoomGesture?: (deltaY: number, point?: { x: number; y: number }) => void;
   searchPdf?: (query: string) => Promise<ReaderSearchResult[]>;
-  goToSearchMatch?: (pageNumber: number, query: string, matchIndex: number) => Promise<void>;
   invertColors?: boolean;
 }
 
@@ -55,7 +59,6 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       zoomAnchor,
       onZoomGesture,
       searchPdf,
-      goToSearchMatch,
       invertColors = false,
     },
     ref
@@ -64,16 +67,12 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
     const bookStageRef = useRef<HTMLDivElement>(null);
     const bookContainerRef = useRef<HTMLDivElement>(null);
     const pageFlipMountRef = useRef<HTMLDivElement | null>(null);
-    const pageFlipRef = useRef<PageFlip | null>(null);
+    const pageFlipRef = useRef<OnDemandPageFlip | null>(null);
 
     const [currentPageIndex, setCurrentPageIndex] = useState<number>(Math.max(0, initialPage - 1));
-    const [, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+    const pageIndexRef = useRef(currentPageIndex);
     const [isPanning, setIsPanning] = useState(false);
     const [sideFocus, setSideFocus] = useState<'left' | 'center' | 'right' | 'custom'>('center');
-    const sideFocusRef = useRef<'left' | 'center' | 'right' | 'custom'>('center');
-    sideFocusRef.current = sideFocus;
-    const pointerPosRef = useRef<{ clientX: number; clientY: number } | null>(null);
-    const previousZoomRef = useRef(readerZoom);
     const [spreadDimensions, setSpreadDimensions] = useState<{
       pageWidth: number;
       pageHeight: number;
@@ -85,16 +84,18 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
     const panStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const hasDraggedRef = useRef(false);
-    const renderedPageZoomsRef = useRef<Map<number, number>>(new Map());
-    const renderTasksRef = useRef<Map<number, any>>(new Map());
-    const readerZoomRef = useRef(readerZoom);
-    readerZoomRef.current = readerZoom;
+    const canvasesRef = useRef(new Map<number, HTMLCanvasElement>());
+    const renderJobsRef = useRef(new Map<number, SpreadRender>());
+    const readerZoomRef = useRef(1);
+    const committedZoomRef = useRef(1);
     const onProgressUpdateRef = useRef(onProgressUpdate);
     onProgressUpdateRef.current = onProgressUpdate;
 
     /**
      * Calculates single-page and two-page spread dimensions based on viewport bounds.
      */
+    const baseWidth = pageSizes[1]?.width ?? 612;
+    const baseHeight = pageSizes[1]?.height ?? 792;
     const calculateDimensions = useCallback(() => {
       const container = containerRef.current;
       if (!container) return null;
@@ -102,50 +103,42 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       const viewportW = container.clientWidth || window.innerWidth;
       const viewportH = container.clientHeight || window.innerHeight;
 
-      const sampleSize = pageSizes[1] ?? { width: 612, height: 792 };
-      const baseW = Math.max(100, sampleSize.width);
-      const baseH = Math.max(100, sampleSize.height);
+      const baseW = Math.max(1, baseWidth);
+      const baseH = Math.max(1, baseHeight);
       const isPortrait = viewportW < 680;
 
-      const maxPageW = isPortrait
-        ? Math.max(200, viewportW - 48)
-        : Math.max(200, (viewportW - 80) / 2);
-      const maxPageH = Math.max(200, viewportH - 64);
+      const maxPageW = Math.max(1, isPortrait ? viewportW - 48 : (viewportW - 80) / 2);
+      const maxPageH = Math.max(1, viewportH - 64);
 
       const scale = Math.min(maxPageW / baseW, maxPageH / baseH);
-      const pageWidth = Math.max(160, Math.floor(baseW * scale));
-      const pageHeight = Math.max(200, Math.floor(baseH * scale));
+      const pageWidth = Math.max(1, Math.floor(baseW * scale));
+      const pageHeight = Math.max(1, Math.floor(baseH * scale));
 
       return { pageWidth, pageHeight, isPortrait };
-    }, [pageSizes]);
+    }, [baseWidth, baseHeight]);
 
     /**
      * Renders a given PDF page to its canvas element within the PageFlip mount.
      */
     const renderPageToCanvas = useCallback(
-      async (pageNum: number, forceZoom?: number) => {
+      async (pageNum: number, currentZoom: number) => {
         if (!pdfDoc || pageNum < 1 || pageNum > totalPages) return;
 
-        const currentZoom = forceZoom ?? readerZoomRef.current;
-        const lastRenderedZoom = renderedPageZoomsRef.current.get(pageNum);
-        if (lastRenderedZoom !== undefined && lastRenderedZoom >= currentZoom) return;
+        const canvas = canvasesRef.current.get(pageNum);
+        if (!canvas || !spreadDimensions) return;
 
-        const mount = pageFlipMountRef.current;
-        if (!mount) return;
-
-        const canvas = mount.querySelector<HTMLCanvasElement>(`[data-pdf-canvas="${pageNum}"]`);
-        if (!canvas) return;
-
-        renderedPageZoomsRef.current.set(pageNum, currentZoom);
+        const jobs = renderJobsRef.current;
+        const previous = jobs.get(pageNum);
+        if (previous && previous.zoom >= currentZoom) return;
+        previous?.task?.cancel();
+        const job: SpreadRender = { zoom: currentZoom };
+        jobs.set(pageNum, job);
 
         try {
           const page = await pdfDoc.getPage(pageNum);
-          if (!mount.contains(canvas) || renderedPageZoomsRef.current.get(pageNum) !== currentZoom) return;
+          if (jobs.get(pageNum) !== job) return;
           const baseViewport = page.getViewport({ scale: 1 });
-          const dims = spreadDimensions ?? calculateDimensions();
-          if (!dims) return;
-
-          const scale = Math.min(dims.pageWidth / baseViewport.width, dims.pageHeight / baseViewport.height);
+          const scale = Math.min(spreadDimensions.pageWidth / baseViewport.width, spreadDimensions.pageHeight / baseViewport.height);
           const viewport = page.getViewport({ scale });
 
           const preferredDpr = Math.min(2.5, (window.devicePixelRatio || 1) * Math.max(1, currentZoom));
@@ -159,14 +152,9 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           stagingCanvas.height = targetHeight;
 
           const ctx = stagingCanvas.getContext('2d', { alpha: false });
-          if (!ctx) return;
-
-          // Cancel any in-flight task for this page
-          const existingTask = renderTasksRef.current.get(pageNum);
-          if (existingTask) {
-            try {
-              existingTask.cancel();
-            } catch {}
+          if (!ctx) {
+            jobs.delete(pageNum);
+            return;
           }
 
           const task = page.render({
@@ -175,10 +163,10 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
             viewport,
             transform: targetDpr === 1 ? undefined : [targetDpr, 0, 0, targetDpr, 0, 0],
           });
-          renderTasksRef.current.set(pageNum, task);
+          job.task = task;
           await task.promise;
-          if (renderTasksRef.current.get(pageNum) !== task) return;
-          renderTasksRef.current.delete(pageNum);
+          if (jobs.get(pageNum) !== job) return;
+          job.task = undefined;
 
           // Double-buffered copy to visible canvas prevents blank flickering
           canvas.width = targetWidth;
@@ -187,13 +175,14 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           if (visibleCtx) {
             visibleCtx.drawImage(stagingCanvas, 0, 0);
           }
-        } catch (err: any) {
-          if (err?.name === 'RenderingCancelledException') return;
-          renderedPageZoomsRef.current.delete(pageNum);
+        } catch (err) {
+          if (jobs.get(pageNum) !== job) return;
+          jobs.delete(pageNum);
+          if (err instanceof Error && err.name === 'RenderingCancelledException') return;
           console.error(`Failed to render page ${pageNum} in double-sided mode:`, err);
         }
       },
-      [pdfDoc, totalPages, spreadDimensions, calculateDimensions]
+      [pdfDoc, totalPages, spreadDimensions]
     );
 
     /**
@@ -201,26 +190,24 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
      * Pages far outside the nearby buffer are cleared to release GPU canvas memory.
      */
     const renderNearbyPages = useCallback(
-      (activePageNum: number, zoom?: number) => {
+      (activePageNum: number, zoom: number) => {
         const start = Math.max(1, activePageNum - 2);
         const end = Math.min(totalPages, activePageNum + 3);
-        const mount = pageFlipMountRef.current;
-
         // Clear distant canvases and release memory
-        renderedPageZoomsRef.current.forEach((_, p) => {
+        renderJobsRef.current.forEach((job, p) => {
           if (p >= start && p <= end) return;
-          renderTasksRef.current.get(p)?.cancel();
-          renderTasksRef.current.delete(p);
-          const distantCanvas = mount?.querySelector<HTMLCanvasElement>(`[data-pdf-canvas="${p}"]`);
+          renderJobsRef.current.delete(p);
+          job.task?.cancel();
+          const distantCanvas = canvasesRef.current.get(p);
           if (distantCanvas) {
             distantCanvas.width = 0;
             distantCanvas.height = 0;
           }
-          renderedPageZoomsRef.current.delete(p);
         });
 
-        for (let p = start; p <= end; p++) {
-          void renderPageToCanvas(p, zoom);
+        for (const offset of [0, 1, -1, 2, -2, 3]) {
+          const page = activePageNum + offset;
+          if (page >= start && page <= end) void renderPageToCanvas(page, zoom);
         }
       },
       [renderPageToCanvas, totalPages]
@@ -230,7 +217,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
      * Computes pan boundary limits to constrain viewport motion during zooming.
      */
     const calculateMaxPan = useCallback(
-      (zoomLevel: number = readerZoom) => {
+      (zoomLevel = readerZoomRef.current) => {
         const container = containerRef.current;
         const dims = spreadDimensions;
         if (!dims || !container) return { maxX: 0, maxY: 0, spreadW: 0, spreadH: 0 };
@@ -251,14 +238,20 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
 
         return { maxX, maxY, spreadW, spreadH };
       },
-      [readerZoom, spreadDimensions]
+      [spreadDimensions]
     );
+
+    const applyPan = useCallback((x: number, y: number) => {
+      panRef.current = { x, y };
+      bookStageRef.current?.style.setProperty('--pdf-pan-x', `${x}px`);
+      bookStageRef.current?.style.setProperty('--pdf-pan-y', `${y}px`);
+    }, []);
 
     /**
      * Focuses the camera onto the left page, spine center, or right page when zoomed.
      */
     const focusSide = useCallback(
-      (side: 'left' | 'center' | 'right', zoomLevel: number = readerZoom) => {
+      (side: 'left' | 'center' | 'right', zoomLevel = readerZoomRef.current) => {
         const { maxX, spreadW } = calculateMaxPan(zoomLevel);
         let targetX = 0;
         if (side === 'left') {
@@ -269,53 +262,54 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           targetX = 0;
         }
 
-        const newPan = { x: targetX, y: 0 };
-        setPan(newPan);
-        panRef.current = newPan;
+        applyPan(targetX, 0);
         setSideFocus(side);
-
-        if (bookStageRef.current) {
-          bookStageRef.current.style.setProperty('--pdf-pan-x', `${targetX}px`);
-          bookStageRef.current.style.setProperty('--pdf-pan-y', '0px');
-        }
       },
-      [calculateMaxPan, readerZoom]
+      [calculateMaxPan, applyPan]
     );
 
-    // Mount PageFlip instance when dimensions and container are ready
+    useLayoutEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+      const measure = () => {
+        const dims = calculateDimensions();
+        if (!dims) return;
+        setSpreadDimensions((previous) => previous?.pageWidth === dims.pageWidth &&
+          previous.pageHeight === dims.pageHeight && previous.isPortrait === dims.isPortrait ? previous : dims);
+      };
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      let timer: number;
+      const observer = new ResizeObserver(() => {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(measure, 90);
+      });
+      observer.observe(container);
+      return () => {
+        observer.disconnect();
+        window.clearTimeout(timer);
+      };
+    }, [calculateDimensions]);
+
+    // Rebuild the fixed-size sheets only after their fitted dimensions change.
     useEffect(() => {
       const bookContainer = bookContainerRef.current;
-      if (!bookContainer || !pdfDoc || totalPages < 1) return;
-
-      const dims = calculateDimensions();
-      if (!dims) return;
-      setSpreadDimensions(dims);
-
-      // Clean up previous PageFlip instance
-      if (pageFlipRef.current) {
-        try {
-          pageFlipRef.current.destroy();
-        } catch {}
-        pageFlipRef.current = null;
-      }
-      renderedPageZoomsRef.current.clear();
-      bookContainer.replaceChildren();
+      const dims = spreadDimensions;
+      if (!bookContainer || !dims || totalPages < 1) return;
 
       // Create dedicated mount container
       const mountEl = document.createElement('div');
       mountEl.style.width = `${dims.isPortrait ? dims.pageWidth : dims.pageWidth * 2}px`;
       mountEl.style.height = `${dims.pageHeight}px`;
-      if (invertColors) {
-        mountEl.classList.add(styles.pageInverted);
-      }
       pageFlipMountRef.current = mountEl;
       bookContainer.appendChild(mountEl);
 
-      let initialStart = Math.max(0, Math.min(totalPages - 1, currentPageIndex));
+      let initialStart = Math.max(0, Math.min(totalPages - 1, pageIndexRef.current));
       if (!dims.isPortrait && initialStart % 2 !== 0) {
         initialStart -= 1;
       }
-      if (initialStart < 0) initialStart = 0;
+      const canvases = canvasesRef.current;
+      const renderJobs = renderJobsRef.current;
 
       // Balance two-page spread with an even number of sheets
       const totalSheets = !dims.isPortrait && totalPages % 2 !== 0 ? totalPages + 1 : totalPages;
@@ -326,7 +320,10 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         sheet.setAttribute('aria-label', p <= totalPages ? `Page ${p}` : 'End of Book');
 
         const canvas = document.createElement('canvas');
+        canvas.width = 0;
+        canvas.height = 0;
         canvas.setAttribute('data-pdf-canvas', String(p));
+        canvases.set(p, canvas);
         sheet.appendChild(canvas);
 
         const isLeft = (p - 1) % 2 === 0;
@@ -354,8 +351,8 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         showCover: false,
         usePortrait: dims.isPortrait,
         startPage: initialStart,
-        flippingTime: 650,
-        useMouseEvents: readerZoom <= 1,
+        flippingTime: 430,
+        useMouseEvents: readerZoomRef.current <= 1,
         showPageCorners: true,
         disableFlipByClick: true,
         autoSize: false,
@@ -363,157 +360,86 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
 
       pageFlipRef.current = pageFlip;
       pageFlip.loadFromHTML(mountEl.querySelectorAll(`.${styles.pageSheet}`));
+      pageFlip.configureCanvasBook();
+      setCurrentPageIndex(initialStart);
 
       pageFlip.on('flip', (e) => {
         const newIdx = typeof e.data === 'number' ? e.data : pageFlip.getCurrentPageIndex();
+        pageIndexRef.current = newIdx;
         setCurrentPageIndex(newIdx);
         const pageNum = newIdx + 1;
         const fraction = totalPages > 1 ? newIdx / (totalPages - 1) : 0;
         onProgressUpdateRef.current(String(pageNum), Math.min(1, Math.max(0, fraction)), newIdx);
-        renderNearbyPages(pageNum);
+        renderNearbyPages(pageNum, committedZoomRef.current);
       });
 
-      // Pre-render pages during drag/fold so user sees both sides dynamically as page turns
-      pageFlip.on('changeState', () => {
-        const currentIdx = pageFlip.getCurrentPageIndex();
-        renderNearbyPages(currentIdx + 1);
-      });
-
-      // Render pages around the starting spread
-      const activeNum = initialStart + 1;
-      renderNearbyPages(activeNum);
+      renderNearbyPages(initialStart + 1, committedZoomRef.current);
 
       return () => {
         try {
           pageFlip.destroy();
         } catch {}
         pageFlipRef.current = null;
+        pageFlipMountRef.current = null;
         mountEl.remove();
-        renderTasksRef.current.forEach((t) => {
-          try {
-            t.cancel();
-          } catch {}
-        });
-        renderTasksRef.current.clear();
+        renderJobs.forEach((job) => job.task?.cancel());
+        renderJobs.clear();
+        canvases.clear();
       };
-    }, [pdfDoc, totalPages, calculateDimensions]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [totalPages, spreadDimensions, renderNearbyPages]);
 
     // Re-render nearby pages at higher resolution when zoom level settles
     useEffect(() => {
       if (readerZoom > 1) {
-        const timer = window.setTimeout(() => {
-          renderNearbyPages(currentPageIndex + 1, readerZoom);
-        }, 120);
+        const timer = window.setTimeout(() => renderNearbyPages(pageIndexRef.current + 1, readerZoom), 30);
         return () => window.clearTimeout(timer);
       }
-    }, [readerZoom, currentPageIndex, renderNearbyPages]);
+    }, [readerZoom, renderNearbyPages]);
 
-    // Apply readerZoom transform, update PageFlip mouse event handling, and anchor zoom
-    useEffect(() => {
-      const prevZoom = previousZoomRef.current;
-      previousZoomRef.current = readerZoom;
+    const previewZoom = useCallback((zoom: number, target?: PdfZoomTarget) => {
+      const previous = readerZoomRef.current;
+      if (previous === zoom) return;
+      readerZoomRef.current = zoom;
+      bookStageRef.current?.style.setProperty('--pdf-reader-zoom', String(zoom));
 
-      if (bookStageRef.current) {
-        bookStageRef.current.style.setProperty('--pdf-reader-zoom', String(readerZoom));
-      }
-
-      if (pageFlipRef.current) {
-        try {
-          const pf = pageFlipRef.current as any;
-          const flipSettings = pf.getSettings?.();
-          if (flipSettings) {
-            flipSettings.useMouseEvents = readerZoom <= 1;
-          }
-          const ui = pf.getUI?.() || pf.ui;
-          if (ui) {
-            if (readerZoom > 1) {
-              ui.removeHandlers?.();
-            } else {
-              ui.setHandlers?.();
-            }
-          }
-        } catch {}
-      }
-
-      if (readerZoom <= 1) {
-        setPan({ x: 0, y: 0 });
-        panRef.current = { x: 0, y: 0 };
+      if ((previous <= 1) !== (zoom <= 1)) pageFlipRef.current?.setPointerInput(zoom <= 1);
+      if (zoom <= 1) {
+        applyPan(0, 0);
         setSideFocus('center');
-        if (bookStageRef.current) {
-          bookStageRef.current.style.setProperty('--pdf-pan-x', '0px');
-          bookStageRef.current.style.setProperty('--pdf-pan-y', '0px');
-        }
-      } else if (readerZoom > prevZoom && (zoomAnchor || pointerPosRef.current)) {
-        // Zooming IN with anchor or pointer: anchor towards pointer
-        let px = 0;
-        let py = 0;
-        let hasPoint = false;
-        const container = containerRef.current;
-        if (container) {
-          const rect = container.getBoundingClientRect();
-          if (zoomAnchor && typeof zoomAnchor.viewportX === 'number' && typeof zoomAnchor.viewportY === 'number') {
-            px = rect.left + zoomAnchor.viewportX;
-            py = rect.top + zoomAnchor.viewportY;
-            hasPoint = true;
-          } else if (pointerPosRef.current) {
-            px = pointerPosRef.current.clientX;
-            py = pointerPosRef.current.clientY;
-            hasPoint = true;
-          }
-          if (hasPoint) {
-            const cx = rect.left + rect.width / 2;
-            const cy = rect.top + rect.height / 2;
-            const dx = px - cx;
-            const dy = py - cy;
-            const factor = readerZoom / Math.max(1, prevZoom) - 1;
-            const { maxX, maxY } = calculateMaxPan(readerZoom);
-            const targetX = panRef.current.x - dx * factor;
-            const targetY = panRef.current.y - dy * factor;
-            const clampedX = Math.max(-maxX, Math.min(maxX, targetX));
-            const clampedY = Math.max(-maxY, Math.min(maxY, targetY));
-            panRef.current = { x: clampedX, y: clampedY };
-            setPan({ x: clampedX, y: clampedY });
-            setSideFocus('custom');
-            if (bookStageRef.current) {
-              bookStageRef.current.style.setProperty('--pdf-pan-x', `${clampedX}px`);
-              bookStageRef.current.style.setProperty('--pdf-pan-y', `${clampedY}px`);
-            }
-          }
-        }
-      } else if (readerZoom < prevZoom) {
-        // Zooming OUT: smoothly pull back to center
-        const { maxX, maxY } = calculateMaxPan(readerZoom);
-        const centerRatio = Math.max(0, (readerZoom - 1.0) / Math.max(0.01, prevZoom - 1.0));
-        const targetX = panRef.current.x * centerRatio;
-        const targetY = panRef.current.y * centerRatio;
-        const clampedX = Math.max(-maxX, Math.min(maxX, targetX));
-        const clampedY = Math.max(-maxY, Math.min(maxY, targetY));
-        panRef.current = { x: clampedX, y: clampedY };
-        setPan({ x: clampedX, y: clampedY });
-        if (centerRatio < 0.1) setSideFocus('center');
-        if (bookStageRef.current) {
-          bookStageRef.current.style.setProperty('--pdf-pan-x', `${clampedX}px`);
-          bookStageRef.current.style.setProperty('--pdf-pan-y', `${clampedY}px`);
-        }
-      } else {
-        const currentFocus = sideFocusRef.current;
-        if (currentFocus === 'left' || currentFocus === 'right') {
-          focusSide(currentFocus, readerZoom);
-        } else if (currentFocus === 'center') {
-          focusSide('center', readerZoom);
-        } else {
-          const { maxX, maxY } = calculateMaxPan(readerZoom);
-          const clampedX = Math.max(-maxX, Math.min(maxX, panRef.current.x));
-          const clampedY = Math.max(-maxY, Math.min(maxY, panRef.current.y));
-          panRef.current = { x: clampedX, y: clampedY };
-          setPan({ x: clampedX, y: clampedY });
-          if (bookStageRef.current) {
-            bookStageRef.current.style.setProperty('--pdf-pan-x', `${clampedX}px`);
-            bookStageRef.current.style.setProperty('--pdf-pan-y', `${clampedY}px`);
-          }
-        }
+        return;
       }
-    }, [readerZoom, zoomAnchor, focusSide, calculateMaxPan]);
+
+      let { x, y } = panRef.current;
+      const container = containerRef.current;
+      if (zoom > previous && container) {
+        const width = container.clientWidth || window.innerWidth;
+        const height = container.clientHeight || window.innerHeight;
+        const anchorX = (target?.viewportX ?? width / 2) - width / 2;
+        const anchorY = (target?.viewportY ?? height / 2) - height / 2;
+        const scale = zoom / previous;
+        x = anchorX + (x - anchorX) * scale;
+        y = anchorY + (y - anchorY) * scale;
+      } else {
+        const ratio = (zoom - 1) / Math.max(0.01, previous - 1);
+        x *= ratio;
+        y *= ratio;
+      }
+      const { maxX, maxY } = calculateMaxPan(zoom);
+      applyPan(Math.max(-maxX, Math.min(maxX, x)), Math.max(-maxY, Math.min(maxY, y)));
+      setSideFocus('custom');
+    }, [applyPan, calculateMaxPan]);
+
+    useLayoutEffect(() => {
+      if (committedZoomRef.current === readerZoom) return;
+      committedZoomRef.current = readerZoom;
+      previewZoom(readerZoom, zoomAnchor);
+    }, [readerZoom, zoomAnchor, previewZoom]);
+
+    useLayoutEffect(() => {
+      const { maxX, maxY } = calculateMaxPan();
+      const { x, y } = panRef.current;
+      applyPan(Math.max(-maxX, Math.min(maxX, x)), Math.max(-maxY, Math.min(maxY, y)));
+    }, [calculateMaxPan, applyPan]);
 
     // Apply color inversion to mounted PageFlip spread
     useEffect(() => {
@@ -524,7 +450,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           pageFlipMountRef.current.classList.remove(styles.pageInverted);
         }
       }
-    }, [invertColors]);
+    }, [invertColors, renderNearbyPages]);
 
     // Native wheel listener for 2D pan and Ctrl+wheel zooming
     useEffect(() => {
@@ -535,26 +461,18 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         if (e.ctrlKey || e.metaKey) {
           if (onZoomGesture) {
             e.preventDefault();
-            pointerPosRef.current = { clientX: e.clientX, clientY: e.clientY };
             onZoomGesture(e.deltaY, { x: e.clientX, y: e.clientY });
           }
           return;
         }
 
-        if (readerZoom > 1) {
+        if (readerZoomRef.current > 1) {
           e.preventDefault();
-          const { maxX, maxY } = calculateMaxPan(readerZoom);
-          const nextX = Math.max(-maxX, Math.min(maxX, panRef.current.x - e.deltaX));
-          const nextY = Math.max(-maxY, Math.min(maxY, panRef.current.y - e.deltaY));
-          const newPan = { x: nextX, y: nextY };
-          panRef.current = newPan;
-          setPan(newPan);
+          const { maxX, maxY } = calculateMaxPan();
+          const nextX = Math.max(-maxX, Math.min(maxX, panRef.current.x - (e.shiftKey ? e.deltaY : e.deltaX)));
+          const nextY = Math.max(-maxY, Math.min(maxY, panRef.current.y - (e.shiftKey ? 0 : e.deltaY)));
+          applyPan(nextX, nextY);
           setSideFocus('custom');
-
-          if (bookStageRef.current) {
-            bookStageRef.current.style.setProperty('--pdf-pan-x', `${nextX}px`);
-            bookStageRef.current.style.setProperty('--pdf-pan-y', `${nextY}px`);
-          }
         }
       };
 
@@ -562,48 +480,33 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       return () => {
         container.removeEventListener('wheel', handleWheelNative);
       };
-    }, [readerZoom, onZoomGesture, calculateMaxPan]);
+    }, [onZoomGesture, calculateMaxPan, applyPan]);
 
-    // Handle window resize re-measurement
-    useEffect(() => {
-      const container = containerRef.current;
-      if (!container || typeof ResizeObserver === 'undefined') return;
-
-      const observer = new ResizeObserver(() => {
-        const dims = calculateDimensions();
-        if (dims) setSpreadDimensions(dims);
-      });
-      observer.observe(container);
-      return () => observer.disconnect();
-    }, [calculateDimensions]);
-
-    const flipPrev = useCallback(() => {
-      try {
-        pageFlipRef.current?.flipPrev();
-      } catch {}
-    }, []);
-
-    const flipNext = useCallback(() => {
-      try {
-        pageFlipRef.current?.flipNext();
-      } catch {}
-    }, []);
+    const turnAdjacent = useCallback((direction: -1 | 1) => {
+      const flip = pageFlipRef.current;
+      if (!flip) return;
+      flip.settleTurn();
+      const index = flip.getCurrentPageIndex();
+      if (direction === -1 && index > 0) flip.flipPrev();
+      if (direction === 1 && index + (spreadDimensions?.isPortrait ? 1 : 2) < totalPages) flip.flipNext();
+    }, [spreadDimensions, totalPages]);
 
     const turnToPage = useCallback(
       (pageNumber: number) => {
         let targetIdx = Math.max(0, Math.min(totalPages - 1, pageNumber - 1));
-        const dims = spreadDimensions ?? calculateDimensions();
-        if (dims && !dims.isPortrait && targetIdx % 2 !== 0) {
+        if (spreadDimensions && !spreadDimensions.isPortrait && targetIdx % 2 !== 0) {
           targetIdx -= 1;
         }
-        if (targetIdx < 0) targetIdx = 0;
-        setCurrentPageIndex(targetIdx);
-        renderNearbyPages(targetIdx + 1);
-        try {
-          pageFlipRef.current?.turnToPage(targetIdx);
-        } catch {}
+        const flip = pageFlipRef.current;
+        if (flip) {
+          flip.settleTurn();
+          flip.turnToPage(targetIdx);
+        } else {
+          pageIndexRef.current = targetIdx;
+          setCurrentPageIndex(targetIdx);
+        }
       },
-      [totalPages, renderNearbyPages, spreadDimensions, calculateDimensions]
+      [totalPages, spreadDimensions]
     );
 
     useImperativeHandle(
@@ -615,96 +518,13 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           const page = totalPages > 1 ? Math.round(clamped * (totalPages - 1)) + 1 : 1;
           turnToPage(page);
         },
-        previewZoom: (zoom: number, anchor?: PdfZoomAnchor) => {
-          const prevZoom = readerZoomRef.current;
-          if (bookStageRef.current) {
-            bookStageRef.current.style.setProperty(
-              '--pdf-reader-zoom',
-              String(zoom)
-            );
-          }
-          if (zoom <= 1.001) {
-            panRef.current = { x: 0, y: 0 };
-            setPan({ x: 0, y: 0 });
-            setSideFocus('center');
-            if (bookStageRef.current) {
-              bookStageRef.current.style.setProperty('--pdf-pan-x', '0px');
-              bookStageRef.current.style.setProperty('--pdf-pan-y', '0px');
-            }
-          } else if (zoom > prevZoom) {
-            // Zooming IN: anchor towards pointer if available
-            let px = 0;
-            let py = 0;
-            let hasPoint = false;
-            const container = containerRef.current;
-            if (container) {
-              const rect = container.getBoundingClientRect();
-              if (anchor && typeof anchor.viewportX === 'number' && typeof anchor.viewportY === 'number') {
-                px = rect.left + anchor.viewportX;
-                py = rect.top + anchor.viewportY;
-                hasPoint = true;
-              } else if (pointerPosRef.current) {
-                px = pointerPosRef.current.clientX;
-                py = pointerPosRef.current.clientY;
-                hasPoint = true;
-              }
-              if (hasPoint) {
-                const cx = rect.left + rect.width / 2;
-                const cy = rect.top + rect.height / 2;
-                const dx = px - cx;
-                const dy = py - cy;
-                const factor = zoom / Math.max(1, prevZoom) - 1;
-                const { maxX, maxY } = calculateMaxPan(zoom);
-                const targetX = panRef.current.x - dx * factor;
-                const targetY = panRef.current.y - dy * factor;
-                const clampedX = Math.max(-maxX, Math.min(maxX, targetX));
-                const clampedY = Math.max(-maxY, Math.min(maxY, targetY));
-                panRef.current = { x: clampedX, y: clampedY };
-                setPan({ x: clampedX, y: clampedY });
-                setSideFocus('custom');
-                if (bookStageRef.current) {
-                  bookStageRef.current.style.setProperty('--pdf-pan-x', `${clampedX}px`);
-                  bookStageRef.current.style.setProperty('--pdf-pan-y', `${clampedY}px`);
-                }
-              } else {
-                const { maxX, maxY } = calculateMaxPan(zoom);
-                const clampedX = Math.max(-maxX, Math.min(maxX, panRef.current.x));
-                const clampedY = Math.max(-maxY, Math.min(maxY, panRef.current.y));
-                panRef.current = { x: clampedX, y: clampedY };
-                setPan({ x: clampedX, y: clampedY });
-                if (bookStageRef.current) {
-                  bookStageRef.current.style.setProperty('--pdf-pan-x', `${clampedX}px`);
-                  bookStageRef.current.style.setProperty('--pdf-pan-y', `${clampedY}px`);
-                }
-              }
-            }
-          } else {
-            // Zooming OUT (zoom < prevZoom): smoothly pull back to center (0, 0)
-            const { maxX, maxY } = calculateMaxPan(zoom);
-            const centerRatio = Math.max(0, (zoom - 1.0) / Math.max(0.01, prevZoom - 1.0));
-            const targetX = panRef.current.x * centerRatio;
-            const targetY = panRef.current.y * centerRatio;
-            const clampedX = Math.max(-maxX, Math.min(maxX, targetX));
-            const clampedY = Math.max(-maxY, Math.min(maxY, targetY));
-            panRef.current = { x: clampedX, y: clampedY };
-            setPan({ x: clampedX, y: clampedY });
-            if (centerRatio < 0.1) setSideFocus('center');
-            if (bookStageRef.current) {
-              bookStageRef.current.style.setProperty('--pdf-pan-x', `${clampedX}px`);
-              bookStageRef.current.style.setProperty('--pdf-pan-y', `${clampedY}px`);
-            }
-          }
-          readerZoomRef.current = zoom;
-        },
+        previewZoom,
         search: async (query: string) => {
           return searchPdf ? searchPdf(query) : [];
         },
-        goToSearchMatch: async (pageNumber: number, query: string, matchIndex: number) => {
-          turnToPage(pageNumber);
-          if (goToSearchMatch) await goToSearchMatch(pageNumber, query, matchIndex);
-        },
+        goToSearchMatch: async (pageNumber: number) => { turnToPage(pageNumber); },
       }),
-      [turnToPage, totalPages, searchPdf, goToSearchMatch, calculateMaxPan]
+      [turnToPage, totalPages, searchPdf, previewZoom]
     );
 
     const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -712,7 +532,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       const target = e.target as HTMLElement;
       if (target.closest(`.${styles.navZone}`) || target.closest(`.${styles.sideFocusControls}`)) return;
 
-      pointerPosRef.current = { clientX: e.clientX, clientY: e.clientY };
+      if (readerZoomRef.current <= 1) return;
       isMouseDownRef.current = true;
       hasDraggedRef.current = false;
       dragStartRef.current = { x: e.clientX, y: e.clientY };
@@ -721,7 +541,6 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
 
     const handlePointerMove = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
-        pointerPosRef.current = { clientX: e.clientX, clientY: e.clientY };
         if (!isMouseDownRef.current) return;
         if (e.buttons === 0) {
           isMouseDownRef.current = false;
@@ -734,7 +553,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
 
         if (!hasDraggedRef.current && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
           hasDraggedRef.current = true;
-          if (readerZoom > 1) {
+          if (readerZoomRef.current > 1) {
             setIsPanning(true);
             setSideFocus('custom');
             try {
@@ -743,21 +562,14 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           }
         }
 
-        if (hasDraggedRef.current && readerZoom > 1) {
-          const { maxX, maxY } = calculateMaxPan(readerZoom);
+        if (hasDraggedRef.current && readerZoomRef.current > 1) {
+          const { maxX, maxY } = calculateMaxPan();
           const nextX = Math.max(-maxX, Math.min(maxX, panStartRef.current.x + dx));
           const nextY = Math.max(-maxY, Math.min(maxY, panStartRef.current.y + dy));
-          const newPan = { x: nextX, y: nextY };
-          panRef.current = newPan;
-          setPan(newPan);
-
-          if (bookStageRef.current) {
-            bookStageRef.current.style.setProperty('--pdf-pan-x', `${nextX}px`);
-            bookStageRef.current.style.setProperty('--pdf-pan-y', `${nextY}px`);
-          }
+          applyPan(nextX, nextY);
         }
       },
-      [readerZoom, calculateMaxPan]
+      [calculateMaxPan, applyPan]
     );
 
     const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -779,12 +591,13 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
     }, []);
 
     const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === ' ' && (e.target as HTMLElement).closest('button')) return;
       if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
-        flipPrev();
+        turnAdjacent(-1);
       } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
         e.preventDefault();
-        flipNext();
+        turnAdjacent(1);
       } else if (e.key === 'Home') {
         e.preventDefault();
         turnToPage(1);
@@ -806,6 +619,8 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        data-reader-viewport="pdf-double-sided"
         tabIndex={0}
         autoFocus
         role="region"
@@ -813,7 +628,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       >
         <div
           ref={bookStageRef}
-          className={`${styles.bookStage} ${isPanning ? styles.isPanningStage : ''}`}
+          className={styles.bookStage}
           onClick={(e) => {
             if (hasDraggedRef.current) return;
             const target = e.target as HTMLElement;
@@ -828,7 +643,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         {/* Floating previous page button */}
         <button
           className={`${styles.navZone} ${styles.navLeft}`}
-          onClick={flipPrev}
+          onClick={() => turnAdjacent(-1)}
           disabled={isFirstPage}
           title="Previous Page (ArrowLeft)"
           aria-label="Previous Page"
@@ -842,7 +657,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         {/* Floating next page button */}
         <button
           className={`${styles.navZone} ${styles.navRight}`}
-          onClick={flipNext}
+          onClick={() => turnAdjacent(1)}
           disabled={isLastPage}
           title="Next Page (ArrowRight)"
           aria-label="Next Page"
@@ -854,7 +669,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         </button>
 
         {/* Side focus controls when zoomed in */}
-        {readerZoom > 1 && (
+        {readerZoom > 1 && !isPortrait && (
           <div className={styles.sideFocusControls} aria-label="Page focus regions">
             <button
               className={`${styles.sideFocusBtn} ${sideFocus === 'left' ? styles.sideFocusBtnActive : ''}`}

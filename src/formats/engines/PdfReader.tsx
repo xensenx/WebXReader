@@ -9,6 +9,7 @@ import {
   useState,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useCallback,
   useImperativeHandle,
@@ -21,15 +22,16 @@ import { createTextExcerpt, findTextMatches, findTextRange } from '../../utils/t
 import { showTransientSearchHighlight } from '../../utils/transient-search-highlight';
 import type { ReaderSearchResult } from '../../components/reader/search-types';
 import type { ReadingMode } from '../../types/book';
-import { PdfPageView, type PdfDocument, type PageSize } from './PdfPageView';
+import { getPdfDisplayScale, PdfPageView, type PdfDocument, type PageSize } from './PdfPageView';
 import { PdfDoubleSidedReader } from './PdfDoubleSidedReader';
+import { getPdfPageVisibility, getPdfPageWindow, type PdfPageWindow } from './pdf-page-window';
 import { findLeadingPage } from './visible-page';
 import styles from './PdfReader.module.css';
 
 export interface PdfReaderHandle {
   goToPage: (pageNum: number) => void;
   goToProgress: (fraction: number) => void;
-  previewZoom: (zoom: number, anchor?: PdfZoomAnchor) => void;
+  previewZoom: (zoom: number, target?: PdfZoomTarget) => void;
   search: (query: string) => Promise<ReaderSearchResult[]>;
   goToSearchMatch: (pageNumber: number, query: string, matchIndex: number) => Promise<void>;
 }
@@ -44,6 +46,8 @@ export interface PdfZoomAnchor {
   scrollRatioX: number;
   scrollRatioY: number;
 }
+
+export type PdfZoomTarget = PdfZoomAnchor | Pick<PdfZoomAnchor, 'viewportX' | 'viewportY'>;
 
 export interface PdfReaderProps {
   fileData: ArrayBuffer;
@@ -64,8 +68,6 @@ interface PdfSearchPage {
 }
 
 interface PdfZoomPreviewTransform {
-  baseLeft: number;
-  baseTop: number;
   scale: number;
   translateX: number;
   translateY: number;
@@ -107,22 +109,36 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
   const isDoubleSided = readingMode === 'vertical';
   const isHorizontal = readingMode === 'horizontal';
   const isPaginated = readingMode === 'paginated';
+  const isVerticalScroll = !isDoubleSided && !isHorizontal && !isPaginated;
+  const isContinuous = isVerticalScroll || isHorizontal;
 
   const [pdfDoc, setPdfDoc] = useState<PdfDocument | null>(null);
-  const [currentPage, setCurrentPage] = useState<number>(Math.max(1, initialPage));
+  const [currentPage, setPage] = useState<number>(Math.max(1, initialPage));
+  const currentPageRef = useRef(currentPage);
+  const setCurrentPage = useCallback((page: number) => {
+    currentPageRef.current = page;
+    setPage(page);
+  }, []);
   const [totalPages, setTotalPages] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
-  const [measuredLayout, setMeasuredLayout] = useState(false);
-  const pageLayoutReady = isPaginated || measuredLayout;
+  const widestPage = useMemo(
+    () => Object.values(pageSizes).reduce((widest, page) => Math.max(widest, page.width), 0) || 612,
+    [pageSizes],
+  );
+  const [measuredLayout, setMeasuredLayout] = useState<{ document: PdfDocument; allPages: boolean }>();
+  const pageLayoutReady = isPaginated || (measuredLayout?.document === pdfDoc && (isDoubleSided || measuredLayout.allPages));
+  const restoredLayoutRef = useRef<{ document: PdfDocument; mode: ReadingMode } | undefined>(undefined);
   const [layoutVersion, setLayoutVersion] = useState(0);
+  const [pageWindow, setPageWindow] = useState<PdfPageWindow>();
   const [isPanning, setIsPanning] = useState(false);
   const [isSpaceDown, setIsSpaceDown] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageStackRef = useRef<HTMLDivElement>(null);
   const previewTransformRef = useRef<PdfZoomPreviewTransform | null>(null);
+  const deferredRendersRef = useRef(new Set<() => void>());
   const lastZoomAnchorRef = useRef<PdfZoomAnchor | undefined>(undefined);
   const initialPageRef = useRef(initialPage);
   const bookmarkFractionRef = useRef(Math.min(1, Math.max(0, bookmarkFraction)));
@@ -174,10 +190,28 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     [isHorizontal, isPaginated]
   );
 
+  const deferWhileZooming = useCallback((resume: () => void) => {
+    if (!previewTransformRef.current) return;
+    const pending = deferredRendersRef.current;
+    pending.add(resume);
+    return () => { pending.delete(resume); };
+  }, []);
+
+  const clearZoomPreview = useCallback((stack: HTMLElement | null | undefined) => {
+    if (stack) {
+      stack.style.transform = '';
+      stack.style.transformOrigin = '';
+    }
+    previewTransformRef.current = null;
+    const pending = deferredRendersRef.current;
+    for (const resume of pending) resume();
+    pending.clear();
+  }, []);
+
   const previewZoom = useCallback(
-    (nextZoom: number, anchor?: PdfZoomAnchor) => {
+    (nextZoom: number, target?: PdfZoomTarget) => {
       if (isDoubleSided && doubleSidedRef.current) {
-        doubleSidedRef.current.previewZoom(nextZoom, anchor);
+        doubleSidedRef.current.previewZoom(nextZoom, target);
         return;
       }
 
@@ -186,43 +220,55 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       if (!viewport || !pageStack) return;
 
       const scale = nextZoom / readerZoom;
-      if (Math.abs(scale - 1) < 0.005 || nextZoom <= 1.001) {
-        pageStack.style.transform = '';
-        pageStack.style.transformOrigin = '';
-        previewTransformRef.current = null;
-        if (anchor) {
-          lastZoomAnchorRef.current = anchor;
-        }
+      if (target && 'id' in target) lastZoomAnchorRef.current = target;
+      if (Math.abs(scale - 1) < 1e-7) {
+        clearZoomPreview(pageStack);
         return;
       }
 
-      const isZoomingOut = nextZoom < readerZoom;
-      const targetViewportX = isZoomingOut || !anchor
-        ? viewport.clientWidth / 2
-        : Math.max(0, Math.min(viewport.clientWidth, anchor.viewportX));
-      const targetViewportY = isZoomingOut || !anchor
-        ? viewport.clientHeight / 2
-        : Math.max(0, Math.min(viewport.clientHeight, anchor.viewportY));
+      const width = viewport.clientWidth;
+      const height = viewport.clientHeight;
+      const anchorX = target ? Math.max(0, Math.min(width, target.viewportX)) : width / 2;
+      const anchorY = target ? Math.max(0, Math.min(height, target.viewportY)) : height / 2;
+      const stackLeft = pageStack.offsetLeft;
+      const scrollLeft = viewport.scrollLeft;
+      const scrollTop = viewport.scrollTop;
+      const stackX = scrollLeft + anchorX - stackLeft;
+      const stackY = scrollTop + anchorY - pageStack.offsetTop;
 
-      const stackX = viewport.scrollLeft + targetViewportX - pageStack.offsetLeft;
-      const stackY = viewport.scrollTop + targetViewportY - pageStack.offsetTop;
-      const translateX = Math.round(stackX * (1 - scale));
-      const translateY = Math.round(stackY * (1 - scale));
+      // Apply each input delta to the current preview so changing direction or
+      // moving the pointer does not re-anchor the entire gesture to the old layout.
+      const previous = previewTransformRef.current;
+      const step = scale / (previous?.scale ?? 1);
+      let translateX = (previous?.translateX ?? 0) * step + stackX * (1 - step);
+      let translateY = (previous?.translateY ?? 0) * step + stackY * (1 - step);
 
-      if (anchor) {
-        lastZoomAnchorRef.current = anchor;
+      if (isVerticalScroll) {
+        // Preview the bounds of the settled layout. In particular, zooming out
+        // at the top of the document cannot push the first page below its margin.
+        const baseWidth = Math.floor(widestPage * getPdfDisplayScale(widestPage, width, readerZoom));
+        const previewWidth = baseWidth * scale;
+        const inset = Math.max(0, pageStack.offsetWidth - baseWidth) * scale / 2;
+        const spareWidth = width - 2 * stackLeft - previewWidth;
+        const leftLimit = scrollLeft - inset + Math.max(0, spareWidth) / 2;
+        translateX = Math.max(leftLimit + Math.min(0, spareWidth), Math.min(leftLimit, translateX));
+
+        const maxScrollTop = Math.max(0, viewport.scrollHeight - height + pageStack.offsetHeight * (scale - 1));
+        translateY = Math.max(scrollTop - maxScrollTop, Math.min(scrollTop, translateY));
+      } else if (isPaginated && pageStack.firstElementChild instanceof HTMLElement) {
+        const page = pageStack.firstElementChild;
+        const stackTop = pageStack.offsetTop;
+        const limitX = scrollLeft + (width - 2 * stackLeft - pageStack.offsetWidth * scale) / 2;
+        const limitY = scrollTop + (height - 2 * stackTop - pageStack.offsetHeight * scale) / 2;
+        if (page.offsetWidth * scale <= width - 2 * stackLeft) translateX = limitX;
+        if (page.offsetHeight * scale <= height - 2 * stackTop) translateY = limitY;
       }
+
       pageStack.style.transformOrigin = '0 0';
       pageStack.style.transform = `matrix(${scale}, 0, 0, ${scale}, ${translateX}, ${translateY})`;
-      previewTransformRef.current = {
-        baseLeft: pageStack.offsetLeft,
-        baseTop: pageStack.offsetTop,
-        scale,
-        translateX,
-        translateY,
-      };
+      previewTransformRef.current = { scale, translateX, translateY };
     },
-    [readerZoom, isDoubleSided]
+    [readerZoom, isDoubleSided, isPaginated, isVerticalScroll, clearZoomPreview, widestPage]
   );
 
   const goToPage = useCallback(
@@ -235,8 +281,13 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
         requestAnimationFrame(() => scrollToPage(clamped, behavior));
       }
     },
-    [scrollToPage, totalPages, isDoubleSided]
+    [scrollToPage, totalPages, isDoubleSided, setCurrentPage]
   );
+
+  const handleSpreadProgress = useCallback((chapterId: string, fraction: number, pageIndex: number) => {
+    setCurrentPage(pageIndex + 1);
+    onProgressUpdateRef.current(chapterId, fraction, pageIndex);
+  }, [setCurrentPage]);
 
   const searchPdf = useCallback(
     async (query: string): Promise<ReaderSearchResult[]> => {
@@ -339,10 +390,12 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       goToProgress: (fraction: number) => {
         const clamped = Math.min(1, Math.max(0, fraction));
         const page = totalPages > 1 ? Math.round(clamped * (totalPages - 1)) + 1 : 1;
-        setCurrentPage(page);
-
         if (isDoubleSided && doubleSidedRef.current) {
           doubleSidedRef.current.goToProgress(fraction);
+          return;
+        }
+        if (isPaginated) {
+          goToPage(page, 'auto');
           return;
         }
 
@@ -364,7 +417,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
         }
       },
     }),
-    [goToPage, goToSearchMatch, previewZoom, scrollToPage, searchPdf, totalPages, isDoubleSided, isHorizontal]
+    [goToPage, goToSearchMatch, previewZoom, scrollToPage, searchPdf, totalPages, isDoubleSided, isHorizontal, isPaginated]
   );
 
   useEffect(() => {
@@ -373,7 +426,9 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     setError(null);
     setPdfDoc(null);
     setPageSizes({});
-    setMeasuredLayout(false);
+    setMeasuredLayout(undefined);
+    restoredLayoutRef.current = undefined;
+    setPageWindow(undefined);
 
     if (!fileData || fileData.byteLength < 32) {
       setLoading(false);
@@ -407,23 +462,24 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       active = false;
       void loadingTask.destroy();
     };
-  }, [fileData]);
+  }, [fileData, setCurrentPage]);
 
   // Pages resolve their size lazily. Book mode needs only the first page
   // for spread geometry; continuous modes need stable dimensions to seek.
   useEffect(() => {
     if (!pdfDoc || isPaginated) return;
+    if (measuredLayout?.document === pdfDoc && (measuredLayout.allPages || isDoubleSided)) return;
     let active = true;
-    setMeasuredLayout(false);
+    const document = pdfDoc;
     async function measure() {
       const sizes: Record<number, PageSize> = {};
-      const count = isDoubleSided ? 1 : pdfDoc!.numPages;
+      const count = isDoubleSided ? 1 : document.numPages;
       for (let start = 1; start <= count && active; start += 4) {
         const length = Math.min(4, count - start + 1);
         await Promise.all(Array.from({ length }, async (_, index) => {
           const pageNumber = start + index;
           try {
-            const page = await pdfDoc!.getPage(pageNumber);
+            const page = await document.getPage(pageNumber);
             const { width, height } = page.getViewport({ scale: 1 });
             sizes[pageNumber] = { width, height };
           } catch {
@@ -433,11 +489,11 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       }
       if (!active) return;
       setPageSizes((previous) => ({ ...previous, ...sizes }));
-      setMeasuredLayout(true);
+      setMeasuredLayout({ document, allPages: !isDoubleSided });
     }
     void measure();
     return () => { active = false; };
-  }, [pdfDoc, isDoubleSided, isPaginated]);
+  }, [pdfDoc, isDoubleSided, isPaginated, measuredLayout]);
 
   // Trigger resize re-render observer
   useEffect(() => {
@@ -449,18 +505,22 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
   }, [pdfDoc]);
 
   useLayoutEffect(() => {
-    if (isDoubleSided) return;
-    if (previousReaderZoomRef.current === readerZoom) return;
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+    clearZoomPreview(pageStackRef.current);
+    lastZoomAnchorRef.current = undefined;
+  }, [fileData, readingMode, clearZoomPreview]);
+
+  useLayoutEffect(() => {
     const prevZoom = previousReaderZoomRef.current;
-    const wasZoomingOut = readerZoom < prevZoom;
     previousReaderZoomRef.current = readerZoom;
+    if (isDoubleSided || prevZoom === readerZoom) return;
+    const wasZoomingOut = readerZoom < prevZoom;
 
     const pageStack = pageStackRef.current ?? viewportRef.current?.querySelector<HTMLElement>('[class*="Stack"]');
-    if (pageStack) {
-      pageStack.style.transform = '';
-      pageStack.style.transformOrigin = '';
-    }
-    previewTransformRef.current = null;
+    clearZoomPreview(pageStack);
 
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -468,12 +528,8 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     const activeAnchor = zoomAnchor ?? lastZoomAnchorRef.current;
     lastZoomAnchorRef.current = undefined;
 
-    const targetViewportX = wasZoomingOut
-      ? viewport.clientWidth / 2
-      : (activeAnchor?.viewportX ?? viewport.clientWidth / 2);
-    const targetViewportY = wasZoomingOut
-      ? viewport.clientHeight / 2
-      : (activeAnchor?.viewportY ?? viewport.clientHeight / 2);
+    const targetViewportX = activeAnchor?.viewportX ?? viewport.clientWidth / 2;
+    const targetViewportY = activeAnchor?.viewportY ?? viewport.clientHeight / 2;
 
     const page = activeAnchor?.pageNumber
       ? pageStack?.querySelector<HTMLElement>(`[data-pdf-page="${activeAnchor.pageNumber}"]`)
@@ -494,7 +550,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
 
       const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      const nextScrollLeft = wasZoomingOut && readerZoom <= 1.0 && !isHorizontal
+      const nextScrollLeft = wasZoomingOut && readerZoom <= 1.0 && isPaginated
         ? Math.round(maxScrollLeft / 2)
         : Math.max(0, Math.min(maxScrollLeft, Math.round(viewport.scrollLeft + deltaX)));
       const nextScrollTop = Math.max(0, Math.min(maxScrollTop, Math.round(viewport.scrollTop + deltaY)));
@@ -542,7 +598,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       top: nextScrollTop,
       behavior: 'auto',
     });
-  }, [readerZoom, zoomAnchor, isHorizontal]);
+  }, [readerZoom, zoomAnchor, isDoubleSided, isHorizontal, isPaginated, clearZoomPreview]);
 
   // Keep single page centered on page switch in paginated mode
   useEffect(() => {
@@ -560,6 +616,25 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     onProgressUpdateRef.current(String(currentPage), Math.min(1, Math.max(0, fraction)), currentPage - 1);
   }, [currentPage, isPaginated, pdfDoc, totalPages]);
 
+  const updatePageWindow = useCallback((stack: HTMLDivElement, bounds: DOMRect) => {
+    // During a gesture keep the already-buffered canvases. Measuring transformed
+    // pages every frame would make work grow with document length.
+    if (previewTransformRef.current) return;
+    const next = getPdfPageWindow(stack.children, bounds, isHorizontal);
+    setPageWindow((previous) =>
+      previous?.firstVisible === next.firstVisible && previous.lastVisible === next.lastVisible &&
+      previous.firstBuffered === next.firstBuffered && previous.lastBuffered === next.lastBuffered ? previous : next
+    );
+  }, [isHorizontal]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const stack = pageStackRef.current;
+    if (isContinuous && viewport && stack) {
+      updatePageWindow(stack, viewport.getBoundingClientRect());
+    }
+  }, [isContinuous, pageLayoutReady, pageSizes, layoutVersion, readerZoom, zoomAnchor, updatePageWindow]);
+
   const reportScrollPosition = useCallback(() => {
     const viewport = viewportRef.current;
     const stack = pageStackRef.current;
@@ -568,51 +643,43 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     if (isPaginated) return; // Its page-change effect publishes progress once.
 
     const rect = viewport.getBoundingClientRect();
-    const edge = isHorizontal ? rect.left + 24 : rect.top + 16;
-    const page = findLeadingPage(stack.children, (bounds) => (isHorizontal ? bounds.right : bounds.bottom) > edge);
-    const visiblePage = Number(page?.getAttribute('data-pdf-page'));
-    if (!visiblePage) return;
+    if (isContinuous) updatePageWindow(stack, rect);
     const maxScroll = isHorizontal
       ? viewport.scrollWidth - viewport.clientWidth
       : viewport.scrollHeight - viewport.clientHeight;
     const offset = isHorizontal ? viewport.scrollLeft : viewport.scrollTop;
+    const edge = isHorizontal ? rect.left + 24 : rect.top + 16;
+    const lastPageInView = maxScroll > 1 && offset >= maxScroll - 1;
+    const page = lastPageInView
+      ? stack.lastElementChild
+      : findLeadingPage(stack.children, (bounds) => (isHorizontal ? bounds.right : bounds.bottom) > edge);
+    const visiblePage = Number(page?.getAttribute('data-pdf-page'));
+    if (!visiblePage) return;
     const fraction = maxScroll > 0 ? Math.min(1, Math.max(0, offset / maxScroll)) : 0;
     setCurrentPage(visiblePage);
     onProgressUpdateRef.current(String(visiblePage), fraction, visiblePage - 1);
-  }, [isHorizontal, isPaginated, totalPages]);
+  }, [isHorizontal, isPaginated, isContinuous, totalPages, updatePageWindow, setCurrentPage]);
 
-  // Restore initial page when layout becomes ready
-  useEffect(() => {
-    if (!pdfDoc || !pageLayoutReady || isDoubleSided) return;
-    const fraction = bookmarkFractionRef.current;
-    if (fraction > 0) {
-      const frame = requestAnimationFrame(() => {
-        const viewport = viewportRef.current;
-        if (!viewport || isPaginated) return;
-        if (isHorizontal) {
-          viewport.scrollLeft = fraction * Math.max(0, viewport.scrollWidth - viewport.clientWidth);
-        } else {
-          viewport.scrollTop = fraction * Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-        }
-        reportScrollPosition();
-      });
-      return () => cancelAnimationFrame(frame);
+  // Apply a saved fraction once. Every layout change thereafter starts at the
+  // page the user was reading in the layout they just left.
+  useLayoutEffect(() => {
+    if (!pdfDoc || !pageLayoutReady) return;
+    const previous = restoredLayoutRef.current;
+    if (previous?.document === pdfDoc && previous.mode === readingMode) return;
+    restoredLayoutRef.current = { document: pdfDoc, mode: readingMode };
+    const viewport = viewportRef.current;
+    if (!viewport || isDoubleSided || isPaginated) return;
+
+    const fraction = previous?.document === pdfDoc ? 0 : bookmarkFractionRef.current;
+    if (fraction > 0 && isHorizontal) {
+      viewport.scrollLeft = fraction * Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+    } else if (fraction > 0) {
+      viewport.scrollTop = fraction * Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    } else {
+      scrollToPage(currentPageRef.current, 'auto');
     }
-    let attempts = 0;
-    let frame = 0;
-    const seek = () => {
-      attempts += 1;
-      const page = Math.max(1, Math.min(initialPageRef.current, totalPages));
-      const target = pageStackRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
-      if (target || attempts >= 12) {
-        scrollToPage(page, 'auto');
-        return;
-      }
-      frame = requestAnimationFrame(seek);
-    };
-    frame = requestAnimationFrame(seek);
-    return () => cancelAnimationFrame(frame);
-  }, [pdfDoc, pageLayoutReady, scrollToPage, totalPages, isDoubleSided, isHorizontal, isPaginated, reportScrollPosition]);
+    reportScrollPosition();
+  }, [pdfDoc, pageLayoutReady, readingMode, scrollToPage, isDoubleSided, isHorizontal, isPaginated, reportScrollPosition]);
 
   const handleScroll = useCallback(() => {
     if (previewTransformRef.current !== null) return;
@@ -663,9 +730,10 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
         return;
       }
 
-      if (isHorizontal) {
-        // Translate vertical wheel scroll to horizontal scrolling
-        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      if (isHorizontal && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        const bottom = viewport.scrollHeight - viewport.clientHeight;
+        const canPanVertically = e.deltaY > 0 ? viewport.scrollTop < bottom - 1 : viewport.scrollTop > 1;
+        if (e.shiftKey || !canPanVertically) {
           e.preventDefault();
           viewport.scrollLeft += e.deltaY;
         }
@@ -813,6 +881,9 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       } else if (event.key === 'End') {
         event.preventDefault();
         goToPage(totalPages);
+      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        viewport.scrollBy({ top: event.key === 'ArrowDown' ? 64 : -64, behavior: 'auto' });
       }
       return;
     }
@@ -861,13 +932,12 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
         totalPages={totalPages}
         initialPage={currentPage}
         pageSizes={pageSizes}
-        onProgressUpdate={onProgressUpdate}
+        onProgressUpdate={handleSpreadProgress}
         onToggleControls={onToggleControls}
         readerZoom={readerZoom}
         zoomAnchor={zoomAnchor}
         onZoomGesture={onZoomGesture}
         searchPdf={searchPdf}
-        goToSearchMatch={goToSearchMatch}
         invertColors={invertColors}
       />
     );
@@ -888,6 +958,31 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
   const visiblePages = isPaginated
     ? [currentPage]
     : Array.from({ length: totalPages }, (_, index) => index + 1);
+
+  const pageStack = pdfDoc && pageLayoutReady && (
+    <div ref={pageStackRef} className={stackClassName} data-pdf-page-stack={isContinuous || undefined}>
+      {visiblePages.map((pageNumber) => {
+        const initiallyVisible = isPaginated || pageNumber === initialPageRef.current;
+        return (
+          <PdfPageView
+            key={pageNumber}
+            pdfDoc={pdfDoc}
+            pageNumber={pageNumber}
+            viewportRef={viewportRef}
+            pageSize={pageSizes[pageNumber]}
+            readerZoom={readerZoom}
+            layoutVersion={layoutVersion}
+            initiallyVisible={initiallyVisible}
+            visibility={isContinuous ? getPdfPageVisibility(pageNumber, pageWindow, initiallyVisible) : undefined}
+            onPageSize={setPageSize}
+            deferWhileZooming={deferWhileZooming}
+            layoutMode={currentLayoutMode}
+            invertColors={invertColors}
+          />
+        );
+      })}
+    </div>
+  );
 
   return (
     <div
@@ -934,24 +1029,8 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
           </div>
         )}
 
-        {pdfDoc && pageLayoutReady && (
-          <div ref={pageStackRef} className={stackClassName}>
-            {visiblePages.map((pageNumber) => (
-              <PdfPageView
-                key={pageNumber}
-                pdfDoc={pdfDoc}
-                pageNumber={pageNumber}
-                viewportRef={viewportRef}
-                pageSize={pageSizes[pageNumber]}
-                readerZoom={readerZoom}
-                layoutVersion={layoutVersion}
-                initiallyVisible={isPaginated || pageNumber === initialPageRef.current}
-                onPageSize={setPageSize}
-                layoutMode={currentLayoutMode}
-                invertColors={invertColors}
-              />
-            ))}
-          </div>
+        {pageStack && (
+          <div className={`${styles.zoomClip} ${isVerticalScroll ? '' : styles.centeredZoomClip}`}>{pageStack}</div>
         )}
       </div>
 
