@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
   useReaderZoom,
@@ -46,6 +46,42 @@ describe('useReaderZoom Hook and Math Helpers', () => {
     expect(gesture).not.toBeNull();
     expect(gesture?.distance).toBe(100);
     expect(gesture?.point).toEqual({ x: 100, y: 150 });
+  });
+
+  it('finds a vertical PDF zoom anchor near the viewport without scanning the document', () => {
+    vi.useFakeTimers();
+    try {
+      const stage = document.createElement('div');
+      const viewport = document.createElement('div');
+      viewport.dataset.readerViewport = 'pdf-vertical-scroll';
+      viewport.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+      const stack = document.createElement('div');
+      stack.dataset.pdfPageStack = 'true';
+      viewport.appendChild(stack);
+      stage.appendChild(viewport);
+      const readPageBounds = vi.fn((index: number) => new DOMRect(40, index * 100 - 40000, 720, 90));
+      for (let index = 0; index < 512; index++) {
+        const page = document.createElement('div');
+        page.dataset.pdfPage = String(index + 1);
+        page.getBoundingClientRect = () => readPageBounds(index);
+        stack.appendChild(page);
+      }
+      const stageRef = { current: stage };
+      const previewZoom = vi.fn();
+      const pdfReaderRef = { current: {
+        previewZoom, goToPage: vi.fn(), goToProgress: vi.fn(),
+        search: vi.fn(async () => []), goToSearchMatch: vi.fn(async () => {}),
+      } };
+      const { result } = renderHook(() => useReaderZoom({ sourceFormat: 'pdf', readerStageRef: stageRef, previewRefs: { pdfReaderRef } }));
+      act(() => result.current.zoomBy(1.1, { x: 16, y: 335 }));
+      expect(previewZoom).toHaveBeenCalledWith(1.1, { viewportX: 16, viewportY: 335 });
+      expect(readPageBounds).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(150));
+      expect(result.current.zoomAnchor?.pageNumber).toBe(404);
+      expect(readPageBounds.mock.calls.length).toBeLessThan(16);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('manages reader zoom state, zoomBy, zoomTo, and resetZoom', () => {

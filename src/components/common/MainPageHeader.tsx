@@ -18,6 +18,7 @@ import { getAppNavigationState, getAppTab } from '../../app/navigation';
 import { endLogoDrag, startLogoDrag } from '../../features/easter-egg/logo-drag';
 import { IncognitoIcon } from './IncognitoIcon';
 import { KoFiIcon } from './KoFiIcon';
+import { Modal } from './Modal';
 import styles from './MainPageHeader.module.css';
 
 const PANEL_TRANSITION_DURATION_MS = 200;
@@ -45,6 +46,7 @@ export function MainPageHeader({ libraryName }: MainPageHeaderProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [donateOpen, setDonateOpen] = useState(false);
+  const [betaOpen, setBetaOpen] = useState(false);
   const menuRef = useRef<HTMLElement>(null);
   const donateDialogRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -147,6 +149,10 @@ export function MainPageHeader({ libraryName }: MainPageHeaderProps) {
             onDragEnd={endLogoDrag}
           />
           <span className={styles.brandName}>WebXReader</span>
+          <button className={styles.betaBadge} type="button" aria-haspopup="dialog" aria-expanded={betaOpen}
+            onClick={() => setBetaOpen(true)}>
+            Beta
+          </button>
         </div>
         {libraryName && (
           <span className={styles.libraryName} title={libraryName} dir="auto">{libraryName}</span>
@@ -165,6 +171,16 @@ export function MainPageHeader({ libraryName }: MainPageHeaderProps) {
           <Menu size={20} />
         </button>
       </header>
+
+      <Modal isOpen={betaOpen} onClose={() => setBetaOpen(false)} title="WebXReader Beta" size="sm">
+        <div className={styles.betaDetails}>
+          <p><strong>This app is still a work in progress!</strong></p>
+          <p>Many planned features are still being built, and we’re continuing to improve the reading experience.</p>
+          <a href="https://github.com/xensenx/WebXReader/issues" target="_blank" rel="noreferrer">
+            Report an issue on GitHub <ExternalLink size={15} aria-hidden="true" />
+          </a>
+        </div>
+      </Modal>
 
       <div
         className={`${styles.overlay} ${isOpen ? styles.overlayOpen : ''}`}

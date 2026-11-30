@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { pdfjsLib } from '../../core/parsing/pdf-init';
 import { getPageRasterScale } from './page-raster-budget';
+import type { PdfPageVisibility } from './pdf-page-window';
 import styles from './PdfReader.module.css';
 
 export type PdfDocument = Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>;
@@ -81,7 +82,9 @@ export interface PdfPageViewProps {
   readerZoom: number;
   layoutVersion: number;
   initiallyVisible: boolean;
+  visibility?: PdfPageVisibility;
   onPageSize?: (pageNumber: number, size: PageSize) => void;
+  deferWhileZooming?: (resume: () => void) => (() => void) | undefined;
   layoutMode?: 'scroll' | 'horizontal' | 'paginated' | 'vertical';
   customWidth?: number;
   customHeight?: number;
@@ -101,7 +104,9 @@ export const PdfPageView = memo(function PdfPageView({
   readerZoom,
   layoutVersion,
   initiallyVisible,
+  visibility,
   onPageSize,
+  deferWhileZooming,
   layoutMode = 'scroll',
   customWidth,
   customHeight,
@@ -118,17 +123,20 @@ export const PdfPageView = memo(function PdfPageView({
     pageNumber: number;
     textContent: PdfTextContent;
   } | null>(null);
-  const [shouldRender, setShouldRender] = useState(initiallyVisible);
+  const [isInBuffer, setIsInBuffer] = useState(initiallyVisible);
+  const usesRenderWindow = visibility !== undefined;
+  const shouldRender = usesRenderWindow ? visibility !== 'offscreen' : isInBuffer;
   const isDirectlyVisibleRef = useRef(initiallyVisible);
   const [hasRendered, setHasRendered] = useState(false);
 
   useEffect(() => {
+    if (usesRenderWindow) return;
     const shell = shellRef.current;
     const root = viewportRef?.current ?? null;
     if (!shell) return;
 
     if (typeof IntersectionObserver === 'undefined') {
-      setShouldRender(true);
+      setIsInBuffer(true);
       isDirectlyVisibleRef.current = true;
       return;
     }
@@ -137,10 +145,10 @@ export const PdfPageView = memo(function PdfPageView({
     const bufferObserver = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          setShouldRender(true);
+          setIsInBuffer(true);
         } else if (layoutMode !== 'paginated') {
           // Keep only pages within 600px buffer rendered to conserve memory and worker throughput
-          setShouldRender(false);
+          setIsInBuffer(false);
         }
       },
       { root, rootMargin: '600px 600px' }
@@ -161,12 +169,14 @@ export const PdfPageView = memo(function PdfPageView({
       bufferObserver.disconnect();
       visibilityObserver.disconnect();
     };
-  }, [layoutMode, viewportRef]);
+  }, [layoutMode, viewportRef, usesRenderWindow]);
+
+  useEffect(() => {
+    if (visibility !== undefined) isDirectlyVisibleRef.current = visibility === 'visible';
+  }, [visibility]);
 
   useEffect(() => {
     if (shouldRender) return;
-    // When deeply scrolled away, free up canvas memory without resetting hasRendered,
-    // avoiding white flashing or shimmer flicker when scrolling back into view.
     if (canvasRef.current) {
       canvasRef.current.width = 0;
       canvasRef.current.height = 0;
@@ -177,6 +187,17 @@ export const PdfPageView = memo(function PdfPageView({
   useEffect(() => {
     if (!shouldRender || !canvasRef.current || !textLayerContainerRef.current) return;
     let active = true;
+    let timer: number;
+    let cancelDeferred: (() => void) | undefined;
+
+    const runWhenStable = (work: () => void) => {
+      if (!active) return;
+      cancelDeferred = deferWhileZooming?.(() => {
+        // The committed zoom can replace this job before it resumes.
+        timer = window.setTimeout(() => runWhenStable(work), 0);
+      });
+      if (!cancelDeferred) work();
+    };
 
     const render = async () => {
       try {
@@ -248,30 +269,31 @@ export const PdfPageView = memo(function PdfPageView({
           viewport,
           transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0],
         });
+        if (deferWhileZooming) task.onContinue = runWhenStable;
         renderTaskRef.current = task;
         await task.promise;
         await textLayerPromise;
         if (renderTaskRef.current === task) renderTaskRef.current = null;
         if (textLayerRef.current === textLayer) textLayerRef.current = null;
 
-        if (!active) return;
+        runWhenStable(() => {
+          const canvas = canvasRef.current;
+          const textLayerContainer = textLayerContainerRef.current;
+          if (!canvas || !textLayerContainer) return;
 
-        const canvas = canvasRef.current;
-        const textLayerContainer = textLayerContainerRef.current;
-        if (!canvas || !textLayerContainer) return;
+          // Keep the previous raster visible until both new layers are ready.
+          canvas.width = stagingCanvas.width;
+          canvas.height = stagingCanvas.height;
+          const visibleContext = canvas.getContext('2d', { alpha: false });
+          if (!visibleContext) return;
+          visibleContext.drawImage(stagingCanvas, 0, 0);
 
-        // Double-buffering: atomic copy onto visible canvas prevents blank flicker
-        canvas.width = stagingCanvas.width;
-        canvas.height = stagingCanvas.height;
-        const visibleContext = canvas.getContext('2d', { alpha: false });
-        if (!visibleContext) return;
-        visibleContext.drawImage(stagingCanvas, 0, 0);
-
-        if (textLayerReady) {
-          textLayerContainer.style.setProperty('--total-scale-factor', String(viewport.scale));
-          textLayerContainer.replaceChildren(...Array.from(stagedTextLayer.childNodes));
-        }
-        setHasRendered(true);
+          if (textLayerReady) {
+            textLayerContainer.style.setProperty('--total-scale-factor', String(viewport.scale));
+            textLayerContainer.replaceChildren(...Array.from(stagedTextLayer.childNodes));
+          }
+          setHasRendered(true);
+        });
       } catch (error) {
         if (error && typeof error === 'object' && 'name' in error && error.name === 'RenderingCancelledException') {
           return;
@@ -282,10 +304,11 @@ export const PdfPageView = memo(function PdfPageView({
 
     // Directly visible page renders with high priority (20ms); offscreen margin pages wait 120ms
     const debounceDelay = isDirectlyVisibleRef.current ? 20 : 120;
-    const timer = window.setTimeout(() => void render(), debounceDelay);
+    timer = window.setTimeout(() => runWhenStable(() => void render()), debounceDelay);
     return () => {
       active = false;
       window.clearTimeout(timer);
+      cancelDeferred?.();
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
         renderTaskRef.current = null;
@@ -303,6 +326,7 @@ export const PdfPageView = memo(function PdfPageView({
     layoutVersion,
     viewportRef,
     onPageSize,
+    deferWhileZooming,
     layoutMode,
     customWidth,
     customHeight,

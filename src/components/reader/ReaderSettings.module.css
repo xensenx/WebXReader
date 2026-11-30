@@ -146,8 +146,9 @@
   gap: var(--space-2);
 }
 
-.modeRowTxt {
-  grid-template-columns: repeat(2, 1fr);
+.modeRowTxt,
+.modeRowPdf {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .modeBtn {
