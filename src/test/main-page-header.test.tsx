@@ -1,11 +1,36 @@
-import { afterEach, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { SidePanelProvider } from '../app/providers/SidePanelContext';
 import { MainPageHeader } from '../components/common/MainPageHeader';
 
 afterEach(cleanup);
+
+it('opens the Beta notice and restores focus to the badge when dismissed', async () => {
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    const user = userEvent.setup();
+    render(<MemoryRouter><SidePanelProvider><MainPageHeader /></SidePanelProvider></MemoryRouter>);
+    const badge = screen.getByRole('button', { name: 'Beta' });
+    badge.focus();
+    await user.keyboard('{Enter}');
+    const dialog = screen.getByRole('dialog', { name: 'WebXReader Beta' });
+    expect(badge).toHaveAttribute('aria-expanded', 'true');
+    expect(dialog).toHaveTextContent('This app is still a work in progress!');
+    const link = within(dialog).getByRole('link', { name: 'Report an issue on GitHub' });
+    expect(link).toHaveAttribute('href', 'https://github.com/xensenx/WebXReader/issues');
+    const close = within(dialog).getByRole('button', { name: 'Close dialog' });
+    await waitFor(() => expect(close).toHaveFocus());
+    await user.tab();
+    expect(link).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(dialog).not.toBeInTheDocument();
+    expect(badge).toHaveFocus();
+  } finally {
+    scroll.mockRestore();
+  }
+});
 
 it('exposes secondary menu destinations as links', async () => {
   const user = userEvent.setup();
