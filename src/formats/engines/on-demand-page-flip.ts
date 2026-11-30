@@ -49,6 +49,7 @@ interface HtmlSheetRenderer {
 export class OnDemandPageFlip extends PageFlip {
   private frame: number | undefined;
   private destroyed = false;
+  private readonly canvasSheets = new WeakMap<HTMLCanvasElement, HtmlSheet>();
 
   constructor(element: HTMLElement, settings: PageFlipSettings) {
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -120,6 +121,15 @@ export class OnDemandPageFlip extends PageFlip {
     if (enabled) ui.setHandlers();
   }
 
+  /** Fill a portrait copy created before its source canvas was painted. */
+  refreshCanvasCopy(source: HTMLCanvasElement) {
+    const target = this.canvasSheets.get(source)?.getTemporaryCopy()?.getElement().querySelector('canvas');
+    if (!target || (target.width && target.height)) return;
+    target.width = source.width;
+    target.height = source.height;
+    target.getContext('2d')?.drawImage(source, 0, 0);
+  }
+
   /** Use after mounting canvas-backed HTML sheets that begin hidden. */
   configureCanvasBook() {
     const flip = this as unknown as Pick<PageFlipInteraction, 'getUI'> & {
@@ -141,6 +151,8 @@ export class OnDemandPageFlip extends PageFlip {
     };
 
     for (const sheet of flip.getPageCollection().getPages()) {
+      const source = sheet.getElement().querySelector('canvas');
+      if (source) this.canvasSheets.set(source, sheet);
       const clone = sheet.newTemporaryCopy.bind(sheet);
       sheet.newTemporaryCopy = () => {
         const previous = sheet.getTemporaryCopy();
@@ -148,7 +160,6 @@ export class OnDemandPageFlip extends PageFlip {
         if (copy === sheet || copy === previous) return copy;
         copyOwners.add(sheet);
         // cloneNode copies the element and size, but drops the canvas bitmap.
-        const source = sheet.getElement().querySelector('canvas');
         const target = copy.getElement().querySelector('canvas');
         if (source?.width && source.height && target) {
           target.getContext('2d')?.drawImage(source, 0, 0);

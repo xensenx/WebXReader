@@ -85,6 +85,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
     const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const hasDraggedRef = useRef(false);
     const canvasesRef = useRef(new Map<number, HTMLCanvasElement>());
+    const populatedCanvasesRef = useRef(new Set<number>());
     const renderJobsRef = useRef(new Map<number, SpreadRender>());
     const readerZoomRef = useRef(1);
     const committedZoomRef = useRef(1);
@@ -169,11 +170,15 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           job.task = undefined;
 
           // Double-buffered copy to visible canvas prevents blank flickering
+          populatedCanvasesRef.current.add(pageNum);
           canvas.width = targetWidth;
           canvas.height = targetHeight;
           const visibleCtx = canvas.getContext('2d', { alpha: false });
           if (visibleCtx) {
             visibleCtx.drawImage(stagingCanvas, 0, 0);
+            pageFlipRef.current?.refreshCanvasCopy(canvas);
+          } else {
+            jobs.delete(pageNum);
           }
         } catch (err) {
           if (jobs.get(pageNum) !== job) return;
@@ -193,11 +198,15 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       (activePageNum: number, zoom: number) => {
         const start = Math.max(1, activePageNum - 2);
         const end = Math.min(totalPages, activePageNum + 3);
-        // Clear distant canvases and release memory
         renderJobsRef.current.forEach((job, p) => {
           if (p >= start && p <= end) return;
           renderJobsRef.current.delete(p);
           job.task?.cancel();
+        });
+        // A failed higher resolution render can leave an older bitmap in place.
+        populatedCanvasesRef.current.forEach((p) => {
+          if (p >= start && p <= end) return;
+          populatedCanvasesRef.current.delete(p);
           const distantCanvas = canvasesRef.current.get(p);
           if (distantCanvas) {
             distantCanvas.width = 0;
@@ -310,6 +319,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
       }
       const canvases = canvasesRef.current;
       const renderJobs = renderJobsRef.current;
+      const populatedCanvases = populatedCanvasesRef.current;
 
       // Balance two-page spread with an even number of sheets
       const totalSheets = !dims.isPortrait && totalPages % 2 !== 0 ? totalPages + 1 : totalPages;
@@ -385,6 +395,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
         renderJobs.forEach((job) => job.task?.cancel());
         renderJobs.clear();
         canvases.clear();
+        populatedCanvases.clear();
       };
     }, [totalPages, spreadDimensions, renderNearbyPages]);
 

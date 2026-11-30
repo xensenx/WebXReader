@@ -73,6 +73,13 @@ interface PdfZoomPreviewTransform {
   translateY: number;
 }
 
+function getVerticalResizeAnchor(viewport: HTMLElement, stack: HTMLElement, viewportTop: number, zoom: number) {
+  const page = findLeadingPage(stack.children, (bounds) => bounds.bottom > viewportTop + 16);
+  if (!(page instanceof HTMLElement)) return null;
+  const top = page.offsetTop;
+  return { page, top, height: page.offsetHeight, scrollTop: viewport.scrollTop, zoom };
+}
+
 /**
  * Determines whether a pointer event target resides within selectable PDF text spans.
  *
@@ -135,6 +142,8 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
   const [isPanning, setIsPanning] = useState(false);
   const [isSpaceDown, setIsSpaceDown] = useState(false);
 
+  const resizeAnchorRef = useRef<ReturnType<typeof getVerticalResizeAnchor>>(null);
+  const settledResizeAnchorRef = useRef<ReturnType<typeof getVerticalResizeAnchor>>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageStackRef = useRef<HTMLDivElement>(null);
   const previewTransformRef = useRef<PdfZoomPreviewTransform | null>(null);
@@ -495,14 +504,42 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     return () => { active = false; };
   }, [pdfDoc, isDoubleSided, isPaginated, measuredLayout]);
 
-  // Trigger resize re-render observer
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => setLayoutVersion((version) => version + 1));
+    const observer = new ResizeObserver(() => {
+      const stack = pageStackRef.current;
+      if (isVerticalScroll && stack && !previewTransformRef.current && !resizeAnchorRef.current) {
+        // A media query can move the shells before ResizeObserver runs.
+        const settled = settledResizeAnchorRef.current;
+        resizeAnchorRef.current = settled?.page.parentElement === stack &&
+          settled.scrollTop === viewport.scrollTop && settled.zoom === readerZoom
+          ? settled
+          : getVerticalResizeAnchor(viewport, stack, viewport.getBoundingClientRect().top, readerZoom);
+      }
+      setLayoutVersion((version) => version + 1);
+    });
     observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [pdfDoc]);
+    return () => {
+      observer.disconnect();
+      resizeAnchorRef.current = null;
+    };
+  }, [pdfDoc, isDoubleSided, isVerticalScroll, readerZoom]);
+
+  useLayoutEffect(() => {
+    const anchor = resizeAnchorRef.current;
+    resizeAnchorRef.current = null;
+    const viewport = viewportRef.current;
+    if (!anchor || !viewport || !isVerticalScroll || anchor.zoom !== readerZoom ||
+      previewTransformRef.current || anchor.page.parentElement !== pageStackRef.current) return;
+
+    const { offsetTop: top, offsetHeight: height } = anchor.page;
+    if (top === anchor.top && height === anchor.height) return;
+    const localOffset = anchor.scrollTop + 16 - anchor.top;
+    // Keep the reading edge inside the same page if that page became shorter.
+    const offset = localOffset < anchor.height ? Math.min(localOffset, height - 1) : localOffset;
+    viewport.scrollTop = Math.max(0, top + offset - 16);
+  }, [layoutVersion, isVerticalScroll, readerZoom]);
 
   useLayoutEffect(() => {
     if (scrollFrameRef.current !== null) {
@@ -620,12 +657,16 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     // During a gesture keep the already-buffered canvases. Measuring transformed
     // pages every frame would make work grow with document length.
     if (previewTransformRef.current) return;
+    const viewport = viewportRef.current;
+    if (isVerticalScroll && viewport) {
+      settledResizeAnchorRef.current = getVerticalResizeAnchor(viewport, stack, bounds.top, readerZoom);
+    }
     const next = getPdfPageWindow(stack.children, bounds, isHorizontal);
     setPageWindow((previous) =>
       previous?.firstVisible === next.firstVisible && previous.lastVisible === next.lastVisible &&
       previous.firstBuffered === next.firstBuffered && previous.lastBuffered === next.lastBuffered ? previous : next
     );
-  }, [isHorizontal]);
+  }, [isHorizontal, isVerticalScroll, readerZoom]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
