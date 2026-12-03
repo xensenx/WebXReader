@@ -21,6 +21,59 @@
   animation: slideUp var(--transition-base) ease;
 }
 
+.drawerOverlay {
+  align-items: stretch;
+  padding: 0;
+}
+
+.startOverlay {
+  justify-content: flex-start;
+}
+
+.endOverlay {
+  justify-content: flex-end;
+}
+
+.drawerOverlay .content {
+  width: min(304px, 88vw);
+  max-height: 100dvh;
+  border-radius: 0;
+  background-color: var(--shell-bg);
+}
+
+.startOverlay .content {
+  border-inline-end: 1px solid var(--shell-divider);
+  animation: slideFromStart var(--transition-base) ease;
+}
+
+.endOverlay .content {
+  border-inline-start: 1px solid var(--shell-divider);
+  animation: slideFromEnd var(--transition-base) ease;
+}
+
+.drawerOverlay .body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3) var(--space-3) max(var(--space-4), env(safe-area-inset-bottom));
+}
+
+@keyframes slideFromStart {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes slideFromEnd {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawerOverlay,
+  .drawerOverlay .content {
+    animation: none;
+  }
+}
+
 /* Sizes */
 .sm {
   max-width: 400px;

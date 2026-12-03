@@ -12,6 +12,7 @@ import {
 import { KoFiIcon } from '../common/KoFiIcon';
 import { useAppBack } from '../../app/navigation';
 import type { WELCOME_PATH } from '../../app/legal';
+import { useWorkspace } from '../../app/workspace-context';
 import { TermsOfUse } from './TermsOfUse';
 import styles from './InformationPage.module.css';
 
@@ -28,6 +29,7 @@ interface InformationPageProps {
 
 export function InformationPage({ kind, backFallback }: InformationPageProps) {
   const { goBack, backLabel } = useAppBack(backFallback);
+  const workspace = useWorkspace();
 
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
@@ -35,18 +37,20 @@ export function InformationPage({ kind, backFallback }: InformationPageProps) {
 
   return (
     <div className={styles.container}>
-      <header className={styles.header}>
-        <button
-          className={styles.backBtn}
-          onClick={goBack}
-          title={backLabel}
-          aria-label={backLabel}
-          type="button"
-        >
-          <ArrowLeft size={20} />
-        </button>
-        <h1 className={styles.title}>{pageTitles[kind]}</h1>
-      </header>
+      {!workspace && (
+        <header className={styles.header} role="presentation">
+          <button
+            className={styles.backBtn}
+            onClick={goBack}
+            title={backLabel}
+            aria-label={backLabel}
+            type="button"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <h1 className={styles.title}>{pageTitles[kind]}</h1>
+        </header>
+      )}
 
       <main className={styles.main}>
         {kind === 'privacy' && <PrivacyPolicy />}

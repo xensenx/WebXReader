@@ -5,7 +5,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { SettingsProvider } from './app/providers/SettingsContext';
-import { SidePanelProvider } from './app/providers/SidePanelContext';
 import { useSettingsContext } from './app/providers/useSettingsContext';
 import { hasAcceptedCurrentTerms, PRIVACY_PATH, TERMS_PATH, TERMS_VERSION, WELCOME_PATH } from './app/legal';
 import { getTermsAcceptance, saveTermsAcceptance } from './core/storage/database';
@@ -54,11 +53,16 @@ function ApplicationRoutes() {
 
   const atWelcome = pathname === WELCOME_PATH;
   const showWelcome = atWelcome && acceptance === 'required';
-  const legalBackFallback = acceptance === 'accepted' ? '/' : WELCOME_PATH;
   return (
     <Routes>
-      <Route path={PRIVACY_PATH} element={<InformationPage kind="privacy" backFallback={legalBackFallback} />} />
-      <Route path={TERMS_PATH} element={<InformationPage kind="terms" backFallback={legalBackFallback} />} />
+      {acceptance !== 'accepted' && (
+        <>
+          <Route path={PRIVACY_PATH} element={acceptance === 'checking' ? <StartupStatus /> :
+            <InformationPage kind="privacy" backFallback={WELCOME_PATH} />} />
+          <Route path={TERMS_PATH} element={acceptance === 'checking' ? <StartupStatus /> :
+            <InformationPage kind="terms" backFallback={WELCOME_PATH} />} />
+        </>
+      )}
       <Route path="*" element={
         acceptance === 'checking' || (showWelcome && settingsLoading) ? <StartupStatus /> :
           acceptance === 'required' && !atWelcome ? <Navigate to={WELCOME_PATH} replace /> : (
@@ -81,9 +85,7 @@ export default function App() {
   return (
     <SettingsProvider>
       <HashRouter>
-        <SidePanelProvider>
-          <ApplicationRoutes />
-        </SidePanelProvider>
+        <ApplicationRoutes />
       </HashRouter>
     </SettingsProvider>
   );

@@ -1,5 +1,5 @@
 .container {
-  min-height: 100dvh;
+  min-height: var(--workspace-viewport-height, 100dvh);
   background: var(--color-bg);
   color: var(--color-text);
 }

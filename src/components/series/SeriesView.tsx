@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import type { WorkspaceContext } from '../../app/workspace-context';
 import { deleteSeriesBatch, listSeries, reorderBooksInSeries, saveSeries } from '../../core/storage/database';
 import { createSeriesEntry } from '../../features/series/series-browser';
 import { useSeriesScroll } from '../../features/series/use-series-scroll';
-import { useBooks, type LibraryBook } from '../../hooks/useBooks';
+import type { LibraryBook } from '../../hooks/useBooks';
 import type { BookSeries } from '../../types/book';
 import { generateId } from '../../utils';
 import { ConfirmDialog } from '../common/ConfirmDialog';
-import { MainPageHeader } from '../common/MainPageHeader';
 import { SeriesBrowser } from './SeriesBrowser';
 import { SeriesDetail } from './SeriesDetail';
 import { SeriesEditor } from './SeriesEditor';
@@ -17,7 +17,7 @@ export function SeriesView() {
   const navigate = useNavigate();
   const location = useLocation();
   const { seriesId } = useParams<{ seriesId: string }>();
-  const { books, loading: booksLoading, error: booksError } = useBooks();
+  const { library: { books, loading: booksLoading, error: booksError }, registerSeriesCreate } = useOutletContext<WorkspaceContext>();
   const [series, setSeries] = useState<BookSeries[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -46,6 +46,19 @@ export function SeriesView() {
   const activeEntry = entries.find((item) => item.series.id === seriesId);
   const activeSeries = activeEntry?.series;
   useSeriesScroll(seriesId, !waiting);
+
+  const openNewEditor = useCallback(() => {
+    setEditor({ series: { id: generateId(), title: '', bookIds: [] }, isNew: true });
+  }, []);
+
+  useEffect(() => {
+    if (seriesId) {
+      registerSeriesCreate(null);
+      return;
+    }
+    registerSeriesCreate(openNewEditor, canEdit && !error);
+    return () => registerSeriesCreate(null);
+  }, [seriesId, canEdit, error, openNewEditor, registerSeriesCreate]);
 
   useEffect(() => {
     if (!canEdit || seriesId) return;
@@ -97,13 +110,11 @@ export function SeriesView() {
 
   return (
     <div className={styles.container}>
-      <MainPageHeader />
       <main className={styles.main}>
         {!seriesId && <h1 className={styles.pageTitle}>Series</h1>}
         {(error || booksError) && <p className={styles.error} role="alert">{error || booksError}</p>}
         {!seriesId && (
           <SeriesBrowser entries={waiting ? [] : entries} waiting={waiting} canCreate={canEdit && !error}
-            onCreate={() => setEditor({ series: { id: generateId(), title: '', bookIds: [] }, isNew: true })}
             onDelete={deleteRows} />
         )}
         {waiting && <p className={styles.muted} role="status">Loading series...</p>}

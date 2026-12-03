@@ -6,34 +6,33 @@ import { SettingsView } from '../components/settings/SettingsView';
 import { InformationPage } from '../components/settings/InformationPage';
 import { PlannedFeaturePage } from '../components/common/PlannedFeaturePage';
 import { SeriesView } from '../components/series/SeriesView';
-import { LogoEasterEgg } from '../components/easter-egg/LogoEasterEgg';
-import { WELCOME_PATH } from './legal';
+import { ApplicationShell } from './ApplicationShell';
+import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 
 export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: ReactElement }) {
   const [libraryReady, setLibraryReady] = useState(false);
   const markLibraryReady = useCallback(() => setLibraryReady(true), []);
   const libraryBlocked = Boolean(welcomeDialog);
-  const library = (
-    <div inert={libraryBlocked} aria-hidden={libraryBlocked || undefined}>
-      <LibraryView onReady={libraryBlocked ? markLibraryReady : undefined} />
-    </div>
-  );
+  const library = <LibraryView onReady={libraryBlocked ? markLibraryReady : undefined} />;
   return (
     <>
       <Routes>
-        <Route path="/" element={library} />
-        <Route path={WELCOME_PATH} element={library} />
         <Route path="/read/:bookId" element={<ReaderView />} />
-        <Route path="/settings" element={<SettingsView />} />
-        <Route path="/series" element={<SeriesView />} />
-        <Route path="/series/:seriesId" element={<SeriesView />} />
-        <Route path="/private-mode" element={<PlannedFeaturePage title="Private mode" />} />
-        <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
-        <Route path="/about" element={<InformationPage kind="about" />} />
+        <Route element={<ApplicationShell blocked={libraryBlocked} />}>
+          <Route path="/" element={library} />
+          <Route path={WELCOME_PATH} element={library} />
+          <Route path="/settings" element={<SettingsView />} />
+          <Route path="/series" element={<SeriesView />} />
+          <Route path="/series/:seriesId" element={<SeriesView />} />
+          <Route path="/private-mode" element={<PlannedFeaturePage title="Private mode" />} />
+          <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
+          <Route path="/about" element={<InformationPage kind="about" />} />
+          <Route path={PRIVACY_PATH} element={<InformationPage kind="privacy" />} />
+          <Route path={TERMS_PATH} element={<InformationPage kind="terms" />} />
+        </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       {libraryReady && welcomeDialog}
-      {!libraryBlocked && <LogoEasterEgg />}
     </>
   );
 }

@@ -1,0 +1,88 @@
+.shell {
+  --workspace-header-height: 52px;
+  --workspace-resume-height: 0px;
+  --workspace-sidebar-width: 62px;
+  --workspace-tools-width: 276px;
+  --workspace-viewport-height: calc(100dvh - var(--workspace-header-height) - var(--workspace-resume-height));
+  min-height: 100dvh;
+  padding-bottom: var(--workspace-resume-height);
+  background: var(--shell-bg);
+}
+
+.shell[data-resume] { --workspace-resume-height: calc(56px + env(safe-area-inset-bottom)); }
+.shell[data-expanded] { --workspace-sidebar-width: 184px; }
+
+.body {
+  display: grid;
+  grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr);
+  min-height: var(--workspace-viewport-height);
+  transition: grid-template-columns var(--transition-base);
+}
+
+.shell[data-tools] .body {
+  grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr) var(--workspace-tools-width);
+}
+
+.sidebar,
+.toolsSidebar {
+  position: sticky;
+  top: var(--workspace-header-height);
+  align-self: start;
+  height: var(--workspace-viewport-height);
+  min-width: 0;
+  background: var(--shell-bg);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.sidebar {
+  padding: var(--space-2);
+  border-inline-end: 1px solid var(--shell-divider);
+}
+
+.toolsSidebar {
+  padding: var(--space-3);
+  border-inline-start: 1px solid var(--shell-divider);
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.content > * { flex: 1; }
+
+.primaryActionButton {
+  height: 32px;
+  padding-inline: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+@media (720px <= width < 980px) {
+  .shell[data-expanded] { --workspace-sidebar-width: 168px; }
+}
+
+@media (width < 720px) {
+  .shell { --workspace-header-height: 53px; }
+  .shell[data-search] { --workspace-header-height: 100px; }
+  .shell[data-resume] { --workspace-resume-height: calc(56px + env(safe-area-inset-bottom)); }
+  .body,
+  .shell[data-tools] .body { display: block; }
+  .content { min-height: var(--workspace-viewport-height); }
+
+  .primaryActionButton {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .primaryActionLabel { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .body { transition: none; }
+}

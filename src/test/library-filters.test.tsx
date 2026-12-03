@@ -1,9 +1,13 @@
-﻿import { useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+﻿import { afterEach, beforeEach, expect, describe, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { describe, expect, it, vi } from 'vitest';
-import { LibraryToolbar } from '../components/library/LibraryToolbar';
-import { countLibraryFilters, DEFAULT_LIBRARY_FILTERS, filterLibraryBooks } from '../features/library/library-filters';
+import { MemoryRouter } from 'react-router-dom';
+import WorkspaceRoutes from '../app/WorkspaceRoutes';
+import { SettingsProvider } from '../app/providers/SettingsContext';
+import { addBook, clearDatabase, clearSettings } from '../core/storage/database';
+import { DEFAULT_LIBRARY_FILTERS, filterLibraryBooks } from '../features/library/library-filters';
+import { clearLibraryViewState } from '../features/library/library-state';
+import { invalidateBooksCache } from '../hooks/useBooks';
 import type { Book } from '../types/book';
 
 function book(overrides: Partial<Book>): Book {
@@ -26,6 +30,19 @@ const books = [
 ];
 
 describe('Library filters', () => {
+  beforeEach(async () => {
+    await clearDatabase();
+    await clearSettings();
+    clearLibraryViewState();
+    invalidateBooksCache();
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
   it('combines groups with search and allows alternatives within formats and tags', () => {
     expect(filterLibraryBooks(books, {
       ...DEFAULT_LIBRARY_FILTERS,
@@ -49,32 +66,39 @@ describe('Library filters', () => {
     }, '').map(({ id }) => id)).toEqual(['d']);
   });
 
-  it('opens the panel, lists all formats, applies filters, and restores focus on Escape', () => {
-    function Toolbar() {
-      const [filters, setFilters] = useState(DEFAULT_LIBRARY_FILTERS);
-      const [open, setOpen] = useState(false);
-      return (
-        <LibraryToolbar
-          books={books} filters={filters} onFilterChange={setFilters} filtersOpen={open} onFiltersOpenChange={setOpen}
-          resultCount={filterLibraryBooks(books, filters, '').length} activeFilterCount={countLibraryFilters(filters)}
-          searchQuery="" onSearchChange={vi.fn()} sortField="title" onSortFieldChange={vi.fn()}
-          sortDirection="asc" onToggleSortDirection={vi.fn()} layout="grid" onLayoutChange={vi.fn()}
-          onImportClick={vi.fn()} selectionMode={false} onToggleSelectionMode={vi.fn()}
-        />
-      );
-    }
+  it('opens the utility drawer with collapsed filter summaries, expands categories, indicates active filters, and restores focus on Escape', async () => {
+    await Promise.all(books.map(addBook));
+    render(
+      <MemoryRouter>
+        <SettingsProvider>
+          <WorkspaceRoutes />
+        </SettingsProvider>
+      </MemoryRouter>,
+    );
 
-    render(<Toolbar />);
-    const trigger = screen.getByRole('button', { name: 'Filters' });
+    await screen.findByRole('button', { name: /Étude by A. Writer/ });
+    const trigger = screen.getByRole('button', { name: 'Open tools' });
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(trigger);
-    const panel = screen.getByRole('region', { name: 'Filters' });
+
+    const panel = screen.getByRole('region', { name: 'Library tools' });
+    expect(within(panel).getByTitle('All books')).toBeInTheDocument();
+    expect(within(panel).getByText('Formats')).toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByText('Formats'));
     const formats = within(panel).getByRole('group', { name: 'Formats' });
     expect(within(formats).getAllByRole('checkbox')).toHaveLength(20);
     fireEvent.click(within(formats).getByRole('checkbox', { name: 'PDF' }));
+    expect(within(panel).getByTitle('PDF')).toBeInTheDocument();
+    fireEvent.click(within(formats).getByRole('checkbox', { name: 'EPUB' }));
+    expect(within(panel).getByTitle('2 selected')).toBeInTheDocument();
+    fireEvent.click(within(formats).getByRole('checkbox', { name: 'EPUB' }));
+
+    fireEvent.click(within(panel).getByText('Reading status'));
     fireEvent.click(within(panel).getByRole('checkbox', { name: 'Unread' }));
     expect(within(panel).getByRole('status')).toHaveTextContent('1 book');
 
+    fireEvent.click(within(panel).getByText('Author'));
     const author = within(panel).getByRole('button', { name: 'Author' });
     fireEvent.keyDown(author, { key: 'ArrowDown' });
     const authorOption = within(screen.getByRole('listbox', { name: 'Author' })).getByRole('option', { selected: true });
@@ -84,6 +108,7 @@ describe('Library filters', () => {
     expect(author).toHaveFocus();
     expect(panel).toBeInTheDocument();
 
+    fireEvent.click(within(panel).getByText('Rating'));
     const rating = within(panel).getByRole('button', { name: 'Rating' });
     fireEvent.click(rating);
     expect(rating).toHaveAttribute('aria-expanded', 'true');
@@ -95,8 +120,48 @@ describe('Library filters', () => {
     fireEvent.keyDown(within(formats).getByRole('checkbox', { name: 'PDF' }), { key: 'Escape' });
     expect(panel).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
+    await waitFor(() => expect(trigger).toHaveAccessibleName('Open tools (filters active)'));
+
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
-    expect(screen.getByRole('status')).toHaveTextContent('3 books');
+    expect(within(screen.getByRole('region', { name: 'Library tools' })).getByRole('status')).toHaveTextContent('3 books');
+  });
+
+  it('expands and collapses all filter categories globally while tracking manual overrides and preserving active filters', async () => {
+    await Promise.all(books.map(addBook));
+    render(
+      <MemoryRouter>
+        <SettingsProvider>
+          <WorkspaceRoutes />
+        </SettingsProvider>
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('button', { name: /Étude by A. Writer/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Open tools' }));
+    const panel = screen.getByRole('region', { name: 'Library tools' });
+
+    const toggleAll = within(panel).getByRole('button', { name: 'Expand all filters' });
+    fireEvent.click(toggleAll);
+    expect(within(panel).getByRole('button', { name: 'Collapse all filters' })).toBeInTheDocument();
+    expect(within(panel).getByRole('group', { name: 'Formats' })).toBeVisible();
+    expect(within(panel).getByRole('group', { name: 'Tags' })).toBeVisible();
+
+    // Activate a filter, then collapse/expand all and verify the filter stays active.
+    fireEvent.click(within(panel).getByRole('checkbox', { name: 'PDF' }));
+    expect(within(panel).getByRole('status')).toHaveTextContent('2 books');
+
+    // Manually collapsing one category flips global action back to "Expand all filters".
+    fireEvent.click(within(panel).getByText('Formats'));
+    expect(within(panel).getByRole('button', { name: 'Expand all filters' })).toBeInTheDocument();
+    expect(within(panel).getByRole('status')).toHaveTextContent('2 books');
+
+    // Re-expanding that single category restores "Collapse all filters".
+    fireEvent.click(within(panel).getByText('Formats'));
+    const collapseAll = within(panel).getByRole('button', { name: 'Collapse all filters' });
+    fireEvent.click(collapseAll);
+    expect(within(panel).getByRole('button', { name: 'Expand all filters' })).toBeInTheDocument();
+    expect(within(panel).getByTitle('PDF')).toBeInTheDocument();
+    expect(within(panel).getByRole('status')).toHaveTextContent('2 books');
   });
 });

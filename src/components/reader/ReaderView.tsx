@@ -20,7 +20,8 @@ import {
   X,
 } from 'lucide-react';
 
-import { getBook, getBookContent, updateBook, saveBookContent, saveRecoveredEpubCover } from '../../core/storage/database';
+import { getBook, getBookContent, markBookOpened, updateBook, saveBookContent, saveRecoveredEpubCover } from '../../core/storage/database';
+import { useAppBack } from '../../app/navigation';
 import { extractEpubCover } from '../../core/parsing/epub-cover';
 import { splitHtmlIntoChapters } from '../../core/parsing/mht-parser';
 import { useReadingProgress } from '../../hooks/useReadingProgress';
@@ -159,9 +160,14 @@ function findChapter(chapters: readonly Chapter[], target: string): Chapter | un
 export function ReaderView() {
   const { bookId } = useParams<{ bookId: string }>();
   const navigate = useNavigate();
-  const fromSeries: unknown = useLocation().state?.fromSeries;
+  const { state: navigationState } = useLocation();
+  const fromSeries: unknown = navigationState?.fromSeries;
+  const fromWorkspace = typeof navigationState?.previousAppPage === 'string';
+  const workspaceBack = useAppBack();
   const returnPath = typeof fromSeries === 'string' ? getSeriesPath(fromSeries) : '/';
-  const returnLabel = returnPath === '/' ? 'Return to Library' : 'Return to series';
+  const backLabel = fromWorkspace ? workspaceBack.backLabel : returnPath === '/' ? 'Back to Library' : 'Back to series';
+  const returnLabel = backLabel.replace(/^Back /, 'Return ');
+  const goBack = () => fromWorkspace ? workspaceBack.goBack() : navigate(returnPath);
   const seriesContext = useBookSeries(bookId);
   const [dismissedRecommendation, setDismissedRecommendation] = useState<string>();
 
@@ -382,6 +388,7 @@ export function ReaderView() {
           }
         }
 
+        void markBookOpened(b.id).catch(() => {});
         setBook(b);
         setContent(c);
       } catch (err) {
@@ -685,9 +692,9 @@ export function ReaderView() {
           <Button
             variant="primary"
             icon={<ArrowLeft size={16} />}
-            onClick={() => navigate(returnPath)}
+            onClick={goBack}
           >
-            {returnPath === '/' ? 'Back to Library' : 'Back to series'}
+            {backLabel}
           </Button>
         </div>
       </div>
@@ -738,7 +745,7 @@ export function ReaderView() {
             className={styles.backBtn}
             onClick={() => {
               flush();
-              navigate(returnPath);
+              goBack();
             }}
             title={returnLabel}
             aria-label={returnLabel}

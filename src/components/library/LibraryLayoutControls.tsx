@@ -1,6 +1,6 @@
 import { LayoutGrid, List } from 'lucide-react';
 import type { LibraryLayout } from '../../types/book';
-import styles from './LibraryToolbar.module.css';
+import styles from './LibraryLayoutControls.module.css';
 
 export function LibraryLayoutControls({ layout, onLayoutChange, label = 'Library layout' }: {
   layout: LibraryLayout;

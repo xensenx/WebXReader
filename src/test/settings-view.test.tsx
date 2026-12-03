@@ -3,7 +3,9 @@ import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { SettingsView } from '../components/settings/SettingsView';
-import { SettingsProvider } from '../app/providers/SettingsContext';
+import { LibraryNameField } from '../components/settings/LibraryNameField';
+import { DEFAULT_SETTINGS } from '../types/book';
+import { SettingsProvider, useSettingsContext } from '../app/providers/SettingsContext';
 import * as database from '../core/storage/database';
 import { GIGABYTE, MEGABYTE } from '../core/storage/storage-limits';
 
@@ -67,7 +69,11 @@ describe('SettingsView master-detail browser-style navigation', () => {
       .mockReturnValueOnce(pendingSave)
       .mockResolvedValueOnce(undefined);
     const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    renderSettingsView();
+    function HiddenFieldHarness() {
+      const { settings, updateSettings } = useSettingsContext();
+      return <LibraryNameField value={settings.libraryName ?? ''} onSave={(libraryName) => updateSettings({ libraryName })} />;
+    }
+    render(<SettingsProvider><HiddenFieldHarness /></SettingsProvider>);
 
     const input = screen.getByRole('textbox', { name: 'Name your library' });
     const save = screen.getByRole('button', { name: 'Save name' });
@@ -89,6 +95,13 @@ describe('SettingsView master-detail browser-style navigation', () => {
     expect(saveSettings).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(save).toBeDisabled();
+  });
+
+  it('hides the library name field and preserves the saved preference', async () => {
+    await database.saveSettings({ ...DEFAULT_SETTINGS, libraryName: 'My reading room' });
+    renderSettingsView();
+    expect(screen.queryByRole('textbox', { name: 'Name your library' })).not.toBeInTheDocument();
+    expect((await database.getSettings())?.libraryName).toBe('My reading room');
   });
 
   it('switches to Reading options section and displays only its settings', async () => {
