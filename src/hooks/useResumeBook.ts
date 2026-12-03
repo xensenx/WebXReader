@@ -3,7 +3,7 @@ import { hasBookContent } from '../core/storage/database';
 import type { LibraryBook } from './useBooks';
 
 export function useResumeBook(books: readonly LibraryBook[], enabled: boolean) {
-  const [resolved, setResolved] = useState<{ books: readonly LibraryBook[]; book: LibraryBook }>();
+  const [resolvedBookId, setResolvedBookId] = useState<string>();
 
   useEffect(() => {
     if (!enabled) return;
@@ -17,16 +17,18 @@ export function useResumeBook(books: readonly LibraryBook[], enabled: boolean) {
         const available = await hasBookContent(book.id);
         if (!active) return;
         if (available) {
-          setResolved({ books, book });
+          setResolvedBookId(book.id);
           return;
         }
       }
-      if (active) setResolved(undefined);
+      if (active) setResolvedBookId(undefined);
     }
 
-    void resolve().catch(() => { if (active) setResolved(undefined); });
+    void resolve().catch(() => { if (active) setResolvedBookId(undefined); });
     return () => { active = false; };
   }, [books, enabled]);
 
-  return enabled && resolved?.books === books ? resolved.book : undefined;
+  return enabled && resolvedBookId !== undefined
+    ? books.find((book) => book.id === resolvedBookId && !book.archived)
+    : undefined;
 }

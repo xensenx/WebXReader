@@ -114,10 +114,6 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
   useEffect(() => clearContinueReadingTimers, [clearContinueReadingTimers]);
 
   useEffect(() => {
-    if (!resumeBook) clearContinueReadingTimers();
-  }, [resumeBook, clearContinueReadingTimers]);
-
-  useEffect(() => {
     if (!hasTools) setToolsActiveFiltersState(false);
   }, [hasTools]);
 

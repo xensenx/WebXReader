@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import WorkspaceRoutes from '../app/WorkspaceRoutes';
@@ -17,6 +17,7 @@ import {
 import { clearLibraryViewState, getLibraryViewState } from '../features/library/library-state';
 import { clearSeriesBrowserState } from '../features/series/series-browser';
 import { invalidateBooksCache } from '../hooks/useBooks';
+import { useResumeBook } from '../hooks/useResumeBook';
 import { DEFAULT_SETTINGS, type Book } from '../types/book';
 
 const searchLabel = 'Search by title, author, or tags';
@@ -214,7 +215,45 @@ it('retracts Continue Reading into the sidebar with temporary tint and restores 
   expect(await screen.findByRole('button', { name: 'Return to Library' })).toBeInTheDocument();
 });
 
-it('keeps library and series filters isolated across routes and renders the 4-column desktop grid class on library only', async () => {
+it('lets the retraction finish while Continue Reading is hidden in private mode', async () => {
+  await addBook(book('a', 'Readable title', { readingStatus: 'reading' }));
+  await saveBookContent({ bookId: 'a', format: 'txt', rawText: 'A book in progress.' });
+  renderWorkspace();
+  await screen.findByRole('contentinfo', { name: 'Continue Reading' });
+
+  vi.useFakeTimers();
+  fireEvent.click(within(strip()).getByRole('button', { name: 'Hide Continue Reading bar' }));
+  fireEvent.click(navigation().getByRole('link', { name: 'Private mode' }));
+  act(() => vi.advanceTimersByTime(1200));
+  vi.useRealTimers();
+
+  fireEvent.click(navigation().getByRole('link', { name: 'Stats' }));
+  const restore = await navigation().findByRole('button', { name: /Show Continue Reading bar: Readable title/ });
+  expect(restore).not.toHaveAttribute('data-highlight');
+  expect(screen.queryByRole('contentinfo', { name: 'Continue Reading', hidden: true })).not.toBeInTheDocument();
+});
+
+it('returns current book data while rechecking a refreshed library', async () => {
+  const original = { ...book('a', 'Original title', { readingStatus: 'reading' }), readingProgress: 0.1 };
+  await addBook(original);
+  await saveBookContent({ bookId: 'a', format: 'txt', rawText: 'A book in progress.' });
+  const { result, rerender } = renderHook(({ books, enabled }) => useResumeBook(books, enabled), {
+    initialProps: { books: [original], enabled: true },
+  });
+  await waitFor(() => expect(result.current).toBe(original));
+
+  const updated = { ...original, title: 'Updated title', readingProgress: 0.5 };
+  rerender({ books: [updated], enabled: true });
+  expect(result.current).toBe(updated);
+  rerender({ books: [updated], enabled: false });
+  expect(result.current).toBeUndefined();
+  rerender({ books: [{ ...updated, archived: true }], enabled: true });
+  expect(result.current).toBeUndefined();
+  rerender({ books: [], enabled: true });
+  expect(result.current).toBeUndefined();
+});
+
+it('keeps library and series filters isolated across routes and uses the library grid class only for the library', async () => {
   await addBook(book('a', 'Alpha Book', { readingStatus: 'unread' }));
   await addBook(book('b', 'Beta Book', { readingStatus: 'completed' }));
   await saveSeries({ id: 's1', title: 'Series One', bookIds: ['a', 'b'] });

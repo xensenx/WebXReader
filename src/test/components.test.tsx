@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { Button } from '../components/common/Button';
 import { EmptyState } from '../components/common/EmptyState';
+import { Modal } from '../components/common/Modal';
 import { SearchInput } from '../components/common/SearchInput';
 import { ImportDialog } from '../components/library/ImportDialog';
 import { BookOpen } from 'lucide-react';
@@ -21,6 +22,30 @@ describe('Common UI Components', () => {
 
     fireEvent.click(button);
     expect(handleClick).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['First', 'Second'])('keeps the body locked when the %s modal closes first', (firstToClose) => {
+    function dialogs(closed?: string) {
+      return ['First', 'Second'].map((title) => (
+        <Modal key={title} isOpen={title !== closed} title={title} onClose={() => {}}>
+          Modal content
+        </Modal>
+      ));
+    }
+
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'scroll';
+    const view = render(dialogs());
+    try {
+      expect(document.body.style.overflow).toBe('hidden');
+      view.rerender(dialogs(firstToClose));
+      expect(document.body.style.overflow).toBe('hidden');
+      view.unmount();
+      expect(document.body.style.overflow).toBe('scroll');
+    } finally {
+      view.unmount();
+      document.body.style.overflow = originalOverflow;
+    }
   });
 
   it('renders EmptyState with icon, title, description, and action button', () => {

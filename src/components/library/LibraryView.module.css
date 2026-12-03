@@ -28,27 +28,21 @@
 }
 
 .libraryBookGrid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: clamp(var(--space-3), 1.8vw, var(--space-6));
+  --library-grid-gap: clamp(var(--space-3), 1.8vw, var(--space-6));
+  /* Each track takes at least a quarter of the space left after three gaps, capping the grid at four. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(180px, calc((100% - 3 * var(--library-grid-gap)) / 4))), 1fr));
+  gap: var(--library-grid-gap);
 }
 
 @media (width < 900px) {
   .libraryBookGrid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-4);
+    --library-grid-gap: var(--space-4);
   }
 }
 
 @media (width < 600px) {
   .libraryBookGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3);
-  }
-}
-
-@media (width < 340px) {
-  .libraryBookGrid {
-    grid-template-columns: minmax(0, 1fr);
+    --library-grid-gap: var(--space-3);
   }
 }
 

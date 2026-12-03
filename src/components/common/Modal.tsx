@@ -27,6 +27,9 @@ interface ModalProps {
 const FOCUSABLE_SELECTORS =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+let bodyScrollLockCount = 0;
+let previousBodyOverflow = '';
+
 export function Modal({
   isOpen, onClose, title, children, size = 'md', initialFocusRef, returnFocusRef,
   placement, id, closeLabel = 'Close dialog', restoreScroll = true,
@@ -61,10 +64,16 @@ export function Modal({
   useEffect(() => {
     if (isOpen) {
       const scrollY = window.scrollY;
-      const previousOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
+      if (bodyScrollLockCount === 0) {
+        previousBodyOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+      }
+      bodyScrollLockCount += 1;
       return () => {
-        document.body.style.overflow = previousOverflow;
+        bodyScrollLockCount -= 1;
+        if (bodyScrollLockCount === 0) {
+          document.body.style.overflow = previousBodyOverflow;
+        }
         if (restoreScroll && window.scrollY !== scrollY) window.scrollTo(0, scrollY);
       };
     }
