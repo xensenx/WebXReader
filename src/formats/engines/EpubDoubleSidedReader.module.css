@@ -46,26 +46,12 @@
   background-color: var(--epub-sheet-bg, #ffffff);
 }
 
-.bookWrapper :global(.stf__wrapper) {
-  position: relative !important;
-  width: 100% !important;
-  height: 100% !important;
-  box-sizing: border-box !important;
-}
-
-.bookWrapper :global(.stf__block) {
-  position: absolute !important;
-  width: 100% !important;
-  height: 100% !important;
-  box-sizing: border-box !important;
-}
-
 .flipPage {
   width: 100%;
   height: 100%;
   box-sizing: border-box;
   overflow: hidden;
-  position: relative;
+  position: absolute;
   background-color: var(--epub-sheet-bg, #ffffff);
   color: var(--epub-sheet-color, #1a1a1a);
   box-shadow: inset 0 0 1px rgba(0, 0, 0, 0.1);
@@ -362,32 +348,14 @@
   margin: auto;
 }
 
-:global(.stf__parent) {
-  position: relative;
-  display: block;
-  box-sizing: border-box;
-  transform: translateZ(0);
-  touch-action: pan-y;
-  width: 100% !important;
-  height: 100% !important;
-}
-
-:global(.stf__wrapper) {
+.flipBookMount :global(.stf__wrapper) {
   position: relative;
   width: 100% !important;
   height: 100% !important;
   box-sizing: border-box;
 }
 
-:global(.stf__parent canvas) {
-  position: absolute;
-  width: 100%;
-  height: 100%;
-  left: 0;
-  top: 0;
-}
-
-:global(.stf__block) {
+.flipBookMount :global(.stf__block) {
   position: absolute;
   width: 100% !important;
   height: 100% !important;
@@ -397,25 +365,9 @@
   perspective: 2000px;
 }
 
-:global(.stf__item) {
-  display: none;
-  position: absolute;
-  transform-style: preserve-3d;
-}
-
-:global(.stf__outerShadow),
-:global(.stf__innerShadow),
-:global(.stf__hardShadow),
-:global(.stf__hardInnerShadow) {
-  position: absolute;
-  left: 0;
-  top: 0;
-}
-
-.flipBookMount {
-  width: 100%;
-  height: 100%;
-  position: relative;
+.flipBookMount:global(.stf__parent) {
+  width: 100% !important;
+  height: 100% !important;
 }
 
 .measureRoot {

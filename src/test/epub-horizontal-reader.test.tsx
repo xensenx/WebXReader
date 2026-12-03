@@ -47,7 +47,7 @@ describe('EPUB Horizontal Scroll Reader', () => {
     expect(nextBtn).toBeInTheDocument();
   });
 
-  it('translates vertical mouse wheel deltaY to horizontal scrollLeft', () => {
+  it('accumulates vertical wheel movement without jumping a page and leaves horizontal input native', () => {
     const dummyBuffer = new ArrayBuffer(8);
     const onProgressUpdate = vi.fn();
 
@@ -62,23 +62,17 @@ describe('EPUB Horizontal Scroll Reader', () => {
     const horizontalTrack = container.querySelector('[class*="horizontalTrack"]') as HTMLElement;
     expect(horizontalTrack).toBeInTheDocument();
 
-    // Setup scrollLeft mock for jsdom if needed
-    let mockScrollLeft = 0;
-    Object.defineProperty(horizontalTrack, 'scrollLeft', {
-      get: () => mockScrollLeft,
-      set: (val: number) => {
-        mockScrollLeft = val;
-      },
-      configurable: true,
-    });
+    Object.defineProperty(horizontalTrack, 'clientWidth', { value: 800 });
 
-    // Simulate mouse wheel with deltaY = 120
-    fireEvent.wheel(container.firstElementChild as HTMLElement, {
-      deltaY: 120,
-      deltaX: 0,
-    });
-
-    expect(mockScrollLeft).toBe(120);
+    expect(fireEvent.wheel(horizontalTrack, { deltaY: 120 })).toBe(false);
+    expect(horizontalTrack.scrollLeft).toBe(120);
+    expect(fireEvent.wheel(horizontalTrack, { deltaY: 40 })).toBe(false);
+    expect(horizontalTrack.scrollLeft).toBe(160);
+    expect(fireEvent.wheel(horizontalTrack, { deltaY: -3, deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(false);
+    expect(horizontalTrack.scrollLeft).toBe(112);
+    expect(fireEvent.wheel(horizontalTrack, { deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE })).toBe(false);
+    expect(fireEvent.wheel(horizontalTrack, { deltaX: 120, deltaY: 20 })).toBe(true);
+    expect(horizontalTrack.scrollLeft).toBe(912);
   });
 
   it('handles keyboard navigation with arrow keys, page up/down, space, home, and end', () => {
@@ -320,32 +314,22 @@ describe('EPUB Horizontal Scroll Reader', () => {
       const dummyBuffer = new ArrayBuffer(8);
       const ref = React.createRef<EpubReaderHandle>();
 
-      const { container } = render(
-        <EpubHorizontalReader
-          ref={ref}
-          fileData={dummyBuffer}
-          settings={baseSettings}
-          onProgressUpdate={vi.fn()}
-        />
-      );
+      const props = { fileData: dummyBuffer, settings: baseSettings, onProgressUpdate: vi.fn() };
+      const { container, rerender } = render(<EpubHorizontalReader ref={ref} {...props} />);
 
       const track = container.querySelector('[class*="horizontalTrack"]') as HTMLElement;
       expect(track).toBeInTheDocument();
 
-      // Zoom in to 1.6x anchored at an offset pointer location
+      const anchor = { viewportX: 200, viewportY: 150, scrollRatioX: 0, scrollRatioY: 0 };
       act(() => {
-        ref.current?.previewZoom(1.6, {
-          viewportX: 200,
-          viewportY: 150,
-          scrollRatioX: 0,
-          scrollRatioY: 0,
-        });
+        ref.current?.previewZoom(1.6, anchor);
       });
 
       expect(track.style.getPropertyValue('--epub-reader-zoom')).toBe('1.6');
-      // When zoomed in, pan variables are defined and applied
-      expect(track.style.getPropertyValue('--epub-pan-x')).toBeDefined();
-      expect(track.style.getPropertyValue('--epub-pan-y')).toBeDefined();
+      const setProperty = vi.spyOn(track.style, 'setProperty');
+      rerender(<EpubHorizontalReader ref={ref} {...props} readerZoom={1.6} zoomAnchor={anchor} />);
+      expect(setProperty).not.toHaveBeenCalled();
+      setProperty.mockRestore();
 
       // Zoom out to 1.0 (center)
       act(() => {

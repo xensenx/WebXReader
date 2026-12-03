@@ -92,7 +92,7 @@ export function useReaderZoom({
   const [readerZoom, setReaderZoom] = useState(1);
   const readerZoomRef = useRef(1);
   const [zoomAnchor, setZoomAnchor] = useState<ReaderZoomAnchor | undefined>(undefined);
-  const pdfZoomAnchorRef = useRef<ReaderZoomAnchor | undefined>(undefined);
+  const deferredZoomAnchorRef = useRef<ReaderZoomAnchor | undefined>(undefined);
   const zoomLabelRef = useRef<HTMLSpanElement>(null);
   const previousReaderZoomRef = useRef(readerZoom);
   const zoomAnchorIdRef = useRef(0);
@@ -100,7 +100,7 @@ export function useReaderZoom({
   const wheelZoomPointRef = useRef<{ x: number; y: number } | undefined>(undefined);
   const wheelZoomFrameRef = useRef<number | null>(null);
   const lastWheelZoomAtRef = useRef(0);
-  const pdfZoomCommitTimerRef = useRef<number | null>(null);
+  const zoomCommitTimerRef = useRef<number | null>(null);
   const touchZoomStartRef = useRef<{ distance: number; zoom: number } | null>(null);
   const touchZoomPendingRef = useRef<{ zoom: number; point: { x: number; y: number } } | null>(null);
   const touchZoomFrameRef = useRef<number | null>(null);
@@ -120,6 +120,15 @@ export function useReaderZoom({
       : clientY;
     const viewportX = Math.max(0, Math.min(viewport.clientWidth, x - viewportRect.left));
     const viewportY = Math.max(0, Math.min(viewport.clientHeight, y - viewportRect.top));
+    const viewportAnchor = {
+      id: ++zoomAnchorIdRef.current,
+      viewportX,
+      viewportY,
+      scrollRatioX: (viewport.scrollLeft + viewportX) / Math.max(1, viewport.scrollWidth),
+      scrollRatioY: (viewport.scrollTop + viewportY) / Math.max(1, viewport.scrollHeight),
+    };
+    if (viewport.dataset.readerViewport === 'epub-horizontal-scroll') return viewportAnchor satisfies ReaderZoomAnchor;
+
     const hit = (
       typeof document.elementFromPoint === 'function'
         ? (document.elementFromPoint(x, y) as HTMLElement | null)
@@ -166,18 +175,17 @@ export function useReaderZoom({
         : null;
     const section = hitSection && stage.contains(hitSection) ? hitSection : null;
     const sectionRect = section?.getBoundingClientRect();
+    const pageX = pageRect?.width ? (x - pageRect.left) / pageRect.width : undefined;
+    const pageY = pageRect?.height ? (y - pageRect.top) / pageRect.height : undefined;
 
     return {
-      id: ++zoomAnchorIdRef.current,
+      ...viewportAnchor,
       pageNumber: page
         ? Number(page.dataset.pdfPage || page.dataset.cbzPage || page.dataset.djvuPage || page.dataset.imagePage)
         : undefined,
-      pageX: pageRect?.width
-        ? Math.max(0, Math.min(1, (x - pageRect.left) / pageRect.width))
-        : undefined,
-      pageY: pageRect?.height
-        ? Math.max(0, Math.min(1, (y - pageRect.top) / pageRect.height))
-        : undefined,
+      // Preserve the offset when the horizontal zoom point is between sheets.
+      pageX: pageX === undefined || horizontalPdf ? pageX : Math.max(0, Math.min(1, pageX)),
+      pageY: pageY === undefined || horizontalPdf ? pageY : Math.max(0, Math.min(1, pageY)),
       epubSectionIndex: section ? Number(section.dataset.epubSectionIndex) : undefined,
       epubSectionX: sectionRect?.width
         ? Math.max(0, Math.min(1, (x - sectionRect.left) / sectionRect.width))
@@ -188,10 +196,6 @@ export function useReaderZoom({
       flowAnchor: flowElement && flowRect?.height
         ? { element: flowElement, fractionY: Math.max(0, Math.min(1, (y - flowRect.top) / flowRect.height)) }
         : undefined,
-      viewportX,
-      viewportY,
-      scrollRatioX: (viewport.scrollLeft + viewportX) / Math.max(1, viewport.scrollWidth),
-      scrollRatioY: (viewport.scrollTop + viewportY) / Math.max(1, viewport.scrollHeight),
     } satisfies ReaderZoomAnchor;
   }, [readerStageRef, sourceFormat]);
 
@@ -200,16 +204,17 @@ export function useReaderZoom({
     readerZoomRef.current = nextZoom;
     const pdfReader = sourceFormat === 'pdf' ? previewRefs?.pdfReaderRef?.current : null;
     const pdfViewport = pdfReader ? readerStageRef.current?.querySelector('[data-reader-viewport^="pdf-"]') : null;
+    const epubReader = sourceFormat === 'epub' ? previewRefs?.epubReaderRef?.current : null;
+    const horizontalEpub = epubReader &&
+      readerStageRef.current?.querySelector('[data-reader-viewport="epub-horizontal-scroll"]');
     const captureAnchor = () => captureZoomAnchor(point?.x, point?.y, useCenter);
     const anchor = pdfViewport ? undefined : captureAnchor();
-    if (!isFixedLayout(sourceFormat)) {
+    if (!horizontalEpub && !isFixedLayout(sourceFormat)) {
       if (anchor) {
-        pdfZoomAnchorRef.current = anchor;
+        deferredZoomAnchorRef.current = anchor;
         setZoomAnchor(anchor);
       }
-      if (sourceFormat === 'epub') {
-        previewRefs?.epubReaderRef?.current?.previewZoom(nextZoom, anchor ?? captureZoomAnchor());
-      }
+      epubReader?.previewZoom(nextZoom, anchor);
       setReaderZoom(nextZoom);
       if (zoomLabelRef.current) {
         const percent = Math.round(nextZoom * 100);
@@ -219,7 +224,10 @@ export function useReaderZoom({
       return;
     }
 
-    if (pdfReader && pdfViewport) {
+    if (horizontalEpub) {
+      deferredZoomAnchorRef.current = anchor;
+      epubReader.previewZoom(nextZoom, anchor);
+    } else if (pdfReader && pdfViewport) {
       // During the gesture, the preview only needs a position in the viewport.
       // Resolve the page and its coordinates once, from the final preview.
       const rect = !useCenter && point ? pdfViewport.getBoundingClientRect() : undefined;
@@ -228,9 +236,9 @@ export function useReaderZoom({
         viewportY: point.y - rect.top,
       } : undefined);
     } else {
-      const activeAnchor = anchor ?? pdfZoomAnchorRef.current ?? captureZoomAnchor();
+      const activeAnchor = anchor ?? deferredZoomAnchorRef.current ?? captureZoomAnchor();
       if (activeAnchor) {
-        pdfZoomAnchorRef.current = activeAnchor;
+        deferredZoomAnchorRef.current = activeAnchor;
         previewRefs?.pdfReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
         previewRefs?.cbzReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
         previewRefs?.djvuReaderRef?.current?.previewZoom(nextZoom, activeAnchor);
@@ -243,15 +251,15 @@ export function useReaderZoom({
       zoomLabelRef.current.setAttribute('aria-label', `Book zoom ${percent} percent`);
     }
 
-    if (pdfZoomCommitTimerRef.current !== null) {
-      window.clearTimeout(pdfZoomCommitTimerRef.current);
+    if (zoomCommitTimerRef.current !== null) {
+      window.clearTimeout(zoomCommitTimerRef.current);
     }
-    pdfZoomCommitTimerRef.current = window.setTimeout(() => {
-      const settledAnchor = pdfViewport ? captureAnchor() : pdfZoomAnchorRef.current;
-      pdfZoomAnchorRef.current = settledAnchor;
+    zoomCommitTimerRef.current = window.setTimeout(() => {
+      const settledAnchor = pdfViewport ? captureAnchor() : deferredZoomAnchorRef.current;
+      deferredZoomAnchorRef.current = settledAnchor;
       setZoomAnchor(settledAnchor);
       setReaderZoom(readerZoomRef.current);
-      pdfZoomCommitTimerRef.current = null;
+      zoomCommitTimerRef.current = null;
     }, 120);
   }, [captureZoomAnchor, previewRefs, readerStageRef, sourceFormat]);
 
@@ -269,7 +277,7 @@ export function useReaderZoom({
     const anchor = sourceFormat === 'pdf' || sourceFormat === 'epub' || sourceFormat === 'mht' ? captureZoomAnchor() : undefined;
     readerZoomRef.current = 1;
     setZoomAnchor(anchor);
-    pdfZoomAnchorRef.current = undefined;
+    deferredZoomAnchorRef.current = undefined;
     wheelZoomDeltaRef.current = 0;
     wheelZoomPointRef.current = undefined;
     lastWheelZoomAtRef.current = 0;
@@ -284,9 +292,9 @@ export function useReaderZoom({
       cancelAnimationFrame(touchZoomFrameRef.current);
       touchZoomFrameRef.current = null;
     }
-    if (pdfZoomCommitTimerRef.current !== null) {
-      window.clearTimeout(pdfZoomCommitTimerRef.current);
-      pdfZoomCommitTimerRef.current = null;
+    if (zoomCommitTimerRef.current !== null) {
+      window.clearTimeout(zoomCommitTimerRef.current);
+      zoomCommitTimerRef.current = null;
     }
     setReaderZoom(1);
     if (sourceFormat === 'epub') {
@@ -344,7 +352,7 @@ export function useReaderZoom({
   useEffect(() => () => {
     if (wheelZoomFrameRef.current !== null) cancelAnimationFrame(wheelZoomFrameRef.current);
     if (touchZoomFrameRef.current !== null) cancelAnimationFrame(touchZoomFrameRef.current);
-    if (pdfZoomCommitTimerRef.current !== null) window.clearTimeout(pdfZoomCommitTimerRef.current);
+    if (zoomCommitTimerRef.current !== null) window.clearTimeout(zoomCommitTimerRef.current);
   }, []);
 
   // Viewport anchor restoration for reflowable content

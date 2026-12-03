@@ -313,6 +313,47 @@ describe('PDF Reader Enhancements', () => {
       expect(stack.style.transform).toBe('matrix(0.75, 0, 0, 0.75, 96, 0)');
     });
 
+    it('keeps horizontal zoom previews within the first and last PDF page edges', () => {
+      const ref = React.createRef<PdfReaderHandle>();
+      const { container } = render(
+        <PdfReader ref={ref} fileData={dummyBuffer} readingMode="horizontal" onProgressUpdate={vi.fn()} />
+      );
+      const viewport = container.querySelector<HTMLElement>('[data-reader-viewport="pdf-horizontal-scroll"]')!;
+      Object.defineProperties(viewport, {
+        clientWidth: { value: 792 },
+        offsetWidth: { value: 800 },
+        clientHeight: { value: 600 },
+        scrollWidth: { value: 1984 },
+      });
+      const stack = document.createElement('div');
+      stack.className = 'horizontalStack';
+      Object.defineProperties(stack, {
+        offsetLeft: { value: 16 },
+        offsetTop: { value: 24 },
+        offsetHeight: { value: 552 },
+      });
+      for (const left of [64, 1568]) {
+        const page = document.createElement('div');
+        Object.defineProperties(page, {
+          offsetLeft: { get: () => left - (stack.style.transform ? 16 : 0) },
+          offsetParent: { get: () => stack.style.transform ? stack : viewport },
+          offsetWidth: { value: 400 },
+        });
+        stack.appendChild(page);
+      }
+      viewport.appendChild(stack);
+      const translationX = () => Number(stack.style.transform.split(',')[4]);
+
+      act(() => ref.current?.previewZoom(0.75));
+      expect(translationX()).toBe(12);
+      act(() => ref.current?.previewZoom(1));
+
+      viewport.scrollLeft = 1184;
+      act(() => ref.current?.previewZoom(0.8));
+      act(() => ref.current?.previewZoom(0.75));
+      expect(translationX()).toBe(488);
+    });
+
     it('allows text selection when clicking on text spans while zoomed in, without grabbing', () => {
       const { container } = render(
         <PdfReader
@@ -533,8 +574,10 @@ describe('PDF Reader Enhancements', () => {
       // Verify book stage and container exist
       const bookStage = container.querySelector('[class*="bookStage"]');
       expect(bookStage).toBeInTheDocument();
-      const bookContainer = container.querySelector('[class*="bookContainer"]');
+      const bookContainer = container.querySelector<HTMLElement>('[class*="bookContainer"]');
       expect(bookContainer).toBeInTheDocument();
+      const mount = bookContainer?.firstElementChild as HTMLElement;
+      expect(bookContainer).toHaveStyle({ width: mount.style.width, height: mount.style.height });
 
       // Verify page sheets exist with soft density (not rigid hard covers)
       const sheets = container.querySelectorAll('[class*="pageSheet"]');

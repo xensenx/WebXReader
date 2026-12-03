@@ -70,6 +70,12 @@
   font-weight: 600;
 }
 
+.betaContributing {
+  width: 100%;
+  border-top: 1px solid var(--color-border-light);
+  padding-top: var(--space-3);
+}
+
 .iconButton {
   display: flex;
   align-items: center;

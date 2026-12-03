@@ -172,13 +172,19 @@ export function MainPageHeader({ libraryName }: MainPageHeaderProps) {
         </button>
       </header>
 
-      <Modal isOpen={betaOpen} onClose={() => setBetaOpen(false)} title="WebXReader Beta" size="sm">
+      <Modal isOpen={betaOpen} onClose={() => setBetaOpen(false)} title="WebXReader Beta">
         <div className={styles.betaDetails}>
           <p><strong>This app is still a work in progress!</strong></p>
           <p>Many planned features are still being built, and we’re continuing to improve the reading experience.</p>
           <a href="https://github.com/xensenx/WebXReader/issues" target="_blank" rel="noreferrer">
             Report an issue on GitHub <ExternalLink size={15} aria-hidden="true" />
           </a>
+          <div className={styles.betaContributing}>
+            <p><strong>Contributors are welcome!</strong></p>
+            <a href="https://github.com/xensenx/WebXReader/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer">
+              Read the contributing guide <ExternalLink size={15} aria-hidden="true" />
+            </a>
+          </div>
         </div>
       </Modal>
 

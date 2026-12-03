@@ -71,6 +71,40 @@ interface PdfZoomPreviewTransform {
   scale: number;
   translateX: number;
   translateY: number;
+  horizontalEdge?: 'start' | 'end';
+}
+
+function clampHorizontalPreview(
+  viewport: HTMLElement,
+  stack: HTMLElement,
+  preview: PdfZoomPreviewTransform
+): PdfZoomPreviewTransform {
+  const first = stack.firstElementChild;
+  const last = stack.lastElementChild;
+  if (!(first instanceof HTMLElement) || !(last instanceof HTMLElement)) return preview;
+
+  const { scale, translateX, translateY } = preview;
+  const { scrollLeft, scrollTop, clientWidth, clientHeight } = viewport;
+  const left = stack.offsetLeft;
+  const top = stack.offsetTop;
+  // Adding the transform can make the stack the pages' offset parent.
+  const leadingEdge = first.offsetLeft - (first.offsetParent === stack ? 0 : left);
+  const trailingEdge = last.offsetLeft + last.offsetWidth - (last.offsetParent === stack ? 0 : left);
+  const trailingMargin = viewport.scrollWidth - left - trailingEdge;
+  const scaledHeight = stack.offsetHeight * scale;
+  const overflowY = Math.max(0, scaledHeight - (clientHeight - 2 * top));
+  const scrollableWidth = overflowY > 0 ? clientWidth : viewport.offsetWidth;
+  // Match the settled scroll limits at the first and last sheet during the preview.
+  const maxX = scrollLeft + leadingEdge * (1 - scale);
+  const minX = scrollLeft + scrollableWidth - trailingMargin - left - trailingEdge * scale;
+  const centerY = scrollTop + clientHeight / 2 - top - scaledHeight / 2;
+  const horizontalEdge = minX >= maxX || translateX >= maxX ? 'start' : translateX <= minX ? 'end' : undefined;
+  return {
+    scale,
+    translateX: Math.min(maxX, Math.max(minX, translateX)),
+    translateY: Math.max(centerY - overflowY / 2, Math.min(centerY + overflowY / 2, translateY)),
+    horizontalEdge,
+  };
 }
 
 function getVerticalResizeAnchor(viewport: HTMLElement, stack: HTMLElement, viewportTop: number, zoom: number) {
@@ -249,10 +283,15 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       // moving the pointer does not re-anchor the entire gesture to the old layout.
       const previous = previewTransformRef.current;
       const step = scale / (previous?.scale ?? 1);
-      let translateX = (previous?.translateX ?? 0) * step + stackX * (1 - step);
-      let translateY = (previous?.translateY ?? 0) * step + stackY * (1 - step);
+      let preview: PdfZoomPreviewTransform = {
+        scale,
+        translateX: (previous?.translateX ?? 0) * step + stackX * (1 - step),
+        translateY: (previous?.translateY ?? 0) * step + stackY * (1 - step),
+      };
 
-      if (isVerticalScroll) {
+      if (isHorizontal) {
+        preview = clampHorizontalPreview(viewport, pageStack, preview);
+      } else if (isVerticalScroll) {
         // Preview the bounds of the settled layout. In particular, zooming out
         // at the top of the document cannot push the first page below its margin.
         const baseWidth = Math.floor(widestPage * getPdfDisplayScale(widestPage, width, readerZoom));
@@ -260,24 +299,24 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
         const inset = Math.max(0, pageStack.offsetWidth - baseWidth) * scale / 2;
         const spareWidth = width - 2 * stackLeft - previewWidth;
         const leftLimit = scrollLeft - inset + Math.max(0, spareWidth) / 2;
-        translateX = Math.max(leftLimit + Math.min(0, spareWidth), Math.min(leftLimit, translateX));
+        preview.translateX = Math.max(leftLimit + Math.min(0, spareWidth), Math.min(leftLimit, preview.translateX));
 
         const maxScrollTop = Math.max(0, viewport.scrollHeight - height + pageStack.offsetHeight * (scale - 1));
-        translateY = Math.max(scrollTop - maxScrollTop, Math.min(scrollTop, translateY));
+        preview.translateY = Math.max(scrollTop - maxScrollTop, Math.min(scrollTop, preview.translateY));
       } else if (isPaginated && pageStack.firstElementChild instanceof HTMLElement) {
         const page = pageStack.firstElementChild;
         const stackTop = pageStack.offsetTop;
         const limitX = scrollLeft + (width - 2 * stackLeft - pageStack.offsetWidth * scale) / 2;
         const limitY = scrollTop + (height - 2 * stackTop - pageStack.offsetHeight * scale) / 2;
-        if (page.offsetWidth * scale <= width - 2 * stackLeft) translateX = limitX;
-        if (page.offsetHeight * scale <= height - 2 * stackTop) translateY = limitY;
+        if (page.offsetWidth * scale <= width - 2 * stackLeft) preview.translateX = limitX;
+        if (page.offsetHeight * scale <= height - 2 * stackTop) preview.translateY = limitY;
       }
 
       pageStack.style.transformOrigin = '0 0';
-      pageStack.style.transform = `matrix(${scale}, 0, 0, ${scale}, ${translateX}, ${translateY})`;
-      previewTransformRef.current = { scale, translateX, translateY };
+      pageStack.style.transform = `matrix(${scale}, 0, 0, ${scale}, ${preview.translateX}, ${preview.translateY})`;
+      previewTransformRef.current = preview;
     },
-    [readerZoom, isDoubleSided, isPaginated, isVerticalScroll, clearZoomPreview, widestPage]
+    [readerZoom, isDoubleSided, isHorizontal, isPaginated, isVerticalScroll, clearZoomPreview, widestPage]
   );
 
   const goToPage = useCallback(
@@ -557,6 +596,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     const wasZoomingOut = readerZoom < prevZoom;
 
     const pageStack = pageStackRef.current ?? viewportRef.current?.querySelector<HTMLElement>('[class*="Stack"]');
+    const horizontalEdge = previewTransformRef.current?.horizontalEdge;
     clearZoomPreview(pageStack);
 
     const viewport = viewportRef.current;
@@ -587,9 +627,10 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
 
       const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      const nextScrollLeft = wasZoomingOut && readerZoom <= 1.0 && isPaginated
-        ? Math.round(maxScrollLeft / 2)
-        : Math.max(0, Math.min(maxScrollLeft, Math.round(viewport.scrollLeft + deltaX)));
+      let nextScrollLeft = Math.max(0, Math.min(maxScrollLeft, Math.round(viewport.scrollLeft + deltaX)));
+      if (horizontalEdge === 'start') nextScrollLeft = 0;
+      if (horizontalEdge === 'end') nextScrollLeft = maxScrollLeft;
+      if (wasZoomingOut && readerZoom <= 1.0 && isPaginated) nextScrollLeft = Math.round(maxScrollLeft / 2);
       const nextScrollTop = Math.max(0, Math.min(maxScrollTop, Math.round(viewport.scrollTop + deltaY)));
 
       viewport.scrollTo({
@@ -600,7 +641,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       return;
     }
 
-    if (readerZoom <= 1.0) {
+    if (readerZoom <= 1.0 && !isHorizontal) {
       // Zoomed out to <= 100%: reset horizontal scroll to center and preserve vertical scroll
       const maxScrollX = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
       viewport.scrollTo({
