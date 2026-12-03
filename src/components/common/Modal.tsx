@@ -25,7 +25,39 @@ interface ModalProps {
 }
 
 const FOCUSABLE_SELECTORS =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), summary, textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function isElementFocusable(el: HTMLElement, container: HTMLElement): boolean {
+  if (el.getAttribute('tabindex') === '-1') return false;
+  if (el.hasAttribute('disabled') || el.closest('[hidden], [inert]')) return false;
+
+  const closedDetails = el.closest('details:not([open])');
+  if (closedDetails && (el.tagName !== 'SUMMARY' || el.parentElement !== closedDetails)) {
+    return false;
+  }
+
+  if (window.getComputedStyle(el).visibility === 'hidden') return false;
+  for (let node: HTMLElement | null = el; node && node !== container; node = node.parentElement) {
+    if (window.getComputedStyle(node).display === 'none') return false;
+  }
+
+  if (el instanceof HTMLInputElement && el.type === 'radio' && el.name) {
+    const scope = el.form ?? container;
+    const checked = Array.from(scope.querySelectorAll<HTMLInputElement>('input[type="radio"]')).find(
+      (radio) => radio.name === el.name && !radio.disabled && radio.checked
+    );
+    if (checked) return el === checked;
+  }
+
+  return true;
+}
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter((el) =>
+    isElementFocusable(el, container)
+  );
+}
 
 let bodyScrollLockCount = 0;
 let previousBodyOverflow = '';
@@ -54,7 +86,7 @@ export function Modal({
       const target = initialFocusRef?.current;
       if (target) target.focus();
       else if (!contentRef.current?.contains(document.activeElement)) {
-        contentRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTORS)?.focus();
+        getFocusableElements(contentRef.current)[0]?.focus();
       }
     });
     return () => cancelAnimationFrame(focusFrame);
@@ -94,13 +126,16 @@ export function Modal({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Focus trap
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
+  // Focus trap (native listener captures events from portalled descendants too)
+  useEffect(() => {
+    const overlay = overlayRef.current;
+    if (!isOpen || !overlay) return;
 
-      const focusableElements = contentRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS);
-      if (!focusableElements || focusableElements.length === 0) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.key !== 'Tab') return;
+
+      const focusableElements = getFocusableElements(contentRef.current);
+      if (focusableElements.length === 0) return;
 
       const firstElement = focusableElements[0];
       const lastElement = focusableElements[focusableElements.length - 1];
@@ -110,15 +145,15 @@ export function Modal({
           e.preventDefault();
           lastElement.focus();
         }
-      } else {
-        if (document.activeElement === lastElement || !contentRef.current?.contains(document.activeElement)) {
-          e.preventDefault();
-          firstElement.focus();
-        }
+      } else if (document.activeElement === lastElement || !contentRef.current?.contains(document.activeElement)) {
+        e.preventDefault();
+        firstElement.focus();
       }
-    },
-    []
-  );
+    }
+
+    overlay.addEventListener('keydown', handleKeyDown);
+    return () => overlay.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
 
   // Backdrop click
   const handleBackdropClick = useCallback(
@@ -143,7 +178,6 @@ export function Modal({
       className={overlayClass}
       ref={overlayRef}
       onClick={handleBackdropClick}
-      onKeyDown={handleKeyDown}
       role="dialog"
       aria-modal="true"
       aria-label={title}

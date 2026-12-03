@@ -350,3 +350,36 @@ it('does not render an existing custom library name in the header', async () => 
   expect(within(screen.getByRole('banner')).queryByText('Saved library name')).not.toBeInTheDocument();
   expect((await getSettings())?.libraryName).toBe('Saved library name');
 });
+
+it('traps Tab and Shift+Tab inside the narrow tools drawer modal including portalled controls', async () => {
+  const originalMatchMedia = window.matchMedia;
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...originalMatchMedia(query),
+    matches: query === '(width < 960px)',
+  }));
+  await addBook(book('alpha', 'Alpha Book'));
+  const user = userEvent.setup();
+
+  renderWorkspace('/');
+  await screen.findByText('Alpha Book');
+
+  await user.click(screen.getByRole('button', { name: 'Open tools' }));
+  const dialog = screen.getByRole('dialog', { name: 'Library tools' });
+  const closeButton = within(dialog).getByRole('button', { name: 'Close tools panel' });
+  await waitFor(() => expect(closeButton).toHaveFocus());
+
+  // Expand the last filter category ("Rating") so a radio control sits at the end of the portalled list
+  await user.click(within(dialog).getByText('Rating'));
+  const expandButton = within(dialog).getByRole('button', { name: 'Expand all filters' });
+  expect(expandButton).toBeInTheDocument();
+
+  // Shift+Tab from the modal close button wraps into the portalled Rating control instead of leaving the dialog
+  closeButton.focus();
+  await user.tab({ shift: true });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(closeButton);
+
+  // Tab from that last portalled control wraps back to the modal close button
+  await user.tab();
+  expect(closeButton).toHaveFocus();
+});
