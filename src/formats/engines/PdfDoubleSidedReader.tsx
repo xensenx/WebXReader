@@ -648,7 +648,10 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
             }
           }}
         >
-          <div ref={bookContainerRef} className={styles.bookContainer} />
+          <div ref={bookContainerRef} className={styles.bookContainer} style={spreadDimensions ? {
+            width: spreadDimensions.pageWidth * (isPortrait ? 1 : 2),
+            height: spreadDimensions.pageHeight,
+          } : undefined} />
         </div>
 
         {/* Floating previous page button */}

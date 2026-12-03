@@ -116,4 +116,43 @@ describe('useReaderZoom Hook and Math Helpers', () => {
     expect(result.current.readerZoom).toBe(1);
     expect(result.current.readerZoomRef.current).toBe(1);
   });
+
+  it('previews horizontal EPUB zoom immediately and only commits the last scale', () => {
+    vi.useFakeTimers();
+    try {
+      const stage = document.createElement('div');
+      const viewport = document.createElement('div');
+      viewport.dataset.readerViewport = 'epub-horizontal-scroll';
+      viewport.getBoundingClientRect = () => new DOMRect(20, 40, 800, 600);
+      Object.defineProperties(viewport, {
+        clientWidth: { value: 800 },
+        clientHeight: { value: 600 },
+      });
+      stage.appendChild(viewport);
+      const stageRef = { current: stage };
+      const previewZoom = vi.fn();
+      const epubReaderRef = { current: {
+        previewZoom, goToHref: vi.fn(), goToCfi: vi.fn(), goToProgress: vi.fn(),
+        search: vi.fn(async () => []), goToSearchMatch: vi.fn(async () => {}),
+      } };
+      const { result } = renderHook(() => useReaderZoom({
+        sourceFormat: 'epub', readerStageRef: stageRef, previewRefs: { epubReaderRef },
+      }));
+
+      act(() => result.current.zoomTo(1.2, { x: 220, y: 340 }));
+      expect(previewZoom).toHaveBeenLastCalledWith(1.2, expect.objectContaining({ viewportX: 200, viewportY: 300 }));
+      act(() => vi.advanceTimersByTime(90));
+      act(() => result.current.zoomTo(1.4, { x: 240, y: 360 }));
+      expect(previewZoom).toHaveBeenLastCalledWith(1.4, expect.objectContaining({ viewportX: 220, viewportY: 320 }));
+      act(() => vi.advanceTimersByTime(90));
+      expect(result.current.readerZoom).toBe(1);
+
+      act(() => vi.advanceTimersByTime(40));
+      expect(result.current.readerZoom).toBe(1.4);
+      expect(result.current.zoomAnchor?.viewportX).toBe(220);
+      expect(previewZoom).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

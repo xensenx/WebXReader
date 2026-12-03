@@ -18,12 +18,17 @@ it('opens the Beta notice and restores focus to the badge when dismissed', async
     const dialog = screen.getByRole('dialog', { name: 'WebXReader Beta' });
     expect(badge).toHaveAttribute('aria-expanded', 'true');
     expect(dialog).toHaveTextContent('This app is still a work in progress!');
+    expect(dialog).toHaveTextContent('Contributors are welcome!');
     const link = within(dialog).getByRole('link', { name: 'Report an issue on GitHub' });
     expect(link).toHaveAttribute('href', 'https://github.com/xensenx/WebXReader/issues');
+    const guide = within(dialog).getByRole('link', { name: 'Read the contributing guide' });
+    expect(guide).toHaveAttribute('href', 'https://github.com/xensenx/WebXReader/blob/main/CONTRIBUTING.md');
     const close = within(dialog).getByRole('button', { name: 'Close dialog' });
     await waitFor(() => expect(close).toHaveFocus());
     await user.tab();
     expect(link).toHaveFocus();
+    await user.tab();
+    expect(guide).toHaveFocus();
     await user.keyboard('{Escape}');
     expect(dialog).not.toBeInTheDocument();
     expect(badge).toHaveFocus();

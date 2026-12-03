@@ -27,8 +27,7 @@
   align-items: center;
   overflow-x: auto;
   overflow-y: hidden;
-  scroll-behavior: smooth;
-  scroll-snap-type: x mandatory;
+  scroll-behavior: auto;
   overscroll-behavior-x: contain;
   box-sizing: border-box;
   -webkit-overflow-scrolling: touch;
@@ -37,12 +36,6 @@
   padding: 0 var(--horizontal-track-pad, 48px);
   transform: translate(var(--epub-pan-x, 0px), var(--epub-pan-y, 0px)) scale(var(--epub-reader-zoom, 1));
   transform-origin: center center;
-  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.horizontalTrack.isPanningTrack {
-  scroll-behavior: auto !important;
-  transition: none !important;
 }
 
 .horizontalTrack::-webkit-scrollbar {
@@ -67,8 +60,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  scroll-snap-align: center;
-  scroll-snap-stop: normal;
   margin-right: var(--page-gap, 24px);
   position: relative;
   box-sizing: border-box;

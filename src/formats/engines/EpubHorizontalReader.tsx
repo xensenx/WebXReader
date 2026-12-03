@@ -227,7 +227,6 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     const [activePageIndex, setActivePageIndex] = useState(0);
     const [dimensions, setDimensions] = useState<FlipBookDimensions | null>(null);
     const [isPanning, setIsPanning] = useState(false);
-    const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
     const activePageIndexRef = useRef(0);
     activePageIndexRef.current = activePageIndex;
@@ -250,10 +249,9 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     const isInitialLayoutRef = useRef<boolean>(true);
 
     // Zoom & pan management refs
-    const currentZoomRef = useRef<number>(readerZoom);
+    const currentZoomRef = useRef(1);
 
     const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-    panRef.current = pan;
 
     const pointerPosRef = useRef<{ clientX: number; clientY: number } | null>(null);
     const dragStartRef = useRef<{ x: number; y: number; scrollLeft: number }>({ x: 0, y: 0, scrollLeft: 0 });
@@ -513,17 +511,8 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
       if (!track) return;
 
       const stride = dimensionsRef.current.pageWidth + PAGE_GAP;
-      track.style.scrollSnapType = 'none';
-      track.style.scrollBehavior = 'auto';
       track.scrollLeft = targetPage * stride;
-
-      requestAnimationFrame(() => {
-        if (track) {
-          track.style.scrollSnapType = 'x mandatory';
-          track.style.scrollBehavior = '';
-          isInitialLayoutRef.current = false;
-        }
-      });
+      isInitialLayoutRef.current = false;
     }, [pages, dimensions]);
 
     /**
@@ -865,7 +854,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     const calculateMaxPan = useCallback((zoomLevel: number) => {
       const container = containerRef.current;
       const dims = dimensionsRef.current;
-      if (!container || !dims || zoomLevel <= 1.001) {
+      if (!container || !dims || zoomLevel <= 1) {
         return { maxX: 0, maxY: 0 };
       }
       const viewportW = container.clientWidth || window.innerWidth;
@@ -882,111 +871,58 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
       return { maxX, maxY };
     }, []);
 
-    /**
-     * Sets pan and zoom CSS custom properties directly on the scroll track DOM node.
-     */
     const applyTransform = useCallback((panX: number, panY: number, zoom: number) => {
       const track = scrollTrackRef.current;
       if (!track) return;
+      currentZoomRef.current = zoom;
+      panRef.current = { x: panX, y: panY };
       track.style.setProperty('--epub-pan-x', `${panX}px`);
       track.style.setProperty('--epub-pan-y', `${panY}px`);
       track.style.setProperty('--epub-reader-zoom', String(zoom));
     }, []);
 
-    /**
-     * Updates zoom scale and pan coordinates in response to zoom gestures or controls.
-     * Anchors towards mouse pointer when zooming in; smoothly decays back to center when zooming out.
-     */
     const previewZoom = useCallback(
       (zoom: number, anchor?: EpubZoomAnchor) => {
-        const container = containerRef.current;
-        const track = scrollTrackRef.current;
-        const prevZoom = currentZoomRef.current;
-
-        if (zoom <= 1.001) {
-          // Zoom out to 100% or less: reset to center and 0 pan
-          panRef.current = { x: 0, y: 0 };
-          setPan({ x: 0, y: 0 });
+        const previousZoom = currentZoomRef.current;
+        if (zoom === previousZoom) return;
+        if (zoom <= 1) {
           applyTransform(0, 0, zoom);
-          if (track) {
-            track.style.scrollSnapType = 'x mandatory';
-          }
-          currentZoomRef.current = zoom;
           return;
         }
 
-        if (track) {
-          track.style.scrollSnapType = 'none';
-        }
-
+        const container = containerRef.current;
+        if (!container) return;
         const { maxX, maxY } = calculateMaxPan(zoom);
+        const pan = panRef.current;
+        let targetX: number;
+        let targetY: number;
 
-        if (zoom > prevZoom) {
-          // Zooming IN: anchor towards pointer position anywhere user points
-          let px = 0;
-          let py = 0;
-          let hasPoint = false;
-
-          if (container) {
-            const rect = container.getBoundingClientRect();
-            if (
-              anchor &&
-              typeof anchor.viewportX === 'number' &&
-              typeof anchor.viewportY === 'number'
-            ) {
-              px = rect.left + anchor.viewportX;
-              py = rect.top + anchor.viewportY;
-              hasPoint = true;
-            } else if (pointerPosRef.current) {
-              px = pointerPosRef.current.clientX;
-              py = pointerPosRef.current.clientY;
-              hasPoint = true;
-            }
-
-            if (hasPoint) {
-              const cx = rect.left + rect.width / 2;
-              const cy = rect.top + rect.height / 2;
-              const dx = px - cx;
-              const dy = py - cy;
-              const factor = zoom / Math.max(1, prevZoom) - 1;
-
-              const targetX = panRef.current.x - dx * factor;
-              const targetY = panRef.current.y - dy * factor;
-              const clampedX = Math.max(-maxX, Math.min(maxX, targetX));
-              const clampedY = Math.max(-maxY, Math.min(maxY, targetY));
-
-              panRef.current = { x: clampedX, y: clampedY };
-              setPan({ x: clampedX, y: clampedY });
-              applyTransform(clampedX, clampedY, zoom);
-            } else {
-              const clampedX = Math.max(-maxX, Math.min(maxX, panRef.current.x));
-              const clampedY = Math.max(-maxY, Math.min(maxY, panRef.current.y));
-              panRef.current = { x: clampedX, y: clampedY };
-              setPan({ x: clampedX, y: clampedY });
-              applyTransform(clampedX, clampedY, zoom);
-            }
-          } else {
-            applyTransform(0, 0, zoom);
-          }
+        if (zoom < previousZoom) {
+          const centerRatio = (zoom - 1) / (previousZoom - 1);
+          targetX = pan.x * centerRatio;
+          targetY = pan.y * centerRatio;
         } else {
-          // Zooming OUT (zoom < prevZoom): smoothly pull pan back towards (0, 0) center
-          const centerRatio = Math.max(0, (zoom - 1.0) / Math.max(0.01, prevZoom - 1.0));
-          const targetX = panRef.current.x * centerRatio;
-          const targetY = panRef.current.y * centerRatio;
-          const clampedX = Math.max(-maxX, Math.min(maxX, targetX));
-          const clampedY = Math.max(-maxY, Math.min(maxY, targetY));
-
-          panRef.current = { x: clampedX, y: clampedY };
-          setPan({ x: clampedX, y: clampedY });
-          applyTransform(clampedX, clampedY, zoom);
+          const rect = container.getBoundingClientRect();
+          const x = anchor?.viewportX ?? (pointerPosRef.current
+            ? pointerPosRef.current.clientX - rect.left : rect.width / 2);
+          const y = anchor?.viewportY ?? (pointerPosRef.current
+            ? pointerPosRef.current.clientY - rect.top : rect.height / 2);
+          const scale = zoom / Math.max(1, previousZoom);
+          // Compose with the previous preview so the same point stays under the pointer.
+          targetX = pan.x * scale + (x - rect.width / 2) * (1 - scale);
+          targetY = pan.y * scale + (y - rect.height / 2) * (1 - scale);
         }
 
-        currentZoomRef.current = zoom;
+        applyTransform(
+          Math.max(-maxX, Math.min(maxX, targetX)),
+          Math.max(-maxY, Math.min(maxY, targetY)),
+          zoom
+        );
       },
       [applyTransform, calculateMaxPan]
     );
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       previewZoom(readerZoom, zoomAnchor);
     }, [readerZoom, zoomAnchor, previewZoom]);
 
@@ -1004,25 +940,26 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
           return;
         }
 
-        if (readerZoom > 1) {
+        const zoom = currentZoomRef.current;
+        if (zoom > 1) {
           // 2D Pan with mouse wheel / trackpad when zoomed in
           e.preventDefault();
-          const { maxX, maxY } = calculateMaxPan(readerZoom);
+          const { maxX, maxY } = calculateMaxPan(zoom);
           const newX = Math.max(-maxX, Math.min(maxX, panRef.current.x - e.deltaX));
           const newY = Math.max(-maxY, Math.min(maxY, panRef.current.y - e.deltaY));
-          panRef.current = { x: newX, y: newY };
-          setPan({ x: newX, y: newY });
-          applyTransform(newX, newY, readerZoom);
+          applyTransform(newX, newY, zoom);
           return;
         }
 
         const track = scrollTrackRef.current;
         if (!track) return;
 
-        // If vertical scroll delta is dominant, scroll horizontally
-        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        const mode = e.deltaMode;
+        const { deltaX, deltaY } = e;
+        if (Math.abs(deltaY) > Math.abs(deltaX)) {
           e.preventDefault();
-          track.scrollLeft += e.deltaY;
+          const unit = mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? track.clientWidth : 1;
+          track.scrollLeft += deltaY * unit;
         }
       };
 
@@ -1030,7 +967,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
       return () => {
         container.removeEventListener('wheel', handleWheelNative);
       };
-    }, [readerZoom, onZoomGesture, calculateMaxPan, applyTransform]);
+    }, [onZoomGesture, calculateMaxPan, applyTransform]);
 
     /**
      * Records pointer down origin for horizontal drag and 2D pan.
@@ -1078,13 +1015,13 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
         }
 
         if (hasDraggedRef.current) {
-          if (readerZoom > 1) {
+          const zoom = currentZoomRef.current;
+          if (zoom > 1) {
             // 2D Pan when zoomed in: grab and move smoothly in both dimensions
-            const { maxX, maxY } = calculateMaxPan(readerZoom);
+            const { maxX, maxY } = calculateMaxPan(zoom);
             const newX = Math.max(-maxX, Math.min(maxX, panStartRef.current.x + dx));
             const newY = Math.max(-maxY, Math.min(maxY, panStartRef.current.y + dy));
-            panRef.current = { x: newX, y: newY };
-            applyTransform(newX, newY, readerZoom);
+            applyTransform(newX, newY, zoom);
           } else {
             // Horizontal scroll drag when at 100%
             const track = scrollTrackRef.current;
@@ -1094,11 +1031,11 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
           }
         }
       },
-      [readerZoom, calculateMaxPan, applyTransform]
+      [calculateMaxPan, applyTransform]
     );
 
     /**
-     * Releases pointer drag state and commits final pan coordinates.
+     * Releases pointer capture and restores click handling after a drag.
      */
     const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
       if (!isMouseDownRef.current) return;
@@ -1112,7 +1049,6 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
       } catch {}
 
       if (hasDraggedRef.current) {
-        setPan({ ...panRef.current });
         setTimeout(() => {
           hasDraggedRef.current = false;
         }, 80);
@@ -1248,12 +1184,13 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     const trackPadding = useMemo(() => {
       if (!dimensions) return 48;
       const viewportW = dimensions.containerWidth || window.innerWidth;
-      return Math.max(32, Math.floor((viewportW - dimensions.pageWidth) / 2));
+      return Math.max(0, (viewportW - dimensions.pageWidth) / 2);
     }, [dimensions]);
 
     return (
       <div
         ref={containerRef}
+        data-reader-viewport="epub-horizontal-scroll"
         className={`${styles.container} ${readerZoom > 1 ? styles.isZoomed : ''} ${isPanning ? styles.isPanning : ''}`}
         onKeyDown={handleKeyDown}
         onPointerMove={(e) => {
@@ -1268,9 +1205,6 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
             '--epub-sheet-border': sheetBorder,
             '--horizontal-track-pad': `${trackPadding}px`,
             '--page-gap': `${PAGE_GAP}px`,
-            '--epub-pan-x': `${pan.x}px`,
-            '--epub-pan-y': `${pan.y}px`,
-            '--epub-reader-zoom': String(readerZoom),
           } as CSSProperties
         }
       >
@@ -1292,7 +1226,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
         {/* Horizontal Continuous Page Track */}
         <div
           ref={scrollTrackRef}
-          className={`${styles.horizontalTrack} ${isPanning ? styles.isPanningTrack : ''}`}
+          className={styles.horizontalTrack}
           onScroll={handleScroll}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -1325,7 +1259,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                     height: `${dimensions.pageHeight}px`,
                   }}
                   onDoubleClick={(e) => {
-                    if (readerZoom <= 1) {
+                    if (currentZoomRef.current <= 1) {
                       onZoomTo?.(1.6, { x: e.clientX, y: e.clientY });
                     } else {
                       onZoomTo?.(1);
