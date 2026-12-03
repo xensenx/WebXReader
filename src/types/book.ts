@@ -317,6 +317,10 @@ export interface UserSettings {
   formatSettings?: Partial<Record<BookFormat, FormatSettings>>;
   /** Optional display name for this local library */
   libraryName?: string;
+  /** Desktop sidebar preference. An unset value follows the viewport width. */
+  sidebarExpanded?: boolean;
+  /** Whether the bottom Continue Reading strip is retracted into the sidebar. */
+  continueReadingRetracted?: boolean;
   /** Library layout preference */
   libraryLayout: LibraryLayout;
   /** Library sort field preference */

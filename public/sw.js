@@ -1,6 +1,6 @@
 // WebXReader Offline Application Shell Service Worker
 const CACHE_PREFIX = 'webxreader-';
-const CACHE_NAME = `${CACHE_PREFIX}shell-v8`;
+const CACHE_NAME = `${CACHE_PREFIX}shell-v9`;
 const CACHE_SIZE_HEADER = 'X-WebXReader-Cache-Bytes';
 const MAX_CACHE_ENTRY_BYTES = 5 * 1024 * 1024;
 const MAX_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -22,6 +22,7 @@ const SHELL_FILES = new Set([
   'icons.svg',
   'manifest.json',
   'webxreader.svg',
+  'fonts/rajdhani/Rajdhani-SemiBold.woff2',
   'covers/azw3-default-cover.svg',
   'covers/cb7-default-cover.svg',
   'covers/cbr-default-cover.svg',

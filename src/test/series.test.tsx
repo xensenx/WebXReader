@@ -1,14 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HashRouter, MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WorkspaceRoutes from '../app/WorkspaceRoutes';
 import { SettingsProvider } from '../app/providers/SettingsContext';
-import { SidePanelProvider } from '../app/providers/SidePanelContext';
-import { PlannedFeaturePage } from '../components/common/PlannedFeaturePage';
-import { LibraryView } from '../components/library/LibraryView';
-import { ReaderView } from '../components/reader/ReaderView';
-import { SeriesView } from '../components/series/SeriesView';
-import { InformationPage } from '../components/settings/InformationPage';
-import { SettingsView } from '../components/settings/SettingsView';
 import {
   addBook, addBooksToSeries, clearDatabase, clearSettings, deleteBook, deleteSeries, exportBackup, exportBackupStream,
   getBook, getSeriesForBook, listSeries, reorderBooksInSeries, restoreBackup, saveBookContent, saveProgress, saveSeries,
@@ -35,29 +29,33 @@ function renderLibrary(pathname: string) {
   return render(
     <SettingsProvider>
       <MemoryRouter initialEntries={[pathname]}>
-        <SidePanelProvider>
-          <Routes>
-            <Route path="/" element={<LibraryView />} />
-            <Route path="/series" element={<SeriesView />} />
-            <Route path="/series/:seriesId" element={<SeriesView />} />
-            <Route path="/read/:bookId" element={<ReaderView />} />
-            <Route path="/settings" element={<SettingsView />} />
-            <Route path="/about" element={<InformationPage kind="about" />} />
-            <Route path="/privacy-policy" element={<InformationPage kind="privacy" />} />
-            <Route path="/terms-of-use" element={<InformationPage kind="terms" />} />
-            <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
-            <Route path="/private-mode" element={<PlannedFeaturePage title="Private mode" />} />
-          </Routes>
-        </SidePanelProvider>
+        <WorkspaceRoutes />
       </MemoryRouter>
     </SettingsProvider>,
   );
 }
 
+function renderBrowserLibrary(pathname: string) {
+  window.history.replaceState(null, '', `/#${pathname}`);
+  return render(
+    <SettingsProvider>
+      <HashRouter>
+        <WorkspaceRoutes />
+      </HashRouter>
+    </SettingsProvider>,
+  );
+}
+
 function openMenuPage(name: string) {
-  if (!screen.queryByRole('dialog', { name: 'Menu' })) fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
-  const menu = within(screen.getByRole('dialog', { name: 'Menu' }));
-  fireEvent.click(menu.queryByRole('link', { name }) ?? menu.getByRole('button', { name }));
+  const menu = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+  fireEvent.click(menu.getByRole('link', { name }));
+}
+
+function openToolsPanel() {
+  const collapse = screen.queryByRole('button', { name: 'Close tools' });
+  if (!collapse) {
+    fireEvent.click(screen.getByRole('button', { name: /Open tools/ }));
+  }
 }
 
 describe('Series', () => {
@@ -68,6 +66,10 @@ describe('Series', () => {
     localStorage.removeItem('webxreader.series-volume-layout');
     invalidateBooksCache();
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
   });
 
   it('saves numbered order, preserves exclusivity, and drops deleted books', async () => {
@@ -110,6 +112,7 @@ describe('Series', () => {
     renderLibrary('/');
     await screen.findByRole('button', { name: 'Actions for Book A' });
     if (layout === 'list') {
+      openToolsPanel();
       const listMode = screen.getByRole('button', { name: 'List view' });
       fireEvent.click(listMode);
       await waitFor(() => expect(listMode).toHaveAttribute('aria-pressed', 'true'));
@@ -152,6 +155,7 @@ describe('Series', () => {
     const series = await saveSeries({ id: 's', title: 'Reading Order', bookIds: ['b'], volumeNumbers: numbered ? { b: 2.5 } : undefined });
     renderLibrary('/');
     await screen.findByRole('button', { name: 'Actions for Book A' });
+    openToolsPanel();
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Book C by/i }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Book A by/i }));
@@ -273,51 +277,57 @@ describe('Series', () => {
     expect(await getSeriesForBook('a')).toMatchObject({ bookIds: ['a', 'b', 'c'] });
   });
 
-  it('returns from Settings to the same series detail after changing the Settings section', async () => {
+  it('navigates between series detail, Settings, and About via browser history and header titles', async () => {
     await saveSeries({ id: 'nav-series', title: 'Original Series', bookIds: [] });
-    renderLibrary('/series/nav-series');
+    renderBrowserLibrary('/series/nav-series');
     await screen.findByRole('heading', { name: 'Original Series' });
     openMenuPage('Settings');
+    expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: 'Settings & Library Data' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
     fireEvent.click(await screen.findByRole('tab', { name: 'Reading options' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Series' }));
+    act(() => window.history.back());
     expect(await screen.findByRole('heading', { name: 'Original Series' })).toBeInTheDocument();
     openMenuPage('About');
-    expect(await screen.findByRole('heading', { name: 'About WebXReader' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Series' }));
+    expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: 'About WebXReader' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+    act(() => window.history.back());
     expect(await screen.findByRole('heading', { name: 'Original Series' })).toBeInTheDocument();
   });
 
-  it.each(['Stats', 'Private mode'])('treats %s as a main page and returns to it from a secondary page', async (tab) => {
-    renderLibrary('/series');
+  it.each(['Stats', 'Private mode'])('treats %s as a main page with route-aware header titles', async (tab) => {
+    renderBrowserLibrary('/series');
     openMenuPage(tab);
     const heading = `${tab} is coming in a future update`;
     await screen.findByRole('heading', { name: heading });
+    expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: tab })).toBeInTheDocument();
     openMenuPage('Privacy Policy');
-    fireEvent.click(await screen.findByRole('button', { name: `Back to ${tab}` }));
+    expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+    act(() => window.history.back());
     await screen.findByRole('heading', { name: heading });
     expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
     openMenuPage('Series');
     expect(await screen.findByRole('heading', { name: 'Series' })).toBeInTheDocument();
   });
 
-  it('opens Terms of Use below Privacy Policy and returns to the originating page', async () => {
-    renderLibrary('/stats');
-    fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
-    const menu = within(screen.getByRole('dialog', { name: 'Menu' }));
+  it('opens Terms of Use below Privacy Policy and supports browser back navigation', async () => {
+    renderBrowserLibrary('/stats');
+    const menu = within(screen.getByRole('navigation', { name: 'Main navigation' }));
     const labels = menu.getAllByRole('link').map((link) => link.textContent?.trim());
     expect(labels[labels.indexOf('Privacy Policy') + 1]).toBe('Terms of Use');
     fireEvent.click(menu.getByRole('link', { name: 'Terms of Use' }));
 
-    expect(screen.getByRole('heading', { name: 'Terms of Use', level: 1 })).toBeInTheDocument();
+    expect(within(screen.getByRole('banner')).getByRole('heading', { name: 'Terms of Use', level: 1 })).toBeInTheDocument();
     expect(screen.getByText('November 28, 2026')).toHaveAttribute('datetime', '2026-11-28');
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(20);
     expect(screen.getByRole('heading', { name: 'Self-Hosting and Independent Deployments', level: 4 })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('link', { name: 'Privacy Policy' }));
-    expect(screen.getByRole('heading', { name: 'Privacy Policy', level: 1 })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Terms of Use' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Stats' }));
-    expect(screen.getByRole('heading', { name: 'Stats is coming in a future update' })).toBeInTheDocument();
-    expect(screen.getByRole('dialog', { name: 'Menu' })).toBeInTheDocument();
+    fireEvent.click(menu.getByRole('link', { name: 'Privacy Policy' }));
+    expect(within(screen.getByRole('banner')).getByRole('heading', { name: 'Privacy Policy', level: 1 })).toBeInTheDocument();
+    act(() => window.history.back());
+    expect(await screen.findByRole('heading', { name: 'Terms of Use', level: 1 })).toBeInTheDocument();
+    act(() => window.history.back());
+    expect(await screen.findByRole('heading', { name: 'Stats is coming in a future update' })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument();
   });
 
   it('selects books first, suggests editable details, and preserves click order and progress', async () => {
@@ -463,7 +473,8 @@ describe('Series', () => {
     expect(screen.getByRole('link', { name: /Alpha Series/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    openToolsPanel();
+    fireEvent.click(screen.getByText('Series progress'));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Unread' }));
     expect(screen.queryByRole('link', { name: /Alpha Series/ })).toBeNull();
     expect(screen.getByRole('link', { name: /Beta Series/ })).toBeInTheDocument();
@@ -477,6 +488,7 @@ describe('Series', () => {
     fireEvent.click(screen.getByRole('link', { name: /Beta Series/ }));
     fireEvent.click(await screen.findByRole('link', { name: 'All series' }));
     await waitFor(() => expect(rowOrder()).toEqual(['Beta Series', 'Alpha Series']));
+    openToolsPanel();
     fireEvent.click(screen.getByRole('button', { name: 'Reverse custom order' }));
     expect(rowOrder()).toEqual(['Alpha Series', 'Beta Series']);
   });
@@ -485,7 +497,8 @@ describe('Series', () => {
     await saveSeries({ id: 'only', title: 'Only One Series', bookIds: [] });
     renderLibrary('/series');
     await screen.findByRole('link', { name: /Only One Series/ });
-    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    openToolsPanel();
+    fireEvent.click(screen.getByText('Title starts with'));
     const initials = within(screen.getByRole('group', { name: 'Title starts with' }));
     for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
       expect(initials.getByRole('radio', { name: letter })).toBeEnabled();

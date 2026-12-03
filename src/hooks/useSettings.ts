@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { UserSettings, ThemeName } from '../types/book';
 import { DEFAULT_SETTINGS } from '../types/book';
 import { getSettings, saveSettings } from '../core/storage/database';
+import { LIBRARY_NAME_ENABLED } from '../features/library/library-name';
 
 interface UseSettingsResult {
   settings: UserSettings;
@@ -57,6 +58,7 @@ export function useSettings(): UseSettingsResult {
     settingsChangedRef.current = true;
     const initial: UserSettings = {
       ...DEFAULT_SETTINGS,
+      ...(!LIBRARY_NAME_ENABLED && { libraryName: settingsRef.current.libraryName }),
       updatedAt: Date.now(),
     };
     settingsRef.current = initial;

@@ -3,7 +3,7 @@
  * reading defaults, keyboard shortcuts, local storage & privacy, and backup/restoration.
  */
 
-import { useState, useEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -21,6 +21,8 @@ import {
 import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { useAppBack } from '../../app/navigation';
 import { clearLibraryViewState } from '../../features/library/library-state';
+import { LIBRARY_NAME_ENABLED } from '../../features/library/library-name';
+import { useWorkspace } from '../../app/workspace-context';
 import { clearSeriesBrowserState } from '../../features/series/series-browser';
 import {
   getSettings,
@@ -93,6 +95,7 @@ export function SettingsView() {
   const location = useLocation();
   const { goBack, backLabel } = useAppBack();
   const { settings, updateSettings, resetSettings } = useSettingsContext();
+  const workspace = useWorkspace();
 
   const applySettings = (partial: Parameters<typeof updateSettings>[0]) => {
     // The settings hook already logs persistence failures.
@@ -111,6 +114,10 @@ export function SettingsView() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    if (window.scrollY > 0) window.scrollTo(0, 0);
+  }, []);
 
   useEffect(() => {
     const param = searchParams.get('section') as SettingsSectionId | null;
@@ -162,6 +169,7 @@ export function SettingsView() {
 
     try {
       const result = await restoreLibraryBackup(file);
+      await workspace?.library.refreshBooks();
       const restoredSettings = await getSettings();
       if (restoredSettings) await updateSettings(restoredSettings);
       setStatusMessage(
@@ -179,6 +187,8 @@ export function SettingsView() {
   const handleResetSettings = async () => {
     try {
       await resetSettings();
+      workspace?.setLibrarySearch('');
+      workspace?.setSeriesSearch('');
       clearLibraryViewState();
       clearSeriesBrowserState();
       setResetConfirmOpen(false);
@@ -191,6 +201,7 @@ export function SettingsView() {
   const handleClearDatabase = async () => {
     try {
       await clearDatabase();
+      await workspace?.library.refreshBooks();
       setClearConfirmOpen(false);
       navigate('/');
     } catch (err) {
@@ -199,19 +210,21 @@ export function SettingsView() {
   };
 
   return (
-    <div className={styles.container}>
-      <header className={styles.header}>
-        <button
-          className={styles.backBtn}
-          onClick={goBack}
-          title={backLabel}
-          aria-label={backLabel}
-          type="button"
-        >
-          <ArrowLeft size={20} />
-        </button>
-        <h1 className={styles.title}>Settings & Library Data</h1>
-      </header>
+    <div className={`${styles.container} ${!workspace ? styles.standalone : ''}`}>
+      {!workspace && (
+        <header className={styles.header} role="presentation">
+          <button
+            className={styles.backBtn}
+            onClick={goBack}
+            title={backLabel}
+            aria-label={backLabel}
+            type="button"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <h1 className={styles.title}>Settings & Library Data</h1>
+        </header>
+      )}
 
       <main className={styles.main}>
         {/* Left Side: Navigation Tabs */}
@@ -266,7 +279,9 @@ export function SettingsView() {
               </div>
 
               <ThemePicker theme={settings.theme} onChange={(theme) => applySettings({ theme })} />
-              <LibraryNameField value={settings.libraryName ?? ''} onSave={(libraryName) => updateSettings({ libraryName })} />
+              {LIBRARY_NAME_ENABLED && (
+                <LibraryNameField value={settings.libraryName ?? ''} onSave={(libraryName) => updateSettings({ libraryName })} />
+              )}
             </div>
           )}
 

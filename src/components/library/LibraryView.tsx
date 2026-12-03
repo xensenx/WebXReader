@@ -8,7 +8,6 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  type DragEvent as ReactDragEvent,
 } from 'react';
 import {
   getLibraryViewState,
@@ -16,19 +15,13 @@ import {
   updateLibraryScroll,
 } from '../../features/library/library-state';
 import { countLibraryFilters, DEFAULT_LIBRARY_FILTERS, filterLibraryBooks, type LibraryFilters } from '../../features/library/library-filters';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useOutletContext } from 'react-router-dom';
+import type { WorkspaceContext } from '../../app/workspace-context';
 import {
   BookOpen,
   BookX,
   SearchX,
-  ArrowRight,
-  Archive,
-  CheckCircle,
-  Circle,
-  Layers,
-  Trash2,
 } from 'lucide-react';
-import { useBooks } from '../../hooks/useBooks';
 import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { updateBook, updateBookAndCover } from '../../core/storage/database';
 import { downloadOriginalBook } from '../../features/export/backup-service';
@@ -38,24 +31,28 @@ import type {
 
 import { BookCard } from './BookCard';
 import { BookList } from './BookList';
-import { LibraryToolbar } from './LibraryToolbar';
-import { ImportDialog } from './ImportDialog';
+import { LibraryToolsPanel } from './LibraryToolsPanel';
 import { BookDetailsDialog } from './BookDetailsDialog';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { EmptyState } from '../common/EmptyState';
-import { FileDropOverlay } from '../common/FileDropOverlay';
-import { Button } from '../common/Button';
-import { MainPageHeader } from '../common/MainPageHeader';
+import { useFilterCategoryExpansion } from '../common/useFilterCategoryExpansion';
 import { AddToSeriesDialog } from '../series/AddToSeriesDialog';
 
-import { BookCoverImage } from './BookCoverImage';
 import { BookReorderPreview } from './BookReorderPreview';
 import { useBookReorder } from './useBookReorder';
 import styles from './LibraryView.module.css';
 
 export function LibraryView({ onReady }: { onReady?: () => void }) {
   const navigate = useNavigate();
-  const { books, loading, refreshBooks, removeBook, removeBooks, toggleFavorite, updateReadingStatus, toggleArchive } = useBooks();
+  const {
+    library,
+    librarySearch: searchQuery,
+    setLibrarySearch,
+    openImport,
+    openBook,
+    setToolsActiveFilters,
+  } = useOutletContext<WorkspaceContext>();
+  const { books, loading, refreshBooks, removeBook, removeBooks, toggleFavorite, updateReadingStatus, toggleArchive } = library;
   const { settings, updateSettings } = useSettingsContext();
 
   useEffect(() => {
@@ -84,24 +81,22 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   const scrollRafRef = useRef<number | null>(null);
 
   // Search, filter, and sort state
-  const [searchQuery, setSearchQuery] = useState(() => initialSavedStateRef.current.searchQuery);
   const [filters, setFilters] = useState(() => initialSavedStateRef.current.filters);
-  const [filtersOpen, setFiltersOpen] = useState(() => initialSavedStateRef.current.filtersOpen);
   const activeFilterCount = countLibraryFilters(filters);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedBookIds, setSelectedBookIds] = useState<Set<string>>(() => new Set());
 
+  useEffect(() => {
+    setToolsActiveFilters(activeFilterCount > 0);
+    return () => setToolsActiveFilters(false);
+  }, [activeFilterCount, setToolsActiveFilters]);
+
   // Dialog states
-  const [importOpen, setImportOpen] = useState(false);
-  const [droppedFiles, setDroppedFiles] = useState<File[] | null>(null);
   const [detailsBook, setDetailsBook] = useState<Book | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Book | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [seriesBookIds, setSeriesBookIds] = useState<string[] | null>(null);
   const [seriesNotice, setSeriesNotice] = useState('');
-
-  // Global drag-and-drop overlay
-  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const sortField = settings.librarySortField === 'lastOpenedAt' ? 'custom' : settings.librarySortField;
   const sortDirection = settings.librarySortDirection;
@@ -119,14 +114,6 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   const handleLayoutChange = (newLayout: 'grid' | 'list') => {
     applySettings({ libraryLayout: newLayout });
   };
-
-  // Find most recent book to "Continue Reading"
-  const continueBook = useMemo(() => {
-    const readingBooks = books
-      .filter((b) => !b.archived && (b.readingStatus === 'reading' || (b.lastOpenedAt && b.lastOpenedAt > 0)))
-      .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
-    return readingBooks[0] || null;
-  }, [books]);
 
   // Filtered & sorted book collection
   const filteredBooks = useMemo(() => {
@@ -180,6 +167,26 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   );
   const allVisibleBooksSelected = filteredBooks.length > 0 &&
     filteredBooks.every((book) => selectedBookIds.has(book.id));
+  const hasFilterTags = useMemo(
+    () => filters.tags.length > 0 || books.some((book) => (book.userTags?.length ?? 0) > 0),
+    [books, filters.tags.length]
+  );
+  const filterCategoryKeys = useMemo(
+    () => [
+      'collection',
+      'status',
+      'favorites',
+      'formats',
+      'initial',
+      ...(hasFilterTags ? ['tags'] : []),
+      'author',
+      'language',
+      'publisher',
+      'rating',
+    ],
+    [hasFilterTags]
+  );
+  const filterExpansion = useFilterCategoryExpansion(filterCategoryKeys);
 
   const toggleSelectionMode = () => {
     const nextMode = !selectionMode;
@@ -348,19 +355,9 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     };
   }, [loading, filteredBooks.length]);
 
-  const handleSearchChange = (query: string) => {
-    setSearchQuery(query);
-    saveLibraryViewState({ searchQuery: query, scrollY: 0, lastOpenedBookId: null });
-  };
-
   const handleFilterChange = (next: LibraryFilters) => {
     setFilters(next);
     saveLibraryViewState({ filters: next, scrollY: 0, lastOpenedBookId: null });
-  };
-
-  const handleFiltersOpenChange = (open: boolean) => {
-    setFiltersOpen(open);
-    saveLibraryViewState({ filtersOpen: open });
   };
 
   // Book action handlers
@@ -372,19 +369,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
       scrollRafRef.current = null;
     }
 
-    const currentY = Math.max(
-      window.scrollY || 0,
-      document.documentElement.scrollTop || 0,
-      document.body.scrollTop || 0
-    );
-
-    saveLibraryViewState({
-      scrollY: currentY,
-      lastOpenedBookId: id,
-      searchQuery,
-      filters,
-    });
-    navigate(`/read/${id}`);
+    openBook(id);
   };
 
   const handleEditBook = (book: Book) => {
@@ -423,179 +408,40 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     onDelete: setDeleteTarget,
   };
 
-  // Drag and drop events on entire window/main
-  const handleDragOver = (e: ReactDragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    if (e.dataTransfer.types.includes('Files') && !e.dataTransfer.types.includes('application/x-webxreader-book')) {
-      setIsDraggingOver(true);
-    }
-  };
-
-  const handleDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    // Only deactivate if leaving the container itself
-    if (e.currentTarget === e.target) {
-      setIsDraggingOver(false);
-    }
-  };
-
-  const handleDrop = (e: ReactDragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDraggingOver(false);
-    if (reorder.draggingBookId || e.dataTransfer.types.includes('application/x-webxreader-book')) return;
-    if (e.dataTransfer.types.includes('Files') && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      setDroppedFiles(Array.from(e.dataTransfer.files));
-      setImportOpen(true);
-    }
-  };
-
   return (
-    <div
-      className={styles.container}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      {...reorder.pointerHandlers}
-    >
-      <MainPageHeader libraryName={settings.libraryName} />
-
-      {/* Main Content Area */}
-      <main className={styles.main}>
-        {/* Continue Reading Section */}
-        {continueBook && activeFilterCount === 0 && !searchQuery.trim() && (
-          <section
-            className={styles.continueSection}
-            onClick={() => handleOpenBook(continueBook.id)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleOpenBook(continueBook.id);
-            }}
-            aria-label={`Continue reading ${continueBook.title}`}
-          >
-            <div className={styles.continueLeft}>
-              <BookCoverImage
-                book={continueBook}
-                alt=""
-                className={styles.continueCover}
-                placeholder={
-                  <div className={styles.continueFallbackCover}>
-                    {continueBook.title.trim().charAt(0).toUpperCase()}
-                  </div>
-                }
-              />
-              <div className={styles.continueInfo}>
-                <span className={styles.continueTag}>Continue Reading</span>
-                <h3 className={styles.continueTitle}>{continueBook.title}</h3>
-                <span className={styles.continueAuthor}>
-                  {continueBook.author || 'Unknown Author'}
-                </span>
-              </div>
-            </div>
-
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<ArrowRight size={14} />}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleOpenBook(continueBook.id);
-              }}
-            >
-              Resume
-            </Button>
-          </section>
-        )}
-
-        {/* Toolbar */}
-        <LibraryToolbar
-          searchQuery={searchQuery}
-          onSearchChange={handleSearchChange}
-          filters={filters}
-          filtersOpen={filtersOpen}
-          onFiltersOpenChange={handleFiltersOpenChange}
-          books={books}
-          resultCount={filteredBooks.length}
-          activeFilterCount={activeFilterCount}
-          onFilterChange={handleFilterChange}
-          sortField={sortField}
-          onSortFieldChange={(field) => applySettings({ librarySortField: field })}
-          sortDirection={sortDirection}
-          onToggleSortDirection={() =>
-            applySettings({ librarySortDirection: sortDirection === 'asc' ? 'desc' : 'asc' })
-          }
-          layout={layout}
-          onLayoutChange={handleLayoutChange}
-          selectionMode={selectionMode}
-          onToggleSelectionMode={toggleSelectionMode}
-          onImportClick={() => {
-            setDroppedFiles(null);
-            setImportOpen(true);
-          }}
-        />
-
-        {selectionMode && (
-          <div className={styles.selectionToolbar} role="toolbar" aria-label="Selected book actions">
-            <div className={styles.selectionSummary} aria-live="polite">
-              <strong>{selectedBooks.length}</strong>
-              <span>{selectedBooks.length === 1 ? 'book selected' : 'books selected'}</span>
-            </div>
-            <div className={styles.selectionActions}>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={toggleVisibleSelection}
-                disabled={filteredBooks.length === 0}
-              >
-                {allVisibleBooksSelected ? 'Deselect visible' : 'Select visible'}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<Archive size={14} />}
-                onClick={() => updateSelectedBooks({ archived: !selectedBooks.every((book) => book.archived) })}
-                disabled={selectedBooks.length === 0}
-              >
-                {selectedBooks.length > 0 && selectedBooks.every((book) => book.archived) ? 'Unarchive' : 'Archive'}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<CheckCircle size={14} />}
-                onClick={() => updateSelectedBooks({ readingStatus: 'completed' }, false)}
-                disabled={!selectedBooks.some((book) => book.readingStatus !== 'completed')}
-              >
-                Mark completed
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<Circle size={14} />}
-                onClick={() => updateSelectedBooks({ readingStatus: 'unread' }, false)}
-                disabled={!selectedBooks.some((book) => book.readingStatus !== 'unread')}
-              >
-                Mark unread
-              </Button>
-              <Button size="sm" variant="secondary" icon={<Layers size={14} />} disabled={!selectedBooks.length}
-                onClick={() => openSeriesPicker([...selectedBookIds])}>
-                Add to series
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                icon={<Trash2 size={14} />}
-                onClick={() => setBulkDeleteOpen(true)}
-                disabled={selectedBooks.length === 0}
-              >
-                Delete
-              </Button>
-              <Button size="sm" variant="ghost" onClick={clearSelection} disabled={selectedBooks.length === 0}>
-                Clear
-              </Button>
-            </div>
-          </div>
-        )}
-
+    <div className={styles.container} {...reorder.pointerHandlers}>
+      <LibraryToolsPanel
+        filters={filters}
+        books={books}
+        resultCount={filteredBooks.length}
+        activeFilterCount={activeFilterCount}
+        onFilterChange={handleFilterChange}
+        sortField={sortField}
+        onSortFieldChange={(field) => applySettings({ librarySortField: field })}
+        sortDirection={sortDirection}
+        onToggleSortDirection={() =>
+          applySettings({ librarySortDirection: sortDirection === 'asc' ? 'desc' : 'asc' })
+        }
+        layout={layout}
+        onLayoutChange={handleLayoutChange}
+        selectionMode={selectionMode}
+        onToggleSelectionMode={toggleSelectionMode}
+        selectedCount={selectedBooks.length}
+        allVisibleSelected={allVisibleBooksSelected}
+        hasVisibleBooks={filteredBooks.length > 0}
+        allSelectedArchived={selectedBooks.length > 0 && selectedBooks.every((book) => book.archived)}
+        canMarkCompleted={selectedBooks.some((book) => book.readingStatus !== 'completed')}
+        canMarkUnread={selectedBooks.some((book) => book.readingStatus !== 'unread')}
+        onToggleVisibleSelection={toggleVisibleSelection}
+        onArchiveSelected={() => void updateSelectedBooks({ archived: !selectedBooks.every((book) => book.archived) })}
+        onMarkCompleted={() => void updateSelectedBooks({ readingStatus: 'completed' }, false)}
+        onMarkUnread={() => void updateSelectedBooks({ readingStatus: 'unread' }, false)}
+        onAddSelectedToSeries={() => openSeriesPicker([...selectedBookIds])}
+        onDeleteSelected={() => setBulkDeleteOpen(true)}
+        onClearSelection={clearSelection}
+        filterExpansion={filterExpansion}
+      />
+      <main className={styles.main} aria-label="Library">
         {seriesNotice && <p className={styles.seriesNotice} role="status">{seriesNotice}</p>}
 
         {/* Books Content / Empty States */}
@@ -606,10 +452,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
             description="Import a book, comic, document, or image to get started. All items stay safely on your device."
             action={{
               label: 'Import First Book',
-              onClick: () => {
-                setDroppedFiles(null);
-                setImportOpen(true);
-              },
+              onClick: openImport,
             }}
           />
         )}
@@ -623,7 +466,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
               : `No books matched "${searchQuery}". Try another keyword.`}
             action={{
               label: 'Clear Search',
-              onClick: () => handleSearchChange(''),
+              onClick: () => setLibrarySearch(''),
             }}
           />
         )}
@@ -645,7 +488,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
         {!loading && filteredBooks.length > 0 && (
           <>
             {layout === 'grid' ? (
-              <div ref={reorder.bookItemsRef} className={styles.bookGrid} role="feed" aria-label="Book library">
+              <div ref={reorder.bookItemsRef} className={`${styles.bookGrid} ${styles.libraryBookGrid}`} role="feed" aria-label="Book library">
                 {reorder.orderedBooks.map((book) => (
                   <BookCard
                     key={book.id}
@@ -686,26 +529,6 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
       </main>
 
       <BookReorderPreview preview={reorder.dragPreview} previewRef={reorder.dragPreviewElementRef} />
-
-      {/* Drag and Drop Overlay */}
-      {isDraggingOver && <FileDropOverlay />}
-
-      {/* Import Dialog */}
-      <ImportDialog
-        isOpen={importOpen}
-        onClose={() => {
-          setImportOpen(false);
-          setDroppedFiles(null);
-        }}
-        initialFiles={droppedFiles}
-        onImportSuccess={async (_newBook, openDirectly) => {
-          await refreshBooks();
-          if (openDirectly) {
-            handleOpenBook(_newBook.id);
-          }
-        }}
-        onOpenExisting={(id) => handleOpenBook(id)}
-      />
 
       {/* Book Details Dialog */}
       <BookDetailsDialog

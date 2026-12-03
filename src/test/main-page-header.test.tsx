@@ -2,16 +2,27 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { SidePanelProvider } from '../app/providers/SidePanelContext';
-import { MainPageHeader } from '../components/common/MainPageHeader';
+import WorkspaceRoutes from '../app/WorkspaceRoutes';
+import { SettingsProvider } from '../app/providers/SettingsContext';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function renderWorkspace(mobile = false) {
+  const matchMedia = window.matchMedia;
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query), matches: mobile && query === '(width < 720px)',
+  }));
+  return render(<MemoryRouter><SettingsProvider><WorkspaceRoutes /></SettingsProvider></MemoryRouter>);
+}
 
 it('opens the Beta notice and restores focus to the badge when dismissed', async () => {
   const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   try {
     const user = userEvent.setup();
-    render(<MemoryRouter><SidePanelProvider><MainPageHeader /></SidePanelProvider></MemoryRouter>);
+    renderWorkspace();
     const badge = screen.getByRole('button', { name: 'Beta' });
     badge.focus();
     await user.keyboard('{Enter}');
@@ -37,10 +48,8 @@ it('opens the Beta notice and restores focus to the badge when dismissed', async
   }
 });
 
-it('exposes secondary menu destinations as links', async () => {
-  const user = userEvent.setup();
-  render(<MemoryRouter><SidePanelProvider><MainPageHeader /></SidePanelProvider></MemoryRouter>);
-  await user.click(screen.getByRole('button', { name: 'Open menu' }));
+it('exposes secondary sidebar destinations as links', () => {
+  renderWorkspace();
 
   for (const [name, path] of [
     ['Settings', '/settings'],
@@ -54,7 +63,7 @@ it('exposes secondary menu destinations as links', async () => {
 
 it('leaves modified secondary link clicks to the browser', async () => {
   const user = userEvent.setup();
-  render(<MemoryRouter><SidePanelProvider><MainPageHeader /></SidePanelProvider></MemoryRouter>);
+  renderWorkspace(true);
   await user.click(screen.getByRole('button', { name: 'Open menu' }));
 
   let defaultPrevented = true;
@@ -68,19 +77,19 @@ it('leaves modified secondary link clicks to the browser', async () => {
 
 it('keeps Tab navigation in the active dialog and restores focus on Escape', async () => {
   const user = userEvent.setup();
-  render(<MemoryRouter><SidePanelProvider><MainPageHeader /></SidePanelProvider></MemoryRouter>);
+  renderWorkspace(true);
   const toggle = screen.getByRole('button', { name: 'Open menu' });
   await user.click(toggle);
   const menu = screen.getByRole('dialog', { name: 'Menu' });
   const close = screen.getByRole('button', { name: 'Close menu' });
   const donate = screen.getByRole('button', { name: 'Donate' });
-  expect(close).toHaveFocus();
+  await waitFor(() => expect(close).toHaveFocus());
   await user.tab({ shift: true });
   expect(donate).toHaveFocus();
   await user.tab();
   expect(close).toHaveFocus();
   await user.tab();
-  expect(screen.getByRole('button', { name: 'Library' })).toHaveFocus();
+  expect(screen.getByRole('link', { name: 'Library' })).toHaveFocus();
 
   for (const shiftKey of [false, true]) {
     menu.focus();
@@ -92,9 +101,9 @@ it('keeps Tab navigation in the active dialog and restores focus on Escape', asy
   const dialog = screen.getByRole('dialog', { name: 'Donate' });
   const donationClose = screen.getByRole('button', { name: 'Close donation details' });
   const support = screen.getByRole('link', { name: 'Support on Ko-fi' });
-  expect(menu.parentElement).toHaveAttribute('inert');
-  expect(menu.parentElement).toHaveAttribute('aria-hidden', 'true');
-  expect(donationClose).toHaveFocus();
+  expect(menu).toBe(dialog);
+  expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
+  await waitFor(() => expect(donationClose).toHaveFocus());
   await user.tab({ shift: true });
   expect(support).toHaveFocus();
   await user.tab();
@@ -106,27 +115,23 @@ it('keeps Tab navigation in the active dialog and restores focus on Escape', asy
     dialog.focus();
     await user.tab({ shift: shiftKey });
     expect(shiftKey ? support : donationClose).toHaveFocus();
-    toggle.focus();
-    fireEvent.keyDown(toggle, { key: 'Tab', shiftKey });
-    expect(shiftKey ? support : donationClose).toHaveFocus();
   }
 
   await user.keyboard('{Escape}');
-  expect(donate).toHaveFocus();
-  expect(menu.parentElement).not.toHaveAttribute('inert');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Donate' })).toHaveFocus());
   await user.keyboard('{Escape}');
   expect(toggle).toHaveFocus();
 });
 
 it('returns focus when donation details are dismissed with the close button or backdrop', async () => {
   const user = userEvent.setup();
-  render(<MemoryRouter><SidePanelProvider><MainPageHeader /></SidePanelProvider></MemoryRouter>);
+  renderWorkspace(true);
   await user.click(screen.getByRole('button', { name: 'Open menu' }));
   const donate = screen.getByRole('button', { name: 'Donate' });
   await user.click(donate);
   await user.click(screen.getByRole('button', { name: 'Close donation details' }));
-  expect(donate).toHaveFocus();
-  await user.click(donate);
-  fireEvent.click(screen.getByRole('dialog', { name: 'Donate' }).parentElement!);
-  expect(donate).toHaveFocus();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Donate' })).toHaveFocus());
+  await user.click(screen.getByRole('button', { name: 'Donate' }));
+  fireEvent.click(screen.getByRole('dialog', { name: 'Donate' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Donate' })).toHaveFocus());
 });

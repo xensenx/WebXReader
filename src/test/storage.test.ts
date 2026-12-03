@@ -12,6 +12,7 @@ import {
   deleteBooks,
   saveProgress,
   getProgress,
+  markBookOpened,
   getBookContent,
   saveBookContent,
   saveBookBundle,
@@ -157,6 +158,16 @@ describe('IndexedDB Storage Operations', () => {
     expect(stored?.title).toBe('Edited title');
     expect(stored?.readingStatus).toBe('reading');
     expect(stored?.lastOpenedAt).not.toBeNull();
+  });
+
+  it('records an opened book without changing its status or inventing progress', async () => {
+    await addBook(dummyBook);
+    await markBookOpened(dummyBook.id);
+    expect(await getBook(dummyBook.id)).toEqual({ ...dummyBook, lastOpenedAt: expect.any(Number) });
+    expect(await getProgress(dummyBook.id)).toBeUndefined();
+    await deleteBook(dummyBook.id);
+    await markBookOpened(dummyBook.id);
+    expect(await getBook(dummyBook.id)).toBeUndefined();
   });
 
   it('saves, lists, and deletes bookmarks', async () => {

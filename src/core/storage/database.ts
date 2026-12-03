@@ -282,6 +282,19 @@ export async function updateBook(book: Book): Promise<void> {
   await withTransaction(STORES.books, 'readwrite', (store) => store.put(book));
 }
 
+/** Record a successful open without creating a reading-progress record. */
+export async function markBookOpened(bookId: string): Promise<void> {
+  const openedAt = Date.now();
+  await withTransaction<Book | undefined>(STORES.books, 'readwrite', (store) => {
+    const request = store.get(bookId);
+    request.addEventListener('success', () => {
+      const book = request.result as Book | undefined;
+      if (book && (book.lastOpenedAt ?? 0) < openedAt) store.put({ ...book, lastOpenedAt: openedAt });
+    }, { once: true });
+    return request;
+  });
+}
+
 /** Persist edited book metadata and its cover together so cleared covers do not reappear. */
 export async function updateBookAndCover(book: Book, coverData?: string): Promise<void> {
   const db = await getDb();
@@ -444,6 +457,11 @@ export async function getBookContent(bookId: string): Promise<BookContent | unde
   if (!content) return undefined;
   const { originalFile } = content;
   return { ...content, originalFile: originalFile instanceof Blob ? await originalFile.arrayBuffer() : originalFile };
+}
+
+export async function hasBookContent(bookId: string): Promise<boolean> {
+  const key = await withTransaction<IDBValidKey | undefined>(STORES.bookContent, 'readonly', (store) => store.getKey(bookId));
+  return key !== undefined;
 }
 
 export async function saveBookContent(content: BookContent): Promise<void> {

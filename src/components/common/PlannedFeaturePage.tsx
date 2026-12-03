@@ -1,7 +1,6 @@
 import { useLayoutEffect } from 'react';
 import { Clock3 } from 'lucide-react';
 
-import { MainPageHeader } from './MainPageHeader';
 import styles from './PlannedFeaturePage.module.css';
 
 interface PlannedFeaturePageProps {
@@ -11,12 +10,10 @@ interface PlannedFeaturePageProps {
 export function PlannedFeaturePage({ title }: PlannedFeaturePageProps) {
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
-  }, []);
+  }, [title]);
 
   return (
     <div className={styles.container}>
-      <MainPageHeader />
-
       <main className={styles.main}>
         <section className={styles.notice} aria-labelledby="planned-feature-title">
           <div className={styles.iconWrap} aria-hidden="true">

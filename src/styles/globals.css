@@ -109,6 +109,13 @@
   --sidebar-width: 280px;
   --max-content-width: 1200px;
   --reader-max-width: 720px;
+
+  /* Application shell semantic tokens */
+  --shell-bg: var(--color-bg);
+  --shell-divider: var(--color-border-light);
+  --shell-surface: var(--color-surface);
+  --shell-surface-hover: var(--color-surface-hover);
+  --shell-strip-bg: var(--color-surface);
 }
 
 ::highlight(webx-search-result) {

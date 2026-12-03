@@ -1,26 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUp, Check, GripVertical, Layers, SearchX, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { DEFAULT_SERIES_FILTERS, filterSeries, readSeriesBrowserState, saveSeriesBrowserState, sortSeries,
-  type SeriesBrowserState, type SeriesEntry } from '../../features/series/series-browser';
+import { useWorkspace } from '../../app/workspace-context';
+import {
+  DEFAULT_SERIES_FILTERS,
+  filterSeries,
+  readSeriesBrowserState,
+  saveSeriesBrowserState,
+  sortSeries,
+  type SeriesBrowserState,
+  type SeriesEntry,
+} from '../../features/series/series-browser';
 import { getSeriesPath } from '../../features/series/series';
 import { saveSeriesScroll } from '../../features/series/use-series-scroll';
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { useFilterCategoryExpansion } from '../common/useFilterCategoryExpansion';
 import { SeriesCover } from './SeriesCover';
 import { SeriesProgress } from './SeriesProgress';
-import { SeriesToolbar } from './SeriesToolbar';
+import { SeriesToolsPanel } from './SeriesToolsPanel';
 import styles from './SeriesView.module.css';
 
 interface SeriesBrowserProps {
   entries: SeriesEntry[];
   waiting: boolean;
   canCreate: boolean;
-  onCreate: () => void;
   onDelete: (ids: string[]) => Promise<void>;
 }
 
-export function SeriesBrowser({ entries, waiting, canCreate, onCreate, onDelete }: SeriesBrowserProps) {
+export function SeriesBrowser({ entries, waiting, canCreate, onDelete }: SeriesBrowserProps) {
+  const workspace = useWorkspace();
   const [state, setState] = useState(readSeriesBrowserState);
   const [selectionMode, setSelectionMode] = useState(false);
   const [reorderMode, setReorderMode] = useState(false);
@@ -29,13 +38,42 @@ export function SeriesBrowser({ entries, waiting, canCreate, onCreate, onDelete 
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const draggedSeries = useRef<string | null>(null);
-  const { query, filters, sortField, sortDirection, customOrder } = state;
-  const visible = useMemo(() => sortSeries(filterSeries(entries, filters, query), sortField, sortDirection, customOrder),
-    [entries, filters, query, sortField, sortDirection, customOrder]);
+  const query = workspace?.seriesSearch ?? state.query;
+  const { filters, sortField, sortDirection, customOrder } = state;
+  const activeFilterCount = Object.values(filters).filter((value) => value.length > 0).length;
+  const visible = useMemo(
+    () => sortSeries(filterSeries(entries, filters, query), sortField, sortDirection, customOrder),
+    [entries, filters, query, sortField, sortDirection, customOrder]
+  );
   const allVisibleSelected = visible.length > 0 && visible.every(({ series }) => selected.has(series.id));
   const reordering = reorderMode && sortField === 'custom';
+  const hasSeriesTags = useMemo(
+    () => filters.tags.length > 0 || entries.some(({ series }) => (series.tags?.length ?? 0) > 0),
+    [entries, filters.tags.length]
+  );
+  const seriesCategoryKeys = useMemo(
+    () => [
+      'status',
+      'formats',
+      ...(hasSeriesTags ? ['tags'] : []),
+      'initial',
+      'author',
+      'order',
+      'size',
+    ],
+    [hasSeriesTags]
+  );
+  const filterExpansion = useFilterCategoryExpansion(seriesCategoryKeys);
 
-  useEffect(() => { saveSeriesBrowserState(state); }, [state]);
+  useEffect(() => {
+    saveSeriesBrowserState({ ...state, query });
+  }, [state, query]);
+
+  const setToolsActiveFilters = workspace?.setToolsActiveFilters;
+  useEffect(() => {
+    setToolsActiveFilters?.(activeFilterCount > 0);
+    return () => setToolsActiveFilters?.(false);
+  }, [activeFilterCount, setToolsActiveFilters]);
 
   function update(patch: Partial<SeriesBrowserState>) {
     if (patch.sortField && patch.sortField !== 'custom') setReorderMode(false);
@@ -71,7 +109,7 @@ export function SeriesBrowser({ entries, waiting, canCreate, onCreate, onDelete 
     if (sortDirection === 'desc') visibleIds.reverse();
     const order = sortSeries(entries, 'custom', 'asc', customOrder).map(({ series }) => series.id);
     let slot = 0;
-    update({ customOrder: order.map((id) => visibleSet.has(id) ? visibleIds[slot++] : id) });
+    update({ customOrder: order.map((entryId) => visibleSet.has(entryId) ? visibleIds[slot++] : entryId) });
   }
 
   async function removeSelected() {
@@ -90,9 +128,27 @@ export function SeriesBrowser({ entries, waiting, canCreate, onCreate, onDelete 
 
   return (
     <>
-      <SeriesToolbar entries={entries} state={state} onChange={update} count={visible.length} canCreate={canCreate} onCreate={onCreate}
-        selectionMode={selectionMode} onSelect={() => { setSelectionMode(!selectionMode); setReorderMode(false); setSelected(new Set()); }}
-        reorderMode={reordering} onReorder={() => { setReorderMode(!reordering); setSelectionMode(false); setSelected(new Set()); }} />
+      <SeriesToolsPanel
+        entries={entries}
+        state={state}
+        onChange={update}
+        count={visible.length}
+        activeCount={activeFilterCount}
+        selectionMode={selectionMode}
+        onSelect={() => {
+          setSelectionMode(!selectionMode);
+          setReorderMode(false);
+          setSelected(new Set());
+        }}
+        reorderMode={reordering}
+        onReorder={() => {
+          setReorderMode(!reordering);
+          setSelectionMode(false);
+          setSelected(new Set());
+        }}
+        filterExpansion={filterExpansion}
+      />
+
       {selectionMode && (
         <div className={styles.selectionBar} role="toolbar" aria-label="Selected series actions">
           <strong aria-live="polite">{selected.size} selected</strong>
@@ -109,7 +165,16 @@ export function SeriesBrowser({ entries, waiting, canCreate, onCreate, onDelete 
         <section className={styles.empty}>
           <SearchX size={26} aria-hidden="true" />
           <h2>No matching series</h2>
-          <Button type="button" size="sm" onClick={() => update({ query: '', filters: DEFAULT_SERIES_FILTERS })}>Clear search and filters</Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              workspace?.setSeriesSearch('');
+              update({ query: '', filters: DEFAULT_SERIES_FILTERS });
+            }}
+          >
+            Clear search and filters
+          </Button>
         </section>
       )}
       {!waiting && !entries.length && canCreate && (

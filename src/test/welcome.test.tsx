@@ -185,7 +185,7 @@ describe('Welcome and local terms acceptance', () => {
     expect(await database.getTermsAcceptance()).toBeUndefined();
 
     await user.click(continueButton());
-    await screen.findByRole('button', { name: 'Open menu' });
+    await screen.findByRole('navigation', { name: 'Main navigation' });
     expect((await database.getTermsAcceptance())?.termsVersion).toBe(TERMS_VERSION);
   });
 
