@@ -313,17 +313,19 @@ describe('PDF Reader Enhancements', () => {
       expect(stack.style.transform).toBe('matrix(0.75, 0, 0, 0.75, 96, 0)');
     });
 
-    it('keeps horizontal zoom previews within the first and last PDF page edges', () => {
+    it('clamps horizontal zoom previews and preserves an in-range anchor on commit', () => {
       const ref = React.createRef<PdfReaderHandle>();
-      const { container } = render(
-        <PdfReader ref={ref} fileData={dummyBuffer} readingMode="horizontal" onProgressUpdate={vi.fn()} />
-      );
+      const props = { ref, fileData: dummyBuffer, readingMode: 'horizontal' as const, onProgressUpdate: vi.fn() };
+      const { container, rerender } = render(<PdfReader {...props} />);
       const viewport = container.querySelector<HTMLElement>('[data-reader-viewport="pdf-horizontal-scroll"]')!;
+      let scrollWidth = 1984;
+      const scrollTo = vi.fn();
       Object.defineProperties(viewport, {
         clientWidth: { value: 792 },
         offsetWidth: { value: 800 },
         clientHeight: { value: 600 },
-        scrollWidth: { value: 1984 },
+        scrollWidth: { get: () => scrollWidth },
+        scrollTo: { value: scrollTo },
       });
       const stack = document.createElement('div');
       stack.className = 'horizontalStack';
@@ -352,6 +354,17 @@ describe('PDF Reader Enhancements', () => {
       act(() => ref.current?.previewZoom(0.8));
       act(() => ref.current?.previewZoom(0.75));
       expect(translationX()).toBe(488);
+
+      // The settled layout allows the pointer's page position to stay in view without snapping to the end.
+      const lastPage = stack.lastElementChild!;
+      lastPage.setAttribute('data-pdf-page', '2');
+      vi.spyOn(lastPage, 'getBoundingClientRect').mockReturnValue(new DOMRect(368, 24, 300, 414));
+      scrollWidth = 1484;
+      viewport.scrollLeft = 692;
+      rerender(<PdfReader {...props} readerZoom={0.75} zoomAnchor={{
+        id: 1, pageNumber: 2, pageX: 0.5, viewportX: 600, viewportY: 300, scrollRatioX: 1, scrollRatioY: 0,
+      }} />);
+      expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ left: 610 }));
     });
 
     it('allows text selection when clicking on text spans while zoomed in, without grabbing', () => {
@@ -576,8 +589,7 @@ describe('PDF Reader Enhancements', () => {
       expect(bookStage).toBeInTheDocument();
       const bookContainer = container.querySelector<HTMLElement>('[class*="bookContainer"]');
       expect(bookContainer).toBeInTheDocument();
-      const mount = bookContainer?.firstElementChild as HTMLElement;
-      expect(bookContainer).toHaveStyle({ width: mount.style.width, height: mount.style.height });
+      expect(bookContainer).toHaveStyle({ width: '944px', height: '610px' });
 
       // Verify page sheets exist with soft density (not rigid hard covers)
       const sheets = container.querySelectorAll('[class*="pageSheet"]');

@@ -71,7 +71,6 @@ interface PdfZoomPreviewTransform {
   scale: number;
   translateX: number;
   translateY: number;
-  horizontalEdge?: 'start' | 'end';
 }
 
 function clampHorizontalPreview(
@@ -98,12 +97,10 @@ function clampHorizontalPreview(
   const maxX = scrollLeft + leadingEdge * (1 - scale);
   const minX = scrollLeft + scrollableWidth - trailingMargin - left - trailingEdge * scale;
   const centerY = scrollTop + clientHeight / 2 - top - scaledHeight / 2;
-  const horizontalEdge = minX >= maxX || translateX >= maxX ? 'start' : translateX <= minX ? 'end' : undefined;
   return {
     scale,
     translateX: Math.min(maxX, Math.max(minX, translateX)),
     translateY: Math.max(centerY - overflowY / 2, Math.min(centerY + overflowY / 2, translateY)),
-    horizontalEdge,
   };
 }
 
@@ -596,7 +593,6 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     const wasZoomingOut = readerZoom < prevZoom;
 
     const pageStack = pageStackRef.current ?? viewportRef.current?.querySelector<HTMLElement>('[class*="Stack"]');
-    const horizontalEdge = previewTransformRef.current?.horizontalEdge;
     clearZoomPreview(pageStack);
 
     const viewport = viewportRef.current;
@@ -627,10 +623,9 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
 
       const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
       const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      let nextScrollLeft = Math.max(0, Math.min(maxScrollLeft, Math.round(viewport.scrollLeft + deltaX)));
-      if (horizontalEdge === 'start') nextScrollLeft = 0;
-      if (horizontalEdge === 'end') nextScrollLeft = maxScrollLeft;
-      if (wasZoomingOut && readerZoom <= 1.0 && isPaginated) nextScrollLeft = Math.round(maxScrollLeft / 2);
+      const nextScrollLeft = wasZoomingOut && readerZoom <= 1.0 && isPaginated
+        ? Math.round(maxScrollLeft / 2)
+        : Math.max(0, Math.min(maxScrollLeft, Math.round(viewport.scrollLeft + deltaX)));
       const nextScrollTop = Math.max(0, Math.min(maxScrollTop, Math.round(viewport.scrollTop + deltaY)));
 
       viewport.scrollTo({
