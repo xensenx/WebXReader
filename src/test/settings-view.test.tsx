@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { SettingsView } from '../components/settings/SettingsView';
@@ -97,11 +97,43 @@ describe('SettingsView master-detail browser-style navigation', () => {
     expect(save).toBeDisabled();
   });
 
-  it('hides the library name field and preserves the saved preference', async () => {
+  it('restores, saves, and clears the library name field in Appearance', async () => {
+    const user = userEvent.setup();
     await database.saveSettings({ ...DEFAULT_SETTINGS, libraryName: 'My reading room' });
     renderSettingsView();
-    expect(screen.queryByRole('textbox', { name: 'Name your library' })).not.toBeInTheDocument();
-    expect((await database.getSettings())?.libraryName).toBe('My reading room');
+
+    const input = await screen.findByRole('textbox', { name: 'Name your library' });
+    await waitFor(() => expect(input).toHaveValue('My reading room'));
+    const save = screen.getByRole('button', { name: 'Save name' });
+    expect(save).toBeDisabled();
+
+    await user.clear(input);
+    await user.type(input, 'Weekend Shelf');
+    await user.click(save);
+    await waitFor(async () => expect((await database.getSettings())?.libraryName).toBe('Weekend Shelf'));
+
+    await user.clear(input);
+    await user.click(save);
+    await waitFor(async () => expect((await database.getSettings())?.libraryName).toBe(''));
+  });
+
+  it('configures and persists Books per row grid density options', async () => {
+    const user = userEvent.setup();
+    renderSettingsView();
+
+    const group = screen.getByRole('radiogroup', { name: 'Books per row' });
+    const four = within(group).getByRole('radio', { name: '4 — Default' });
+    const five = within(group).getByRole('radio', { name: '5' });
+    const six = within(group).getByRole('radio', { name: '6' });
+    expect(four).toBeChecked();
+
+    await user.click(five);
+    expect(five).toBeChecked();
+    await waitFor(async () => expect((await database.getSettings())?.libraryGridColumns).toBe(5));
+
+    await user.click(six);
+    expect(six).toBeChecked();
+    await waitFor(async () => expect((await database.getSettings())?.libraryGridColumns).toBe(6));
   });
 
   it('switches to Reading options section and displays only its settings', async () => {

@@ -1,7 +1,6 @@
 ﻿export const LIBRARY_NAME_LIMIT = 64;
 
-// Restore the field when the application shell has an approved placement for the library name.
-export const LIBRARY_NAME_ENABLED = false;
+export const LIBRARY_NAME_ENABLED = true;
 
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
 

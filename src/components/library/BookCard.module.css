@@ -2,6 +2,8 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  height: 100%;
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -182,6 +184,7 @@
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-width: 0;
   gap: var(--space-1);
 }
 
@@ -190,6 +193,7 @@
   font-weight: 600;
   color: var(--color-text);
   overflow: hidden;
+  overflow-wrap: break-word;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -221,6 +225,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-1);
+  min-width: 0;
   border-top: 1px solid var(--color-border-light);
 }
 
@@ -229,13 +235,26 @@
   color: var(--color-text-tertiary);
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.metaInfo svg {
+  flex-shrink: 0;
+}
+
+.metaInfo span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .progressLabel {
   font-weight: 500;
   color: var(--color-accent);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .progressText {
@@ -249,6 +268,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   border-radius: var(--radius-sm);
   color: var(--color-text-secondary);
   transition: background-color var(--transition-fast), color var(--transition-fast);
@@ -269,7 +289,8 @@
   box-shadow: var(--shadow-lg);
   padding: var(--space-1) 0;
   z-index: var(--z-dropdown);
-  min-width: 170px;
+  min-width: min(170px, calc(100% - var(--space-2)));
+  max-width: calc(100% - var(--space-2));
   display: flex;
   flex-direction: column;
 }

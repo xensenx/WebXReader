@@ -58,7 +58,7 @@ export function useSettings(): UseSettingsResult {
     settingsChangedRef.current = true;
     const initial: UserSettings = {
       ...DEFAULT_SETTINGS,
-      ...(!LIBRARY_NAME_ENABLED && { libraryName: settingsRef.current.libraryName }),
+      ...(LIBRARY_NAME_ENABLED ? {} : { libraryName: settingsRef.current.libraryName }),
       updatedAt: Date.now(),
     };
     settingsRef.current = initial;

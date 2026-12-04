@@ -14,7 +14,7 @@
 
 .body {
   display: grid;
-  grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr);
+  grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr) 0px;
   min-height: var(--workspace-viewport-height);
   transition: grid-template-columns var(--transition-base);
 }
@@ -43,8 +43,33 @@
 }
 
 .toolsSidebar {
+  padding: 0;
+  border-inline-start: 0 solid transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  visibility: hidden;
+  transition: border-color var(--transition-base), visibility 0s linear var(--transition-base);
+}
+
+.toolsSidebar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.toolsSidebar[data-active],
+.toolsSidebar[data-closing] {
+  border-inline-start-width: 1px;
+  border-inline-start-color: var(--shell-divider);
+  visibility: visible;
+  transition: border-color var(--transition-base), visibility 0s linear 0s;
+}
+
+.toolsSidebarInner {
+  box-sizing: border-box;
+  width: calc(var(--workspace-tools-width) - 1px);
+  min-height: 100%;
   padding: var(--space-3);
-  border-inline-start: 1px solid var(--shell-divider);
 }
 
 .content {
@@ -59,6 +84,13 @@
   height: 32px;
   padding-inline: var(--space-3);
   font-size: var(--text-sm);
+}
+
+@media (width < 960px) {
+  .body,
+  .shell[data-tools] .body {
+    grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr);
+  }
 }
 
 @media (720px <= width < 980px) {
@@ -84,5 +116,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .body { transition: none; }
+  .body,
+  .toolsSidebar {
+    transition: none;
+  }
 }

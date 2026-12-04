@@ -3,7 +3,7 @@
  * reading defaults, keyboard shortcuts, local storage & privacy, and backup/restoration.
  */
 
-import { useState, useEffect, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useState, useEffect, useId, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -32,7 +32,7 @@ import {
   downloadLibraryBackup,
   restoreLibraryBackup,
 } from '../../features/export/backup-service';
-import type { ReadingMode } from '../../types/book';
+import { LIBRARY_GRID_COLUMN_OPTIONS, type ReadingMode } from '../../types/book';
 
 import { Button } from '../common/Button';
 import { DropdownSelect } from '../common/DropdownSelect';
@@ -112,6 +112,8 @@ export function SettingsView() {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const booksPerRowId = useId();
+  const gridColumns = settings.libraryGridColumns ?? 4;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -279,6 +281,33 @@ export function SettingsView() {
               </div>
 
               <ThemePicker theme={settings.theme} onChange={(theme) => applySettings({ theme })} />
+              <div className={`${styles.row} ${styles.appearanceRow}`}>
+                <div className={styles.rowCol}>
+                  <span className={styles.rowLabel} id={booksPerRowId}>Books per row</span>
+                  <span className={styles.rowDesc}>Number of books displayed per row on desktop</span>
+                </div>
+                <div className={styles.segmented} role="radiogroup" aria-labelledby={booksPerRowId}>
+                  {LIBRARY_GRID_COLUMN_OPTIONS.map(({ value, label }) => {
+                    const selected = gridColumns === value;
+                    return (
+                      <label
+                        key={value}
+                        className={`${styles.segmentedOption} ${selected ? styles.segmentedOptionActive : ''}`}
+                      >
+                        <input
+                          className={styles.segmentedRadio}
+                          type="radio"
+                          name={booksPerRowId}
+                          value={value}
+                          checked={selected}
+                          onChange={() => applySettings({ libraryGridColumns: value })}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
               {LIBRARY_NAME_ENABLED && (
                 <LibraryNameField value={settings.libraryName ?? ''} onSave={(libraryName) => updateSettings({ libraryName })} />
               )}

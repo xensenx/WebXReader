@@ -28,11 +28,17 @@ const DB_VERSION = 3;
 const SETTINGS_STORAGE_KEY = 'webxreader.preferences.v1';
 const TERMS_ACCEPTANCE_ID = 'terms-acceptance';
 
+function normalizeLibraryGridColumns(value: unknown): UserSettings['libraryGridColumns'] {
+  return value === 5 || value === 6 ? value : 4;
+}
+
 function normalizeUserSettings(settings: Omit<Partial<UserSettings>, 'theme'> & { theme?: unknown }): UserSettings {
   const savedTheme = settings.theme === 'light' ? 'dark' : settings.theme;
   const theme = APP_THEME_OPTIONS.find(({ value }) => value === savedTheme)?.value ?? DEFAULT_SETTINGS.theme;
   return {
-    ...DEFAULT_SETTINGS, ...settings, theme, libraryName: normalizeLibraryName(settings.libraryName), id: 'global',
+    ...DEFAULT_SETTINGS, ...settings, theme, libraryName: normalizeLibraryName(settings.libraryName),
+    libraryGridColumns: normalizeLibraryGridColumns(settings.libraryGridColumns),
+    id: 'global',
     importFileLimitBytes: normalizeStorageLimit(settings.importFileLimitBytes),
     librarySizeLimitBytes: normalizeStorageLimit(settings.librarySizeLimitBytes),
   };

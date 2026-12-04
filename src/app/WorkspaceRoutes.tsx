@@ -1,5 +1,6 @@
 import { useCallback, useState, type ReactElement } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
+import { addSearchHistoryEntry } from '../features/search/search-history';
 import { LibraryView } from '../components/library/LibraryView';
 import { ReaderView } from '../components/reader/ReaderView';
 import { SettingsView } from '../components/settings/SettingsView';
@@ -11,14 +12,26 @@ import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 
 export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: ReactElement }) {
   const [libraryReady, setLibraryReady] = useState(false);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const markLibraryReady = useCallback(() => setLibraryReady(true), []);
+  const recordSearch = useCallback((query: string) => {
+    setSearchHistory((prev) => addSearchHistoryEntry(prev, query));
+  }, []);
   const libraryBlocked = Boolean(welcomeDialog);
   const library = <LibraryView onReady={libraryBlocked ? markLibraryReady : undefined} />;
   return (
     <>
       <Routes>
         <Route path="/read/:bookId" element={<ReaderView />} />
-        <Route element={<ApplicationShell blocked={libraryBlocked} />}>
+        <Route
+          element={
+            <ApplicationShell
+              blocked={libraryBlocked}
+              searchHistory={searchHistory}
+              onRecordSearch={recordSearch}
+            />
+          }
+        >
           <Route path="/" element={library} />
           <Route path={WELCOME_PATH} element={library} />
           <Route path="/settings" element={<SettingsView />} />
