@@ -14,6 +14,12 @@
 
 __Current Status__: The project now supports 20 formats across document, ebook, comic, plain text, and archival formats. Individual enhancement of each format is an ongoing effort, along with further improvement of the reading experience and additional features.
 
+**Help improve WebXReader**
+You don't need programming experience to contribute. WebXReader is actively looking for testers and readers willing to explore its features, identify bugs, report rendering inconsistencies, and suggest improvements to the reading experience.
+With support for numerous file formats, testing across different books, devices, browsers, and reading habits is particularly valuable.
+If you encounter an issue, please report it through GitHub Issues. Screenshots and reproduction steps are greatly appreciated.
+Even simply using WebXReader as your everyday reader and reporting problems is a meaningful contribution.
+
 ---
 
 <p align="center">
