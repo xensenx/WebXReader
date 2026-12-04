@@ -151,6 +151,8 @@ export function SearchInput({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.nativeEvent.isComposing) return;
+
       if (showHistory) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();

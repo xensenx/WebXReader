@@ -139,14 +139,41 @@ describe('Common UI Components', () => {
           privateMode
         />
       );
-      fireEvent.focus(input);
+      const privateInput = screen.getByRole('textbox', { name: 'Search…' });
+      fireEvent.focus(privateInput);
       expect(screen.queryByRole('listbox', { name: 'Recent searches' })).not.toBeInTheDocument();
-      fireEvent.change(input, { target: { value: 'Secret' } });
-      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.change(privateInput, { target: { value: 'Secret' } });
+      fireEvent.keyDown(privateInput, { key: 'Enter' });
+      expect(onChange).toHaveBeenLastCalledWith('Secret');
       expect(onCommitQuery).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('ignores history navigation and Enter while composing in SearchInput', () => {
+    const onChange = vi.fn();
+    const onCommitQuery = vi.fn();
+    render(<SearchInput history={['Dune']} onChange={onChange} onCommitQuery={onCommitQuery} />);
+    const input = screen.getByRole('textbox', { name: 'Search…' });
+
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true });
+    expect(input).not.toHaveAttribute('aria-activedescendant');
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onCommitQuery).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '砂丘' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onCommitQuery).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('砂丘');
+    expect(onCommitQuery).toHaveBeenCalledExactlyOnceWith('砂丘');
   });
 
   it('imports every file in a multi-file selection', async () => {
