@@ -17,7 +17,7 @@ __Current Status__: The project now supports 20 formats across document, ebook, 
 ---
 
 <p align="center">
-  <img src="assets/branding/wxr-banner-latest.png" alt="WebXReader banner" width="1000">
+  <img src="assets/branding/wxr-banner-latest.png" alt="WebXReader banner" width="1200">
 </p>
 
 
