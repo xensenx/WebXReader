@@ -12,6 +12,7 @@ import { ContinueReadingStrip, type ContinueReadingTransition } from '../compone
 import { ImportDialog } from '../components/library/ImportDialog';
 import { hasBookContent } from '../core/storage/database';
 import { getLibraryViewState, saveLibraryViewState } from '../features/library/library-state';
+import { addSearchHistoryEntry } from '../features/search/search-history';
 import { readSeriesBrowserState, saveSeriesBrowserState } from '../features/series/series-browser';
 import { useBooks } from '../hooks/useBooks';
 import { useResumeBook } from '../hooks/useResumeBook';
@@ -51,11 +52,18 @@ function getHeaderPageTitle(pathname: string): string | undefined {
   }
 }
 
-export function ApplicationShell({ blocked }: { blocked: boolean }) {
+interface ApplicationShellProps {
+  blocked: boolean;
+  searchHistory?: readonly string[];
+  onRecordSearch?: (query: string) => void;
+}
+
+export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: ApplicationShellProps) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { settings, updateSettings } = useSettingsContext();
   const library = useBooks();
+  const [fallbackSearchHistory, setFallbackSearchHistory] = useState<string[]>([]);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const closeMobileMenu = useCallback(() => setOverlay((current) => current === 'donate' ? current : null), []);
   const { mobile, overlayTools, wide } = useWorkspaceViewport(closeMobileMenu);
@@ -64,6 +72,7 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
   const [librarySearch, setSearch] = useState(() => getLibraryViewState().searchQuery);
   const [seriesSearch, setSeriesSearchState] = useState(() => readSeriesBrowserState().query);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsClosing, setToolsClosing] = useState(false);
   const [toolsActiveFilters, setToolsActiveFiltersState] = useState(false);
   const [inlineToolsHost, setInlineToolsHost] = useState<HTMLElement | null>(null);
   const [drawerToolsHost, setDrawerToolsHost] = useState<HTMLElement | null>(null);
@@ -71,6 +80,7 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
   const [seriesCreateState, setSeriesCreateState] = useState<{ enabled: boolean } | null>(null);
   const [stripTransition, setStripTransition] = useState<{ bookId: string; phase: ContinueReadingTransition } | null>(null);
   const [highlightBookId, setHighlightBookId] = useState<string | null>(null);
+  const toolsCloseTimerRef = useRef<number | null>(null);
   const stripTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -87,7 +97,9 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
   const expanded = typeof settings.sidebarExpanded === 'boolean' ? settings.sidebarExpanded : wide;
   const menuOpen = mobile && (overlay === 'menu' || overlay === 'returned-to-menu');
   const donating = overlay === 'donate' || (mobile && overlay === 'donate-from-menu');
-  const showInlineTools = hasTools && toolsOpen && !overlayTools;
+  const showInlineToolsContainer = hasTools && !overlayTools;
+  const showInlineTools = showInlineToolsContainer && toolsOpen;
+  const effectiveToolsClosing = showInlineToolsContainer && !toolsOpen && toolsClosing;
   const showDrawerTools = hasTools && toolsOpen && overlayTools;
   const toolsHost = overlayTools ? drawerToolsHost : inlineToolsHost;
 
@@ -138,13 +150,41 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
     navigate(`/read/${id}`, { state: isLibrary ? undefined : getAppNavigationState(pathname) });
   }, [isLibrary, navigate, pathname]);
 
+  const clearToolsCloseTimer = useCallback(() => {
+    if (toolsCloseTimerRef.current !== null) {
+      window.clearTimeout(toolsCloseTimerRef.current);
+      toolsCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearToolsCloseTimer, [clearToolsCloseTimer]);
+
   const openImport = useCallback(() => setImportFiles(null), []);
-  const closeTools = useCallback((options?: { restoreFocus?: boolean }) => {
+  const setToolsVisibility = useCallback((nextOpen: boolean, options?: { restoreFocus?: boolean }) => {
+    clearToolsCloseTimer();
+    if (nextOpen) {
+      setToolsClosing(false);
+      setToolsOpen(true);
+      return;
+    }
     setToolsOpen(false);
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (hasTools && !overlayTools && !reducedMotion) {
+      setToolsClosing(true);
+      toolsCloseTimerRef.current = window.setTimeout(() => {
+        toolsCloseTimerRef.current = null;
+        setToolsClosing(false);
+      }, 200);
+    } else {
+      setToolsClosing(false);
+    }
     if (options?.restoreFocus) {
       toolsToggleRef.current?.focus();
     }
-  }, []);
+  }, [clearToolsCloseTimer, hasTools, overlayTools]);
+  const closeTools = useCallback((options?: { restoreFocus?: boolean }) => {
+    setToolsVisibility(false, options);
+  }, [setToolsVisibility]);
   const setToolsActiveFilters = useCallback((active: boolean) => {
     setToolsActiveFiltersState((prev) => (prev === active ? prev : active));
   }, []);
@@ -216,7 +256,7 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
     openImport,
     openBook,
     toolsHost,
-    toolsOpen: hasTools && toolsOpen,
+    toolsOpen: hasTools && (toolsOpen || effectiveToolsClosing),
     closeTools,
     setToolsActiveFilters,
     registerSeriesCreate,
@@ -231,22 +271,39 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
     toolsHost,
     hasTools,
     toolsOpen,
+    effectiveToolsClosing,
     closeTools,
     setToolsActiveFilters,
     registerSeriesCreate,
   ]);
+
+  const activeSearchHistory = isPrivate ? [] : (searchHistory ?? fallbackSearchHistory);
+  const recordSearch = useCallback(
+    (query: string) => {
+      if (isPrivate) return;
+      if (onRecordSearch) onRecordSearch(query);
+      else setFallbackSearchHistory((prev) => addSearchHistoryEntry(prev, query));
+    },
+    [isPrivate, onRecordSearch],
+  );
 
   const headerSearch = isLibrary ? (
     <SearchInput
       value={librarySearch}
       onChange={setLibrarySearch}
       placeholder="Search by title, author, or tags"
+      history={activeSearchHistory}
+      onCommitQuery={recordSearch}
+      privateMode={isPrivate}
     />
   ) : isSeriesBrowser ? (
     <SearchInput
       value={seriesSearch}
       onChange={setSeriesSearch}
       placeholder="Search series"
+      history={activeSearchHistory}
+      onCommitQuery={recordSearch}
+      privateMode={isPrivate}
     />
   ) : undefined;
 
@@ -323,7 +380,7 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
           toolsId={TOOLS_PANEL_ID}
           toolsToggleRef={toolsToggleRef}
           toolsHasActiveFilters={hasTools && toolsActiveFilters}
-          onToggleTools={hasTools ? () => setToolsOpen((open) => !open) : undefined}
+          onToggleTools={hasTools ? () => setToolsVisibility(!toolsOpen) : undefined}
         />
 
         <div className={styles.body}>
@@ -345,13 +402,18 @@ export function ApplicationShell({ blocked }: { blocked: boolean }) {
             <Outlet context={workspaceContext} />
           </div>
 
-          {showInlineTools && (
+          {showInlineToolsContainer && (
             <aside
-              ref={setInlineToolsHost}
               className={styles.toolsSidebar}
               id={TOOLS_PANEL_ID}
               aria-label={isSeriesBrowser ? 'Series tools' : 'Library tools'}
-            />
+              data-active={showInlineTools || undefined}
+              data-closing={effectiveToolsClosing || undefined}
+              aria-hidden={!showInlineTools || undefined}
+              inert={!showInlineTools}
+            >
+              <div ref={setInlineToolsHost} className={styles.toolsSidebarInner} />
+            </aside>
           )}
         </div>
 

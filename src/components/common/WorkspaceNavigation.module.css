@@ -19,12 +19,13 @@
 .item {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 0;
   min-width: 0;
   min-height: 36px;
   width: 100%;
   border-radius: var(--radius-md);
-  padding-inline: var(--space-3);
+  padding-inline: 0;
+  overflow: hidden;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -51,7 +52,9 @@
 .icon {
   display: grid;
   place-items: center;
-  flex: 0 0 20px;
+  flex: 0 0 45px;
+  width: 45px;
+  height: 36px;
 }
 
 .icon svg {
@@ -62,20 +65,18 @@
 .donateIcon svg { fill: currentColor; }
 
 .label {
+  flex: 1;
+  min-width: 0;
+  padding-inline-end: var(--space-3);
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.navigation[data-collapsed] .item {
-  justify-content: center;
-  padding-inline: 0;
+  opacity: 1;
+  transition: opacity 140ms ease;
 }
 
 .navigation[data-collapsed] .label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .resumeDock {
@@ -243,6 +244,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .item,
+  .label,
   .collapsedResumeItem,
   .resumeCard,
   .restoreButton {

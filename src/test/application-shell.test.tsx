@@ -343,12 +343,123 @@ it('manages bulk selection actions inside the utility drawer across grid/list vi
   expect(within(reopenedDrawer).queryByRole('toolbar', { name: 'Selected book actions' })).toBeNull();
 });
 
-it('does not render an existing custom library name in the header', async () => {
-  await saveSettings({ ...DEFAULT_SETTINGS, libraryName: 'Saved library name' });
-  renderWorkspace();
+it('displays the custom library name only inside Library as plain text and omits empty headings', async () => {
+  await saveSettings({ ...DEFAULT_SETTINGS, libraryName: '' });
+  const emptyView = renderWorkspace('/');
   await screen.findByText('Your Library is Empty');
-  expect(within(screen.getByRole('banner')).queryByText('Saved library name')).not.toBeInTheDocument();
-  expect((await getSettings())?.libraryName).toBe('Saved library name');
+  const emptyMain = screen.getByRole('main', { name: 'Library' });
+  expect(within(emptyMain).queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+  emptyView.unmount();
+
+  const customName = '<script>alert(1)</script> Reading Room — Quiet Collection Shelf';
+  await saveSettings({ ...DEFAULT_SETTINGS, libraryName: customName });
+  renderWorkspace('/');
+  await screen.findByText('Your Library is Empty');
+
+  const header = screen.getByRole('banner');
+  expect(within(header).queryByText(customName)).not.toBeInTheDocument();
+  expect(within(header).getByText('WebXReader')).toBeInTheDocument();
+
+  const main = screen.getByRole('main', { name: 'Library' });
+  const heading = within(main).getByRole('heading', { level: 1, name: customName });
+  expect(heading).toBeInTheDocument();
+  expect(heading.querySelector('script')).toBeNull();
+
+  // Not displayed outside Library workspace
+  fireEvent.click(navigation().getByRole('link', { name: 'Series' }));
+  expect(screen.queryByRole('heading', { level: 1, name: customName })).not.toBeInTheDocument();
+  expect((await getSettings())?.libraryName).toBe(customName);
+});
+
+it('applies configured Books per row density independently of sidebar, utility panel, selection, and Continue Reading state', async () => {
+  await addBook(book('a', 'Alpha Book', { readingStatus: 'reading' }));
+  await saveBookContent({ bookId: 'a', format: 'txt', rawText: 'Sample content' });
+  await saveSettings({ ...DEFAULT_SETTINGS, libraryGridColumns: 6 });
+
+  renderWorkspace('/');
+  const grid = await screen.findByRole('feed', { name: 'Book library' });
+  expect(grid).toHaveAttribute('data-columns', '6');
+  expect(grid.style.getPropertyValue('--library-columns')).toBe('6');
+  expect(await screen.findByRole('contentinfo', { name: 'Continue Reading' })).toBeInTheDocument();
+
+  // Toggle left sidebar, open utility panel, enter selection mode, and retract Continue Reading
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open tools' }));
+  fireEvent.click(within(screen.getByRole('region', { name: 'Library tools' })).getByRole('button', { name: 'Select' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide Continue Reading bar' }));
+
+  expect(grid).toHaveAttribute('data-columns', '6');
+  expect(grid.style.getPropertyValue('--library-columns')).toBe('6');
+
+  // Switch to list view -> grid density does not break list layout
+  fireEvent.click(within(screen.getByRole('region', { name: 'Library tools' })).getByRole('button', { name: 'List view' }));
+  expect(screen.getByRole('feed', { name: 'Book library' })).not.toHaveAttribute('data-columns');
+});
+
+it('keeps right panel state across rapid toggling and records session-only search history up to 4 entries', async () => {
+  await addBook(book('a', 'Tolkien Atlas', { author: 'J.R.R.' }));
+  await addBook(book('b', 'Python Guide', { author: 'Ada' }));
+  const user = userEvent.setup();
+  const view = renderWorkspace('/');
+  await screen.findByText('Tolkien Atlas');
+
+  // Rapid open -> close -> immediate reopen preserves open panel and filter state
+  fireEvent.click(screen.getByRole('button', { name: 'Open tools' }));
+  const tools = screen.getByRole('region', { name: 'Library tools' });
+  fireEvent.click(within(tools).getByText('Formats'));
+  fireEvent.click(screen.getByRole('button', { name: 'Close tools' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open tools' }));
+  expect(screen.getByRole('region', { name: 'Library tools' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Close tools' }));
+
+  // Focusing empty search input with no history does NOT render an empty dropdown
+  const search = within(screen.getByRole('banner')).getByRole('textbox', { name: searchLabel });
+  await user.click(search);
+  expect(screen.queryByRole('listbox', { name: 'Recent searches' })).not.toBeInTheDocument();
+
+  // Search 4 queries explicitly (plus whitespace ignored)
+  for (const q of ['   ', 'Sherlock Holmes', 'Computer Vision', 'EPUB', 'Tolkien']) {
+    await user.clear(search);
+    await user.type(search, `${q}{enter}`);
+  }
+  await user.click(screen.getByRole('button', { name: 'Clear search' }));
+  await user.click(search);
+
+  let options = within(screen.getByRole('listbox', { name: 'Recent searches' })).getAllByRole('option');
+  expect(options.map((el) => el.textContent)).toEqual(['Tolkien', 'EPUB', 'Computer Vision', 'Sherlock Holmes']);
+
+  // Evicts oldest when adding 5th distinct query
+  await user.type(search, 'Python{enter}');
+  await user.click(screen.getByRole('button', { name: 'Clear search' }));
+  await user.click(search);
+  options = within(screen.getByRole('listbox', { name: 'Recent searches' })).getAllByRole('option');
+  expect(options.map((el) => el.textContent)).toEqual(['Python', 'Tolkien', 'EPUB', 'Computer Vision']);
+
+  // Repeating existing query via keyboard moves it to the top and executes search
+  await user.keyboard('{ArrowDown}{ArrowDown}{Enter}');
+  expect(search).toHaveValue('Tolkien');
+  await waitFor(() => expect(screen.getByText('Tolkien Atlas')).toBeInTheDocument());
+
+  await user.click(screen.getByRole('button', { name: 'Clear search' }));
+  await user.click(search);
+  options = within(screen.getByRole('listbox', { name: 'Recent searches' })).getAllByRole('option');
+  expect(options[0]).toHaveTextContent('Tolkien');
+
+  // Escape dismisses dropdown
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('listbox', { name: 'Recent searches' })).not.toBeInTheDocument();
+
+  // History is exclusively in-memory: reload clears it and storage has no history
+  expect(JSON.stringify(localStorage)).not.toContain('Tolkien');
+  expect(JSON.stringify(sessionStorage)).not.toContain('Tolkien');
+  clearLibraryViewState();
+  view.unmount();
+
+  renderWorkspace('/');
+  await screen.findByText('Tolkien Atlas');
+  const reloadedSearch = within(screen.getByRole('banner')).getByRole('textbox', { name: searchLabel });
+  await user.click(reloadedSearch);
+  expect(screen.queryByRole('listbox', { name: 'Recent searches' })).not.toBeInTheDocument();
 });
 
 it('traps Tab and Shift+Tab inside the narrow tools drawer modal including portalled controls', async () => {

@@ -32,6 +32,15 @@ export type TextAlignment = 'left' | 'center' | 'right' | 'justify';
 /** Library layout preference */
 export type LibraryLayout = 'grid' | 'list';
 
+/** Desktop library grid density options */
+export const LIBRARY_GRID_COLUMN_OPTIONS = [
+  { value: 4, label: '4 — Default' },
+  { value: 5, label: '5' },
+  { value: 6, label: '6' },
+] as const;
+
+export type LibraryGridColumns = (typeof LIBRARY_GRID_COLUMN_OPTIONS)[number]['value'];
+
 /** Sort field for library */
 export type SortField = 'custom' | 'title' | 'author' | 'importedAt' | 'lastOpenedAt' | 'progress';
 
@@ -323,6 +332,8 @@ export interface UserSettings {
   continueReadingRetracted?: boolean;
   /** Library layout preference */
   libraryLayout: LibraryLayout;
+  /** Desktop library grid density preference */
+  libraryGridColumns?: LibraryGridColumns;
   /** Library sort field preference */
   librarySortField: SortField;
   /** Library sort direction preference */
@@ -460,6 +471,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   formatSettings: {},
   libraryName: '',
   libraryLayout: 'grid',
+  libraryGridColumns: 4,
   librarySortField: 'importedAt',
   librarySortDirection: 'desc',
   customBookOrder: [],

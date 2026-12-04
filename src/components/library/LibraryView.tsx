@@ -8,6 +8,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  type CSSProperties,
 } from 'react';
 import {
   getLibraryViewState,
@@ -23,6 +24,7 @@ import {
   SearchX,
 } from 'lucide-react';
 import { useSettingsContext } from '../../app/providers/SettingsContext';
+import { normalizeLibraryName } from '../../features/library/library-name';
 import { updateBook, updateBookAndCover } from '../../core/storage/database';
 import { downloadOriginalBook } from '../../features/export/backup-service';
 import type {
@@ -109,8 +111,10 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     }
   }, [settings.customBookOrder]);
 
-  // Layout preference
+  // Layout & density preferences
+  const libraryName = normalizeLibraryName(settings.libraryName);
   const layout = settings.libraryLayout || 'grid';
+  const gridColumns = settings.libraryGridColumns ?? 4;
   const handleLayoutChange = (newLayout: 'grid' | 'list') => {
     applySettings({ libraryLayout: newLayout });
   };
@@ -442,6 +446,11 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
         filterExpansion={filterExpansion}
       />
       <main className={styles.main} aria-label="Library">
+        {libraryName && (
+          <h1 className={styles.libraryTitle} dir="auto">
+            {libraryName}
+          </h1>
+        )}
         {seriesNotice && <p className={styles.seriesNotice} role="status">{seriesNotice}</p>}
 
         {/* Books Content / Empty States */}
@@ -488,7 +497,14 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
         {!loading && filteredBooks.length > 0 && (
           <>
             {layout === 'grid' ? (
-              <div ref={reorder.bookItemsRef} className={`${styles.bookGrid} ${styles.libraryBookGrid}`} role="feed" aria-label="Book library">
+              <div
+                ref={reorder.bookItemsRef}
+                className={`${styles.bookGrid} ${styles.libraryBookGrid}`}
+                data-columns={gridColumns}
+                style={{ '--library-columns': String(gridColumns) } as CSSProperties}
+                role="feed"
+                aria-label="Book library"
+              >
                 {reorder.orderedBooks.map((book) => (
                   <BookCard
                     key={book.id}

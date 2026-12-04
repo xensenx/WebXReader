@@ -118,8 +118,9 @@ describe('Library filters', () => {
     expect(panel).toBeInTheDocument();
 
     fireEvent.keyDown(within(formats).getByRole('checkbox', { name: 'PDF' }), { key: 'Escape' });
-    expect(panel).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Library tools' })).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
+    await waitFor(() => expect(panel).not.toBeInTheDocument());
     await waitFor(() => expect(trigger).toHaveAccessibleName('Open tools (filters active)'));
 
     fireEvent.click(trigger);
