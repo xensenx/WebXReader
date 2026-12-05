@@ -32,6 +32,7 @@ import {
 import type { Book, ComicFitMode } from '../../types/book';
 import { listBooks } from '../../core/storage/database';
 import { naturalCompare } from '../../core/parsing/comic-archive';
+import { IMAGE_LIMITS, validateImageDimensionValues, validateRasterBytes } from '../../core/parsing/embedded-raster';
 import styles from './ImageReader.module.css';
 
 export interface ImageZoomAnchor {
@@ -172,7 +173,22 @@ export const ImageReader = memo(
       setError(null);
       setNaturalSize(null);
 
-      const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
+      const header = validateRasterBytes(
+        new Uint8Array(fileData, 0, Math.min(fileData.byteLength, 65536)),
+        {
+          maxBytes: Math.max(fileData.byteLength, 65536),
+          maxDimension: IMAGE_LIMITS.maxDimension,
+          maxPixels: IMAGE_LIMITS.maxPixels,
+        },
+      );
+      if (!header) {
+        setObjectUrl(null);
+        setError('Image is corrupted, unsupported, or exceeds safe dimension limits.');
+        setLoading(false);
+        return;
+      }
+
+      const mimeType = header.mime || (format === 'png' ? 'image/png' : 'image/jpeg');
       const blob = new Blob([fileData], { type: mimeType });
       const url = URL.createObjectURL(blob);
       setObjectUrl(url);
@@ -233,9 +249,17 @@ export const ImageReader = memo(
 
     const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
       const img = e.currentTarget;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      if (w > 0 && h > 0 && !validateImageDimensionValues(w, h, IMAGE_LIMITS.maxDimension, IMAGE_LIMITS.maxPixels)) {
+        setObjectUrl(null);
+        setError('Image exceeds safe decoded dimension limits.');
+        setLoading(false);
+        return;
+      }
       setNaturalSize({
-        width: img.naturalWidth || 800,
-        height: img.naturalHeight || 600,
+        width: w || 800,
+        height: h || 600,
       });
       setLoading(false);
       onProgressUpdate?.('image-1', 1, 0);

@@ -10,9 +10,7 @@ on:
       - 'LICENSE'
       - '.gitignore'
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 concurrency:
   group: firebase-hosting-production
@@ -20,16 +18,27 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.repository == 'xensenx/WebXReader' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Check out production branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            .github/tools/firebase-cli/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -38,10 +47,10 @@ jobs:
         run: npm run build
 
       - name: Install Firebase CLI
-        run: npm install --global firebase-tools
+        run: npm ci --prefix .github/tools/firebase-cli
 
       - name: Authenticate to Google Cloud with Workload Identity Federation
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           project_id: xensenx
           workload_identity_provider: projects/1000429566837/locations/global/workloadIdentityPools/github-actions/providers/github
@@ -50,4 +59,4 @@ jobs:
           export_environment_variables: true
 
       - name: Deploy existing Firebase Hosting site
-        run: firebase deploy --only hosting:webxreader --project xensenx --non-interactive
+        run: npx --prefix .github/tools/firebase-cli --no-install firebase deploy --only hosting:webxreader --project xensenx --non-interactive

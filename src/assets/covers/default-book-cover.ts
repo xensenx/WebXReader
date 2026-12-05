@@ -1,4 +1,5 @@
 ﻿import type { Book, BookFormat } from '../../types/book';
+import { sanitizeSvgMarkup } from '../../core/parsing/sanitize-reader-html';
 
 const coverFilenames = {
   azw3: 'azw3', cb7: 'cb7', cbr: 'cbr', cbz: 'cbz', djvu: 'djvu',
@@ -34,8 +35,32 @@ function isLegacyCover(cover: string): boolean {
   }
 }
 
+const svgDataPrefix = 'data:image/svg+xml;base64,';
+
 export function getStoredBookCover(cover?: string | null): string | undefined {
-  return cover && !isLegacyCover(cover) ? cover : undefined;
+  if (!cover || isLegacyCover(cover)) return undefined;
+  const trimmed = cover.trim();
+  if (!trimmed) return undefined;
+
+  // Reject unencoded SVG payloads or unsafe active schemes.
+  if (trimmed.startsWith(svgDataPrefix)) {
+    const raw = trimmed.slice(svgDataPrefix.length);
+    if (!/^[a-z\d+/=\s]+$/i.test(raw)) return undefined;
+    try {
+      const bytes = Uint8Array.from(atob(raw.replace(/\s+/g, '')), (c) => c.charCodeAt(0));
+      const markup = new TextDecoder().decode(bytes);
+      const safeSvg = sanitizeSvgMarkup(markup);
+      if (!safeSvg) return undefined;
+      return safeSvg === markup ? trimmed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (/^(?:javascript|vbscript|file):/i.test(trimmed)) return undefined;
+  if (trimmed.startsWith('data:') && !/^data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,/i.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 export function getDefaultBookCover(format: BookFormat): string | undefined {

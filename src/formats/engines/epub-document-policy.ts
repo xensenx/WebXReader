@@ -1,4 +1,4 @@
-import { openLocalEpub } from '../../core/parsing/epub-archive';
+import { openLocalEpub, type OpenLocalEpubOptions } from '../../core/parsing/epub-archive';
 import { sanitizeReaderFragment } from '../../core/parsing/sanitize-reader-html';
 import { bytesToBase64 } from '../../core/parsing/zip-budget';
 import {
@@ -27,8 +27,8 @@ function detectFont(bytes: Uint8Array): string | undefined {
   return undefined;
 }
 
-export function openReaderEpub(bytes: ArrayBuffer) {
-  const book = openLocalEpub(bytes);
+export function openReaderEpub(bytes: ArrayBuffer, options?: OpenLocalEpubOptions) {
+  const book = openLocalEpub(bytes, options);
   const imageResources = createEpubImageResources(book);
   const prefix = 'wxr-epub-' + generateId();
   const fonts = new Map<string, string>();

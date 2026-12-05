@@ -1,4 +1,4 @@
-import { detectRasterMimeType } from '../parsing/embedded-raster';
+import { IMAGE_LIMITS, inspectRasterHeader, validateImageDimensionValues } from '../parsing/embedded-raster';
 
 export type OwnsImageUrl = (url: string) => boolean;
 
@@ -91,17 +91,46 @@ export function ownedImageBlobUrl(input: string, ownsBlob?: OwnsImageUrl): strin
   return undefined;
 }
 
-export function rasterDataUrl(input: string): string | undefined {
+export function rasterDataUrl(
+  input: string,
+  options?: { maxDimension?: number; maxPixels?: number; maxBytes?: number },
+): string | undefined {
   const match = /^data:(image\/(?:png|jpeg|gif|webp|bmp|avif));base64,/i.exec(input);
   if (!match) return undefined;
   const payloadStart = match[0].length;
   const payloadLength = input.length - payloadStart;
-  if (payloadLength < 4 || payloadLength % 4 === 1 || (input.endsWith('=') && payloadLength % 4 !== 0) ||
-      !/^[a-z\d+/]+={0,2}$/i.test(input.slice(payloadStart))) return undefined;
+  if (
+    payloadLength < 4 ||
+    payloadLength % 4 === 1 ||
+    (input.endsWith('=') && payloadLength % 4 !== 0) ||
+    !/^[a-z\d+/]+={0,2}$/i.test(input.slice(payloadStart))
+  ) {
+    return undefined;
+  }
+  const maxBytes = options?.maxBytes ?? IMAGE_LIMITS.maxEmbeddedBytes;
+  if (Math.floor((payloadLength * 3) / 4) > maxBytes) return undefined;
   try {
-    const prefix = atob(input.slice(payloadStart, payloadStart + 48));
-    const mime = detectRasterMimeType(Uint8Array.from(prefix, (character) => character.charCodeAt(0)));
-    return mime === match[1].toLowerCase() ? input : undefined;
+    const encodedSlice =
+      payloadLength <= 128
+        ? input.slice(payloadStart)
+        : input.slice(payloadStart, payloadStart + 128);
+    const prefix = atob(encodedSlice);
+    const bytes = Uint8Array.from(prefix, (character) => character.charCodeAt(0));
+    const header = inspectRasterHeader(bytes);
+    if (!header || header.mime !== match[1].toLowerCase()) return undefined;
+    if (header.width !== undefined && header.height !== undefined) {
+      if (
+        !validateImageDimensionValues(
+          header.width,
+          header.height,
+          options?.maxDimension ?? IMAGE_LIMITS.maxDimension,
+          options?.maxPixels ?? IMAGE_LIMITS.maxPixels,
+        )
+      ) {
+        return undefined;
+      }
+    }
+    return input;
   } catch {
     return undefined;
   }

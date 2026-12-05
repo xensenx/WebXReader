@@ -21,7 +21,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { PdfDocument, PdfRenderTask, PageSize } from './PdfPageView';
 import type { PdfReaderHandle, PdfZoomAnchor, PdfZoomTarget } from './PdfReader';
 import type { ReaderSearchResult } from '../../components/reader/search-types';
-import { getPageRasterScale } from './page-raster-budget';
+import { computeSafeCanvasSize, getPageRasterScale, releaseCanvas } from './page-raster-budget';
 import styles from './PdfDoubleSidedReader.module.css';
 
 interface SpreadRender {
@@ -144,41 +144,49 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
 
           const preferredDpr = Math.min(2.5, (window.devicePixelRatio || 1) * Math.max(1, currentZoom));
           const targetDpr = getPageRasterScale(viewport.width, viewport.height, preferredDpr, 4096, 4_000_000);
-
-          const targetWidth = Math.max(1, Math.floor(viewport.width * targetDpr));
-          const targetHeight = Math.max(1, Math.floor(viewport.height * targetDpr));
-
-          const stagingCanvas = document.createElement('canvas');
-          stagingCanvas.width = targetWidth;
-          stagingCanvas.height = targetHeight;
-
-          const ctx = stagingCanvas.getContext('2d', { alpha: false });
-          if (!ctx) {
+          const safeSize = targetDpr > 0
+            ? computeSafeCanvasSize(viewport.width * targetDpr, viewport.height * targetDpr, 4096, 4_000_000)
+            : null;
+          if (!safeSize) {
             jobs.delete(pageNum);
             return;
           }
 
-          const task = page.render({
-            canvas: stagingCanvas,
-            canvasContext: ctx,
-            viewport,
-            transform: targetDpr === 1 ? undefined : [targetDpr, 0, 0, targetDpr, 0, 0],
-          });
-          job.task = task;
-          await task.promise;
-          if (jobs.get(pageNum) !== job) return;
-          job.task = undefined;
+          const stagingCanvas = document.createElement('canvas');
+          stagingCanvas.width = safeSize.width;
+          stagingCanvas.height = safeSize.height;
 
-          // Double-buffered copy to visible canvas prevents blank flickering
-          populatedCanvasesRef.current.add(pageNum);
-          canvas.width = targetWidth;
-          canvas.height = targetHeight;
-          const visibleCtx = canvas.getContext('2d', { alpha: false });
-          if (visibleCtx) {
-            visibleCtx.drawImage(stagingCanvas, 0, 0);
-            pageFlipRef.current?.refreshCanvasCopy(canvas);
-          } else {
-            jobs.delete(pageNum);
+          try {
+            const ctx = stagingCanvas.getContext('2d', { alpha: false });
+            if (!ctx) {
+              jobs.delete(pageNum);
+              return;
+            }
+
+            const task = page.render({
+              canvas: stagingCanvas,
+              canvasContext: ctx,
+              viewport,
+              transform: targetDpr === 1 ? undefined : [targetDpr, 0, 0, targetDpr, 0, 0],
+            });
+            job.task = task;
+            await task.promise;
+            if (jobs.get(pageNum) !== job) return;
+            job.task = undefined;
+
+            // Double-buffered copy to visible canvas prevents blank flickering
+            populatedCanvasesRef.current.add(pageNum);
+            canvas.width = safeSize.width;
+            canvas.height = safeSize.height;
+            const visibleCtx = canvas.getContext('2d', { alpha: false });
+            if (visibleCtx) {
+              visibleCtx.drawImage(stagingCanvas, 0, 0);
+              pageFlipRef.current?.refreshCanvasCopy(canvas);
+            } else {
+              jobs.delete(pageNum);
+            }
+          } finally {
+            releaseCanvas(stagingCanvas);
           }
         } catch (err) {
           if (jobs.get(pageNum) !== job) return;

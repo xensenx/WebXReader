@@ -46,9 +46,13 @@ export async function restoreLibraryBackup(file: File): Promise<{ booksRestored:
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('Failed to parse backup file: invalid file contents'));
+        return;
+      }
       let data: BackupData;
       try {
-        data = JSON.parse(reader.result as string) as BackupData;
+        data = JSON.parse(reader.result) as BackupData;
       } catch (err) {
         reject(new Error(`Failed to parse backup file: ${(err as Error).message}`));
         return;

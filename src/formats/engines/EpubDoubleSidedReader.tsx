@@ -3,6 +3,7 @@ import { epubLinkPage, measureEpubFragments } from './epub-navigation';
 import { embeddedImageUrl } from '../../core/security/url-policy';
 import type { EpubImageResources } from './epub-image-resources';
 import { openReaderEpub } from './epub-document-policy';
+import type { ZipBudgetOptions } from '../../core/parsing/zip-budget';
 import { scopeBookCss } from '../../core/security/author-css';
 /**
  * EPUB Double-Sided FlipBook Reader component.
@@ -106,6 +107,7 @@ interface EpubDoubleSidedReaderProps {
   zoomAnchor?: EpubZoomAnchor;
   onZoomGesture?: (deltaY: number, point?: { x: number; y: number }) => void;
   onZoomTo?: (zoom: number, point?: { x: number; y: number }) => void;
+  budgetOptions?: ZipBudgetOptions;
 }
 
 export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSidedReaderProps>(
@@ -122,6 +124,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
       zoomAnchor: _zoomAnchor,
       onZoomGesture,
       onZoomTo,
+      budgetOptions,
     },
     ref
   ) {
@@ -174,6 +177,8 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
 
     const onProgressUpdateRef = useRef(onProgressUpdate);
     onProgressUpdateRef.current = onProgressUpdate;
+    const budgetOptionsRef = useRef(budgetOptions);
+    budgetOptionsRef.current = budgetOptions;
 
     const epubSearchIndexRef = useRef<Promise<EpubSearchSectionIndex[]> | null>(null);
     const themeCssRef = useRef<string>('');
@@ -745,7 +750,10 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
 
           let book = bookRef.current;
           if (!book) {
-            const opened = openReaderEpub(fileData);
+            const opened = openReaderEpub(
+              fileData,
+              budgetOptionsRef.current ? { budgetOptions: budgetOptionsRef.current } : undefined,
+            );
             book = opened.book;
             bookRef.current = book;
             imageResourcesRef.current = opened.imageResources;

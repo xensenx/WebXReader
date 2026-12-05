@@ -4,9 +4,16 @@
  * extracts Dublin Core metadata, and extracts embedded media/cover art.
  */
 
-import mammoth from 'mammoth';
+import mammoth, { type MammothZipFile } from 'mammoth';
 import JSZip from 'jszip';
-import { openBudgetedZip, readZipEntryLimited, ZIP_LIMITS } from './zip-budget';
+import {
+  bytesToBase64,
+  isArchiveSecurityError,
+  openBudgetedZip,
+  readZipEntryLimited,
+  ZIP_LIMITS,
+  type ZipBudgetOptions,
+} from './zip-budget';
 import { generateId } from '../../utils';
 import { embeddedRasterUrl } from './embedded-raster';
 import type { Chapter, BookMetadata } from '../../types/book';
@@ -15,6 +22,7 @@ import { splitByHeadings } from './html-parser';
 
 export interface DocxParseOptions {
   autoDetectChapters?: boolean;
+  budgetOptions?: ZipBudgetOptions;
 }
 
 export interface DocxParseResult {
@@ -82,8 +90,11 @@ async function extractDocxMetadata(zip: JSZip): Promise<{ metadata: Partial<Book
       const entry = zip.file(path);
       if (entry) coverImage = embeddedRasterUrl(await readZipEntryLimited(entry, ZIP_LIMITS.coverBytes));
       if (coverImage) break;
-    } catch {
-      // Optional cover may be too large or damaged.
+    } catch (err) {
+      if (err instanceof Error && err.name === 'ParserResourceError') {
+        throw err;
+      }
+      // Optional cover may exceed coverBytes limit or be damaged; skip to next candidate.
     }
   }
 
@@ -115,8 +126,9 @@ export async function parseDocx(
   // 2. Open ZIP Package and extract Dublin Core metadata
   let zip: JSZip;
   try {
-    zip = await openBudgetedZip(buffer);
+    zip = await openBudgetedZip(buffer, options.budgetOptions);
   } catch (err) {
+    if (isArchiveSecurityError(err)) throw err;
     throw new Error(`Failed to read DOCX package: ${err instanceof Error ? err.message : String(err)}`);
   }
 
@@ -126,13 +138,60 @@ export async function parseDocx(
 
   const { metadata, coverImage } = await extractDocxMetadata(zip);
 
+  // Build a shared budgeted ZIP reader so Mammoth never decompresses untrusted input directly.
+  const entryCache = new Map<string, Promise<Uint8Array>>();
+  const findEntry = (name: string): JSZip.JSZipObject | null => {
+    const clean = name.replace(/^\/+/, '');
+    const direct = zip.file(clean);
+    return direct && !direct.dir ? direct : null;
+  };
+  const readCachedEntry = (name: string): Promise<Uint8Array> => {
+    const clean = name.replace(/^\/+/, '');
+    const cached = entryCache.get(clean);
+    if (cached) return cached;
+    const entry = findEntry(clean);
+    if (!entry) {
+      return Promise.reject(new Error(`Missing DOCX entry: ${clean}`));
+    }
+    const promise = readZipEntryLimited(entry);
+    entryCache.set(clean, promise);
+    return promise;
+  };
+
+  const budgetedFile: MammothZipFile = {
+    exists(name: string): boolean {
+      return findEntry(name) !== null;
+    },
+    async read(name: string, encoding?: string): Promise<string | Uint8Array> {
+      const bytes = await readCachedEntry(name);
+      if (encoding === 'base64') return bytesToBase64(bytes);
+      if (encoding) return new TextDecoder(encoding).decode(bytes);
+      return bytes;
+    },
+  };
+
+  const hasNodeFileSupport =
+    typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const mammothInput: mammoth.ConvertOptions = { file: budgetedFile };
+
+  if (!hasNodeFileSupport) {
+    // mammoth's browser bundle ignores `options.file` and calls JSZip on `arrayBuffer`.
+    // Re-pack only pre-validated, already-budgeted bytes as uncompressed STORE entries.
+    const storeZip = new JSZip();
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir) continue;
+      const bytes = await readCachedEntry(entry.name);
+      storeZip.file(entry.name, bytes, { compression: 'STORE' });
+    }
+    mammothInput.arrayBuffer = await storeZip.generateAsync({
+      type: 'arraybuffer',
+      compression: 'STORE',
+    });
+  }
+
   // 3. Convert DOCX to rich semantic HTML using mammoth
   let html = '';
   let rawText = '';
-  const mammothInput = {
-    arrayBuffer: buffer,
-    buffer: typeof Buffer !== 'undefined' ? Buffer.from(buffer) : (buffer as unknown as Uint8Array),
-  };
   try {
     let imageBudget = 24 * 1024 * 1024;
     const htmlResult = await mammoth.convertToHtml(mammothInput, {
@@ -148,6 +207,7 @@ export async function parseDocx(
     const textResult = await mammoth.extractRawText(mammothInput);
     rawText = textResult.value;
   } catch (err) {
+    if (isArchiveSecurityError(err)) throw err;
     throw new Error(`Failed to parse DOCX document body: ${err instanceof Error ? err.message : String(err)}`);
   }
 

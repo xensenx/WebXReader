@@ -3,8 +3,8 @@
  * Uses epubjs to load EPUB files and extract metadata, table of contents, and cover image.
  */
 
-import { openLocalEpub } from './epub-archive';
-import { openBudgetedZip } from './zip-budget';
+import { openLocalEpub, type OpenLocalEpubOptions } from './epub-archive';
+import { openBudgetedZip, type ZipBudgetOptions } from './zip-budget';
 import { extractEpubCover } from './epub-cover';
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId } from '../../utils';
@@ -59,9 +59,12 @@ function navItemsToChapters(items: NavItem[], startOrder: number = 0): Chapter[]
  * @param arrayBuffer - The EPUB file content as ArrayBuffer
  * @returns Parsed metadata, table of contents, and optional cover image
  */
-export async function parseEpub(arrayBuffer: ArrayBuffer): Promise<EpubParseResult> {
-  const zip = await openBudgetedZip(arrayBuffer);
-  const book = openLocalEpub(arrayBuffer);
+export async function parseEpub(
+  arrayBuffer: ArrayBuffer,
+  options?: { budgetOptions?: ZipBudgetOptions },
+): Promise<EpubParseResult> {
+  const zip = await openBudgetedZip(arrayBuffer, options?.budgetOptions);
+  const book = openLocalEpub(arrayBuffer, { zip, budgetOptions: options?.budgetOptions } satisfies OpenLocalEpubOptions);
 
   try {
     await book.ready;

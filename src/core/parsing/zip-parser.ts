@@ -277,26 +277,34 @@ export async function indexValidatedZip(zip: JSZip, filename?: string, includeCo
   // Build hierarchical Table of Contents (Chapter tree)
   const tableOfContents = buildChapterTree(entries);
 
-  // Extract cover image thumbnail if available
+  // Extract cover image thumbnail if available, skipping oversized candidates before decoding
   let coverImage: string | undefined = undefined;
   const preferredCoverCandidates = entries.filter(
     (e) => !e.isDirectory && e.kind === 'image' && /^(?:cover|thumb|poster|default|folder)\.[a-z0-9]+$/i.test(e.name)
   );
+  const otherImageCandidates = entries.filter(
+    (e) => !e.isDirectory && e.kind === 'image' && !preferredCoverCandidates.includes(e)
+  );
+  const coverCandidates = [...preferredCoverCandidates, ...otherImageCandidates];
 
-  const coverCandidate =
-    preferredCoverCandidates[0] ||
-    entries.find((e) => !e.isDirectory && e.kind === 'image');
-
-  if (includeCover && coverCandidate) {
-    try {
-      const imgZipObj = zip.file(coverCandidate.path);
-      if (imgZipObj) {
+  if (includeCover && coverCandidates.length > 0) {
+    for (const coverCandidate of coverCandidates.slice(0, 8)) {
+      if (coverCandidate.uncompressedSize > ZIP_LIMITS.coverBytes) {
+        continue;
+      }
+      try {
+        const imgZipObj = zip.file(coverCandidate.path);
+        if (!imgZipObj) continue;
         const base64 = bytesToBase64(await readZipEntryLimited(imgZipObj, ZIP_LIMITS.coverBytes));
         const mime = getImageMimeType(coverCandidate.name);
         coverImage = `data:${mime};base64,${base64}`;
+        break;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'ParserResourceError') {
+          throw err;
+        }
+        // Cover extraction is best-effort; skip damaged/oversized candidate and try next fallback.
       }
-    } catch {
-      // Cover extraction is best-effort
     }
   }
 

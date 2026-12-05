@@ -18,9 +18,15 @@ declare module 'mammoth' {
     }>;
   }
 
+  export interface MammothZipFile {
+    exists(name: string): boolean;
+    read(name: string, encoding?: string): Promise<string | ArrayBuffer | Uint8Array>;
+  }
+
   export interface ConvertOptions {
     arrayBuffer?: ArrayBuffer;
     buffer?: Buffer | Uint8Array;
+    file?: MammothZipFile;
     path?: string;
     styleMap?: string | string[];
     includeDefaultStyleMap?: boolean;

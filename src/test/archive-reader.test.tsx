@@ -7,7 +7,7 @@ import { ArchiveReader, type ArchiveReaderHandle } from '../formats/engines/ZipR
 import { DEFAULT_SETTINGS } from '../types/book';
 import { createSyntheticRar, SAMPLE_JPEG } from './comic-test-helpers';
 import { createKindleFixture } from './kindle-test-helpers';
-import { KINDLE_LIMITS } from '../core/security/resource-budget';
+import { KINDLE_LIMITS, ParserBudget } from '../core/security/resource-budget';
 
 vi.mock('../core/parsing/pdf-init', () => ({
   pdfjsLib: {
@@ -121,5 +121,62 @@ describe('Archive navigation', () => {
     expect(onProgressUpdate).not.toHaveBeenCalledWith(path, 0, 0);
     await act(async () => ref.current?.goToEntry(path, 0));
     await waitFor(() => expect(container.querySelector('[data-comic-viewport="page"]')).toHaveAttribute('data-current-page', '1'));
+  });
+
+  it('propagates the outer ZIP budget into nested DOCX and CBZ entries and releases retained bytes on switch', async () => {
+    const chargeSpy = vi.spyOn(ParserBudget.prototype, 'charge');
+    const releaseSpy = vi.spyOn(ParserBudget.prototype, 'releaseRetained');
+    try {
+      const docx = new JSZip();
+      docx.file(
+        '[Content_Types].xml',
+        '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+      );
+      docx.file(
+        'word/document.xml',
+        `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${'NestedText '.repeat(80)}</w:t></w:r></w:p></w:body></w:document>`,
+      );
+      const docxBytes = await docx.generateAsync({ type: 'uint8array' });
+
+      const comic = new JSZip();
+      comic.file('1.jpg', SAMPLE_JPEG);
+      const comicBytes = await comic.generateAsync({ type: 'uint8array' });
+
+      const outer = new JSZip();
+      outer.file('nested.docx', docxBytes);
+      outer.file('nested.cbz', comicBytes);
+
+      const ref = createRef<ArchiveReaderHandle>();
+      const onProgressUpdate = vi.fn();
+      const { unmount } = render(
+        <ArchiveReader
+          ref={ref}
+          fileData={await outer.generateAsync({ type: 'arraybuffer' })}
+          archiveType="zip"
+          readingMode="paginated"
+          readerSettings={{ ...DEFAULT_SETTINGS, readingMode: 'paginated' }}
+          onProgressUpdate={onProgressUpdate}
+        />,
+      );
+
+      await screen.findByText('nested.docx');
+
+      // Open nested CBZ (retains binary buffer against outer ParserBudget)
+      await act(async () => ref.current?.goToEntry('nested.cbz'));
+      await waitFor(() => expect(chargeSpy).toHaveBeenCalledWith('retained', comicBytes.byteLength));
+
+      // Switch to nested DOCX -> releases retained CBZ bytes & charges outer output for DOCX
+      const outputCallsBefore = chargeSpy.mock.calls.filter((c) => c[0] === 'output').length;
+      await act(async () => ref.current?.goToEntry('nested.docx'));
+      expect(await screen.findByText(/NestedText/)).toBeInTheDocument();
+      expect(releaseSpy).toHaveBeenCalledWith(comicBytes.byteLength);
+      const outputCallsAfter = chargeSpy.mock.calls.filter((c) => c[0] === 'output').length;
+      expect(outputCallsAfter).toBeGreaterThan(outputCallsBefore);
+
+      unmount();
+    } finally {
+      chargeSpy.mockRestore();
+      releaseSpy.mockRestore();
+    }
   });
 });

@@ -13,7 +13,7 @@ import {
   type CSSProperties,
 } from 'react';
 import { pdfjsLib } from '../../core/parsing/pdf-init';
-import { getPageRasterScale } from './page-raster-budget';
+import { computeSafeCanvasSize, getPageRasterScale, releaseCanvas } from './page-raster-budget';
 import type { PdfPageVisibility } from './pdf-page-window';
 import styles from './PdfReader.module.css';
 
@@ -199,6 +199,8 @@ export const PdfPageView = memo(function PdfPageView({
       if (!cancelDeferred) work();
     };
 
+    let stagingCanvas: HTMLCanvasElement | undefined;
+
     const render = async () => {
       try {
         const page = await pdfDoc.getPage(pageNumber);
@@ -222,16 +224,24 @@ export const PdfPageView = memo(function PdfPageView({
           vHeight
         );
         const viewport = page.getViewport({ scale });
-        const stagingCanvas = document.createElement('canvas');
         const dpr = getPageRasterScale(
           viewport.width, viewport.height, Math.min(2, window.devicePixelRatio || 1), 4096, 8_000_000,
         );
+        const safeSize = dpr > 0
+          ? computeSafeCanvasSize(viewport.width * dpr, viewport.height * dpr, 4096, 8_000_000)
+          : null;
+        if (!safeSize) return;
 
-        stagingCanvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-        stagingCanvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+        stagingCanvas = document.createElement('canvas');
+        stagingCanvas.width = safeSize.width;
+        stagingCanvas.height = safeSize.height;
 
         const context = stagingCanvas.getContext('2d', { alpha: false });
-        if (!context) return;
+        if (!context) {
+          releaseCanvas(stagingCanvas);
+          stagingCanvas = undefined;
+          return;
+        }
 
         let textContent: PdfTextContent;
         const cachedText = textContentCacheRef.current;
@@ -241,7 +251,11 @@ export const PdfPageView = memo(function PdfPageView({
           textContent = await page.getTextContent();
           textContentCacheRef.current = { pdfDoc, pageNumber, textContent };
         }
-        if (!active || !textLayerContainerRef.current) return;
+        if (!active || !textLayerContainerRef.current) {
+          releaseCanvas(stagingCanvas);
+          stagingCanvas = undefined;
+          return;
+        }
 
         // Render textLayer in offscreen container without mutating document.body
         const stagedTextLayer = document.createElement('div');
@@ -277,24 +291,31 @@ export const PdfPageView = memo(function PdfPageView({
         if (textLayerRef.current === textLayer) textLayerRef.current = null;
 
         runWhenStable(() => {
-          const canvas = canvasRef.current;
-          const textLayerContainer = textLayerContainerRef.current;
-          if (!canvas || !textLayerContainer) return;
+          try {
+            const canvas = canvasRef.current;
+            const textLayerContainer = textLayerContainerRef.current;
+            if (!canvas || !textLayerContainer || !stagingCanvas) return;
 
-          // Keep the previous raster visible until both new layers are ready.
-          canvas.width = stagingCanvas.width;
-          canvas.height = stagingCanvas.height;
-          const visibleContext = canvas.getContext('2d', { alpha: false });
-          if (!visibleContext) return;
-          visibleContext.drawImage(stagingCanvas, 0, 0);
+            // Keep the previous raster visible until both new layers are ready.
+            canvas.width = stagingCanvas.width;
+            canvas.height = stagingCanvas.height;
+            const visibleContext = canvas.getContext('2d', { alpha: false });
+            if (!visibleContext) return;
+            visibleContext.drawImage(stagingCanvas, 0, 0);
 
-          if (textLayerReady) {
-            textLayerContainer.style.setProperty('--total-scale-factor', String(viewport.scale));
-            textLayerContainer.replaceChildren(...Array.from(stagedTextLayer.childNodes));
+            if (textLayerReady) {
+              textLayerContainer.style.setProperty('--total-scale-factor', String(viewport.scale));
+              textLayerContainer.replaceChildren(...Array.from(stagedTextLayer.childNodes));
+            }
+            setHasRendered(true);
+          } finally {
+            releaseCanvas(stagingCanvas);
+            stagingCanvas = undefined;
           }
-          setHasRendered(true);
         });
       } catch (error) {
+        releaseCanvas(stagingCanvas);
+        stagingCanvas = undefined;
         if (error && typeof error === 'object' && 'name' in error && error.name === 'RenderingCancelledException') {
           return;
         }
@@ -317,6 +338,8 @@ export const PdfPageView = memo(function PdfPageView({
         textLayerRef.current.cancel();
         textLayerRef.current = null;
       }
+      releaseCanvas(stagingCanvas);
+      stagingCanvas = undefined;
     };
   }, [
     pdfDoc,

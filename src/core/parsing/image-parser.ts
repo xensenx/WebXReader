@@ -6,6 +6,8 @@
  */
 
 import type { Chapter } from '../../types/book';
+import { COVER_LIMITS, IMAGE_LIMITS, validateImageDimensionValues } from './embedded-raster';
+import { releaseCanvas } from '../../formats/engines/page-raster-budget';
 
 export interface ImageMetadata {
   format: 'png' | 'jpeg';
@@ -67,18 +69,19 @@ export function parsePngHeader(bytes: Uint8Array): ImageMetadata {
   }
 
   // Check IHDR length (bytes 8..11 = 13) and type (bytes 12..15 = 'IHDR')
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ihdrLength = view.getUint32(8, false);
   const ihdrType = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
-  if (ihdrType !== 'IHDR') {
+  if (ihdrType !== 'IHDR' || ihdrLength !== 13) {
     throw new Error('Corrupted PNG image: missing IHDR chunk.');
   }
 
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const rawWidth = view.getUint32(16, false);
   const rawHeight = view.getUint32(20, false);
   const bitDepth = bytes[24];
   const colorTypeCode = bytes[25];
 
-  if (rawWidth === 0 || rawHeight === 0) {
+  if (!validateImageDimensionValues(rawWidth, rawHeight, IMAGE_LIMITS.maxDimension, IMAGE_LIMITS.maxPixels)) {
     throw new Error(`Invalid PNG image dimensions: ${rawWidth} × ${rawHeight}.`);
   }
 
@@ -316,6 +319,9 @@ export function parseJpegHeader(bytes: Uint8Array): ImageMetadata {
   const isTransposed = orientation >= 5 && orientation <= 8;
   const visualWidth = isTransposed ? rawHeight : rawWidth;
   const visualHeight = isTransposed ? rawWidth : rawHeight;
+  if (!validateImageDimensionValues(visualWidth, visualHeight, IMAGE_LIMITS.maxDimension, IMAGE_LIMITS.maxPixels)) {
+    throw new Error(`Invalid JPEG image dimensions: ${visualWidth} × ${visualHeight}.`);
+  }
 
   return {
     format: 'jpeg',
@@ -354,8 +360,24 @@ async function createThumbnailDataUrl(
   mimeType: string,
   { width, height }: Pick<ImageMetadata, 'width' | 'height'>,
 ): Promise<string | undefined> {
-  if (bytes.length <= 1.5 * 1024 * 1024 || typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+  const withinCoverPixels = validateImageDimensionValues(
+    width,
+    height,
+    COVER_LIMITS.maxDimension,
+    COVER_LIMITS.maxPixels,
+  );
+  if (
+    bytes.length <= 1.5 * 1024 * 1024 &&
+    withinCoverPixels &&
+    (typeof createImageBitmap !== 'function' || typeof document === 'undefined')
+  ) {
     return `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
+  }
+  if (bytes.length <= 1.5 * 1024 * 1024 && withinCoverPixels) {
+    return `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
+  }
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+    return undefined;
   }
 
   const scale = Math.min(1, 400 / width, 600 / height);
@@ -370,8 +392,9 @@ async function createThumbnailDataUrl(
     return undefined;
   }
 
+  let canvas: HTMLCanvasElement | undefined;
   try {
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     const context = canvas.getContext('2d');
@@ -381,6 +404,7 @@ async function createThumbnailDataUrl(
   } catch {
     return undefined;
   } finally {
+    releaseCanvas(canvas);
     bitmap.close();
   }
 }

@@ -3,17 +3,13 @@
  * Provides a typed interface over the library IndexedDB and separate browser-local preferences.
  */
 
-import { normalizeLibraryName } from '../../features/library/library-name';
 import { normalizeReaderTypography } from '../security/reader-typography';
 import type { TermsAcceptance } from '../../app/legal';
 import { appendSeriesBooks, BOOK_COMPLETION_THRESHOLD, normalizeSeries, reorderSeriesVolumes } from '../../features/series/series';
-import { APP_THEME_OPTIONS, DEFAULT_SETTINGS } from '../../types/book';
 import type {
   Book,
   BookSeries,
   BookContent,
-  BookFormat,
-  Chapter,
   ReadingProgress,
   Bookmark,
   Annotation,
@@ -22,6 +18,17 @@ import type {
   BackupData,
   BackupBookContent,
 } from '../../types/book';
+import {
+  normalizeSafeUserSettings,
+  validateAndSanitizeBookContents,
+  validateBackupEnvelope,
+  validateRestoredAnnotation,
+  validateRestoredBook,
+  validateRestoredBookSettings,
+  validateRestoredBookmark,
+  validateRestoredProgress,
+  BACKUP_LIMITS,
+} from './backup-validation';
 import { BROWSER_QUOTA_ERROR, MAX_JSON_BACKUP_BYTES, isStorageQuotaError, libraryLimitError, normalizeStorageLimit } from './storage-limits';
 
 const DB_NAME = 'webxreader';
@@ -29,34 +36,12 @@ const DB_VERSION = 3;
 const SETTINGS_STORAGE_KEY = 'webxreader.preferences.v1';
 const TERMS_ACCEPTANCE_ID = 'terms-acceptance';
 
-function normalizeLibraryGridColumns(value: unknown): UserSettings['libraryGridColumns'] {
-  return value === 5 || value === 6 ? value : 4;
-}
-
-function normalizeUserSettings(settings: Omit<Partial<UserSettings>, 'theme'> & { theme?: unknown }): UserSettings {
-  const savedTheme = settings.theme === 'light' ? 'dark' : settings.theme;
-  const theme = APP_THEME_OPTIONS.find(({ value }) => value === savedTheme)?.value ?? DEFAULT_SETTINGS.theme;
-  return {
-    ...normalizeReaderTypography({ ...DEFAULT_SETTINGS, ...settings }, true),
-    formatSettings: Object.fromEntries(
-      Object.entries(settings.formatSettings ?? DEFAULT_SETTINGS.formatSettings ?? {}).map(
-        ([format, prefs]) => [format, normalizeReaderTypography(prefs && typeof prefs === 'object' ? prefs : {})],
-      ),
-    ),
-    theme, libraryName: normalizeLibraryName(settings.libraryName),
-    libraryGridColumns: normalizeLibraryGridColumns(settings.libraryGridColumns),
-    id: 'global',
-    importFileLimitBytes: normalizeStorageLimit(settings.importFileLimitBytes),
-    librarySizeLimitBytes: normalizeStorageLimit(settings.librarySizeLimitBytes),
-  };
-}
-
 function readLocalUserSettings(): UserSettings | undefined {
   try {
     const serialized = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!serialized) return undefined;
-    const stored = JSON.parse(serialized) as UserSettings;
-    return stored && typeof stored === 'object' ? normalizeUserSettings(stored) : undefined;
+    const stored = JSON.parse(serialized) as unknown;
+    return stored && typeof stored === 'object' ? normalizeSafeUserSettings(stored) : undefined;
   } catch {
     return undefined;
   }
@@ -664,7 +649,7 @@ export async function getSettings(): Promise<UserSettings | undefined> {
   if (newerLocalSettings) return newerLocalSettings;
   if (!legacySettings) return undefined;
 
-  const migratedSettings = normalizeUserSettings(legacySettings);
+  const migratedSettings = normalizeSafeUserSettings(legacySettings);
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(migratedSettings));
     await withTransaction(STORES.settings, 'readwrite', (store) => store.delete('global'));
@@ -675,7 +660,7 @@ export async function getSettings(): Promise<UserSettings | undefined> {
 }
 
 export async function saveSettings(settings: UserSettings): Promise<void> {
-  const preferences = normalizeUserSettings(settings);
+  const preferences = normalizeSafeUserSettings(settings);
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(preferences));
   } catch {
@@ -859,13 +844,6 @@ function toBase64(data: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function fromBase64(value: string): ArrayBuffer {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes.buffer;
-}
-
 function serializeBookContent(content: StoredBookContent): BackupBookContent {
   if (content.originalFile instanceof Blob) {
     throw new Error('Library exceeds the 100 MB JSON backup limit. Export books individually.');
@@ -879,179 +857,126 @@ function serializeBookContent(content: StoredBookContent): BackupBookContent {
   };
 }
 
-type SanitizeBookChapter = typeof import('../parsing/sanitize-reader-html').sanitizeBookChapter;
-
-function deserializeBookContent(content: BackupBookContent, sanitizeChapter: SanitizeBookChapter): BookContent {
-  return {
-    bookId: content.bookId,
-    format: content.format,
-    rawText: content.rawText,
-    chapters: content.chapters?.map((chapter) => sanitizeRestoredChapter(chapter, content.format, sanitizeChapter)),
-    originalFile: content.originalFileBase64 ? fromBase64(content.originalFileBase64) : undefined,
-  };
-}
-
-const BOOK_FORMATS: readonly BookFormat[] = ['epub', 'txt', 'markdown', 'html', 'pdf', 'cbz', 'cbr', 'cb7', 'rtf', 'fb2', 'mobi', 'azw3', 'docx', 'doc', 'djvu', 'mht', 'zip', 'rar', 'png', 'jpeg'];
-
-function isBookFormat(value: unknown): value is BookFormat {
-  return typeof value === 'string' && BOOK_FORMATS.includes(value as BookFormat);
-}
-
-function isBackupChapter(value: unknown, depth = 0): value is Chapter {
-  if (!value || typeof value !== 'object' || depth > 100) return false;
-  const chapter = value as Partial<Chapter>;
-  return (
-    typeof chapter.id === 'string' &&
-    typeof chapter.title === 'string' &&
-    Number.isFinite(chapter.level) &&
-    Number.isFinite(chapter.order) &&
-    (chapter.content === undefined || typeof chapter.content === 'string') &&
-    (chapter.href === undefined || typeof chapter.href === 'string') &&
-    (chapter.children === undefined ||
-      (Array.isArray(chapter.children) && chapter.children.every((child) => isBackupChapter(child, depth + 1))))
-  );
-}
-
-function isBackupBookContent(value: unknown): value is BackupBookContent {
-  if (!value || typeof value !== 'object') return false;
-  const content = value as Partial<BackupBookContent>;
-  return (
-    typeof content.bookId === 'string' && content.bookId.length > 0 &&
-    isBookFormat(content.format) &&
-    (content.rawText === undefined || typeof content.rawText === 'string') &&
-    (content.chapters === undefined ||
-      (Array.isArray(content.chapters) && content.chapters.every((chapter) => isBackupChapter(chapter)))) &&
-    (content.originalFileBase64 === undefined || typeof content.originalFileBase64 === 'string')
-  );
-}
-
-function sanitizeRestoredChapter(chapter: Chapter, format: BookFormat, sanitizeChapter: SanitizeBookChapter): Chapter {
-  return {
-    id: chapter.id,
-    title: chapter.title,
-    content: chapter.content === undefined ? undefined : sanitizeChapter(chapter.content, format),
-    href: chapter.href,
-    level: chapter.level,
-    order: chapter.order,
-    children: chapter.children?.map((child) => sanitizeRestoredChapter(child, format, sanitizeChapter)),
-  };
-}
-
-function isBackupObject(value: unknown): value is BackupData {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<BackupData>;
-  return (
-    (candidate.version === 1 || candidate.version === 2) &&
-    typeof candidate.exportedAt === 'number' &&
-    Array.isArray(candidate.books) &&
-    Array.isArray(candidate.progress) &&
-    Array.isArray(candidate.bookmarks) &&
-    Array.isArray(candidate.annotations) &&
-    Array.isArray(candidate.bookSettings) &&
-    (candidate.contents === undefined || Array.isArray(candidate.contents)) &&
-    (candidate.series === undefined || Array.isArray(candidate.series))
-  );
-}
-
-function isBookRecord(value: unknown): value is Book {
-  if (!value || typeof value !== 'object') return false;
-  const book = value as Partial<Book>;
-  return (
-    typeof book.id === 'string' &&
-    typeof book.title === 'string' &&
-    typeof book.contentHash === 'string' &&
-    typeof book.sourceFormat === 'string'
-  );
-}
-
-function hasBookId(value: unknown): value is { bookId: string } {
-  return Boolean(
-    value &&
-    typeof value === 'object' &&
-    typeof (value as { bookId?: unknown }).bookId === 'string' &&
-    (value as { bookId: string }).bookId.length > 0,
-  );
-}
-
 export async function restoreBackup(backup: BackupData): Promise<{ booksRestored: number; errors: string[] }> {
-  if (!isBackupObject(backup)) {
-    throw new Error('Invalid or unsupported backup format');
-  }
-  if (backup.books.length > 1000 || backup.progress.length > 1000 ||
-      backup.bookmarks.length > 100000 || backup.annotations.length > 100000 ||
-      backup.bookSettings.length > 1000 || (backup.contents?.length ?? 0) > 1000 ||
-      (backup.series?.length ?? 0) > 1000) {
-    throw new Error('Backup contains too many records.');
-  }
-  let decodedBytes = 0;
-  let chapterCount = 0;
-  for (const content of backup.contents ?? []) {
-    if (!isBackupBookContent(content)) throw new Error('Invalid content payload in backup');
-    decodedBytes += Math.ceil((content.originalFileBase64?.length ?? 0) * 3 / 4);
-    decodedBytes += content.rawText?.length ?? 0;
-    const stack = [...(content.chapters ?? [])];
-    while (stack.length) {
-      const chapter = stack.pop()!;
-      chapterCount++;
-      if (chapterCount > 100000) throw new Error('Backup contains too many chapters.');
-      decodedBytes += chapter.content?.length ?? 0;
-      if (chapter.children) for (const child of chapter.children) stack.push(child);
-    }
-    if (decodedBytes > MAX_JSON_BACKUP_BYTES) throw new Error('Backup content exceeds the 100 MB limit.');
-  }
+  const validBackup = validateBackupEnvelope(backup);
+  const normalizedSettings = validBackup.settings ? normalizeSafeUserSettings(validBackup.settings) : undefined;
 
   const errors: string[] = [];
   const existingBooks = await listBooks();
   const existingIds = new Set(existingBooks.map((book) => book.id));
-  const existingHashes = new Map(existingBooks.map((book) => [book.contentHash, book.id]));
+  const existingHashes = new Map(
+    existingBooks
+      .filter((book) => Boolean(book.contentHash))
+      .map((book) => [book.contentHash, book.id]),
+  );
   const bookIdRemap = new Map<string, string>();
   const booksToRestore: Book[] = [];
+  const bookFormatsById = new Map<string, Book['sourceFormat']>();
+  const tocCountState = { count: 0, maxTotal: BACKUP_LIMITS.maxTotalChapters };
 
-  for (const candidate of backup.books) {
-    if (!isBookRecord(candidate)) {
+  for (const candidate of validBackup.books) {
+    const normalized = validateRestoredBook(candidate, tocCountState);
+    if (!normalized) {
       errors.push('Skipped an invalid book record');
       continue;
     }
-    if (existingIds.has(candidate.id)) {
-      errors.push(`Book "${candidate.title}" already exists, skipped`);
+    if (existingIds.has(normalized.id)) {
+      errors.push(`Book "${normalized.title}" already exists, skipped`);
       continue;
     }
-    const matchingId = candidate.contentHash ? existingHashes.get(candidate.contentHash) : undefined;
+    const matchingId = normalized.contentHash ? existingHashes.get(normalized.contentHash) : undefined;
     if (matchingId) {
-      bookIdRemap.set(candidate.id, matchingId);
-      errors.push(`Book "${candidate.title}" has matching content already in the library, skipped`);
+      bookIdRemap.set(normalized.id, matchingId);
+      errors.push(`Book "${normalized.title}" has matching content already in the library, skipped`);
       continue;
     }
-    booksToRestore.push({ ...candidate });
-    existingIds.add(candidate.id);
-    existingHashes.set(candidate.contentHash, candidate.id);
+    booksToRestore.push(normalized);
+    existingIds.add(normalized.id);
+    if (normalized.contentHash) existingHashes.set(normalized.contentHash, normalized.id);
+    bookFormatsById.set(normalized.id, normalized.sourceFormat);
   }
 
   const restorableIds = new Set(booksToRestore.map((book) => book.id));
-  const contentRecords = new Map<string, BookContent>();
   const { sanitizeBookChapter } = await import('../parsing/sanitize-reader-html');
-  for (const candidate of backup.contents ?? []) {
-    if (!isBackupBookContent(candidate)) {
-      throw new Error('Invalid content payload in backup');
-    }
-    try {
-      contentRecords.set(candidate.bookId, deserializeBookContent(candidate, sanitizeBookChapter));
-    } catch {
-      throw new Error(`Invalid content payload for book "${candidate.bookId}"`);
-    }
-  }
+  const contentRecords = validateAndSanitizeBookContents(
+    validBackup.contents,
+    sanitizeBookChapter,
+    bookFormatsById,
+  );
+
   let incoming = 0;
   for (const book of booksToRestore) {
     const content = contentRecords.get(book.id);
     book.fileSize = Math.max(normalizeStorageLimit(book.fileSize) ?? 0, content?.originalFile?.byteLength ?? 0);
     incoming += book.fileSize;
   }
+
+  const progressRecords: ReadingProgress[] = [];
+  const seenProgressBookIds = new Set<string>();
+  for (const candidate of validBackup.progress) {
+    const progress = validateRestoredProgress(candidate);
+    if (!progress) {
+      errors.push('Skipped an invalid progress record');
+      continue;
+    }
+    if (!restorableIds.has(progress.bookId) || seenProgressBookIds.has(progress.bookId)) continue;
+    seenProgressBookIds.add(progress.bookId);
+    progressRecords.push(progress);
+  }
+
+  const bookmarkRecords: Bookmark[] = [];
+  const seenBookmarkIds = new Set<string>();
+  for (const candidate of validBackup.bookmarks) {
+    const bookmark = validateRestoredBookmark(candidate);
+    if (!bookmark) {
+      errors.push('Skipped an invalid bookmark record');
+      continue;
+    }
+    if (!restorableIds.has(bookmark.bookId) || seenBookmarkIds.has(bookmark.id)) continue;
+    seenBookmarkIds.add(bookmark.id);
+    bookmarkRecords.push(bookmark);
+  }
+
+  const annotationRecords: Annotation[] = [];
+  const seenAnnotationIds = new Set<string>();
+  for (const candidate of validBackup.annotations) {
+    const annotation = validateRestoredAnnotation(candidate);
+    if (!annotation) {
+      errors.push('Skipped an invalid annotation record');
+      continue;
+    }
+    if (!restorableIds.has(annotation.bookId) || seenAnnotationIds.has(annotation.id)) continue;
+    seenAnnotationIds.add(annotation.id);
+    annotationRecords.push(annotation);
+  }
+
+  const bookSettingsRecords: BookSettings[] = [];
+  const seenBookSettingsIds = new Set<string>();
+  for (const candidate of validBackup.bookSettings) {
+    const bookSetting = validateRestoredBookSettings(candidate);
+    if (!bookSetting) {
+      errors.push('Skipped an invalid book settings record');
+      continue;
+    }
+    if (!restorableIds.has(bookSetting.bookId) || seenBookSettingsIds.has(bookSetting.bookId)) continue;
+    seenBookSettingsIds.add(bookSetting.bookId);
+    bookSettingsRecords.push(bookSetting);
+  }
+
   const [db, currentSettings] = await Promise.all([getDb(), getSettings()]);
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(
-      [STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations, STORES.bookSettings, STORES.series],
-      'readwrite'
+      [
+        STORES.books,
+        STORES.bookContent,
+        STORES.progress,
+        STORES.bookmarks,
+        STORES.annotations,
+        STORES.bookSettings,
+        STORES.series,
+      ],
+      'readwrite',
     );
 
     const limit = normalizeStorageLimit(currentSettings?.librarySizeLimitBytes);
@@ -1061,36 +986,28 @@ export async function restoreBackup(backup: BackupData): Promise<{ booksRestored
         const content = contentRecords.get(book.id);
         if (content) {
           tx.objectStore(STORES.bookContent).put(content);
-        } else if (backup.version === 1) {
+        } else if (validBackup.version === 1) {
           errors.push(`Backup does not contain content for "${book.title}"`);
         }
       }
 
-      for (const progress of backup.progress) {
-        if (hasBookId(progress) && restorableIds.has(progress.bookId)) {
-          tx.objectStore(STORES.progress).put(progress);
-        }
+      for (const progress of progressRecords) {
+        tx.objectStore(STORES.progress).put(progress);
       }
-      for (const bookmark of backup.bookmarks) {
-        if (hasBookId(bookmark) && restorableIds.has(bookmark.bookId)) {
-          tx.objectStore(STORES.bookmarks).put(bookmark);
-        }
+      for (const bookmark of bookmarkRecords) {
+        tx.objectStore(STORES.bookmarks).put(bookmark);
       }
-      for (const annotation of backup.annotations) {
-        if (hasBookId(annotation) && restorableIds.has(annotation.bookId)) {
-          tx.objectStore(STORES.annotations).put(annotation);
-        }
+      for (const annotation of annotationRecords) {
+        tx.objectStore(STORES.annotations).put(annotation);
       }
-      for (const bookSetting of backup.bookSettings) {
-        if (hasBookId(bookSetting) && restorableIds.has(bookSetting.bookId)) {
-          tx.objectStore(STORES.bookSettings).put(normalizeReaderTypography(bookSetting));
-        }
+      for (const bookSetting of bookSettingsRecords) {
+        tx.objectStore(STORES.bookSettings).put(bookSetting);
       }
-      if (backup.series?.length) restoreSeriesRecords(tx, backup.series, bookIdRemap, errors);
+      if (validBackup.series?.length) restoreSeriesRecords(tx, validBackup.series, bookIdRemap, errors);
     });
     tx.oncomplete = () => {
-      if (backup.settings) {
-        saveSettings(backup.settings)
+      if (normalizedSettings) {
+        saveSettings(normalizedSettings)
           .then(() => resolve({ booksRestored: booksToRestore.length, errors }))
           .catch(reject);
         return;

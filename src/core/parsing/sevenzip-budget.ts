@@ -1,105 +1,341 @@
 import type { SevenZipModule } from './sevenzip-init';
-import { walkDirectoryWithStats } from './sevenzip-common';
+import { formatFileSize } from '../../utils';
+import { ParserBudget, ParserResourceError } from '../security/resource-budget';
 import { ARCHIVE_TOTAL_BYTES } from './archive-size-limits';
+import { walkDirectoryWithStats } from './sevenzip-common';
 
+const MEGABYTE = 1024 * 1024;
 const MAX_ENTRIES = 2000;
 const MAX_DEPTH = 32;
-const MAX_ENTRY_BYTES = 50 * 1024 * 1024;
+const MAX_ENTRY_BYTES = 50 * MEGABYTE;
 
-interface SevenZipEntry {
+export const SEVENZIP_LIMITS = {
+  entries: MAX_ENTRIES,
+  depth: MAX_DEPTH,
+  entryBytes: MAX_ENTRY_BYTES,
+  totalBytes: ARCHIVE_TOTAL_BYTES,
+  coverBytes: 5 * MEGABYTE,
+};
+
+export interface SevenZipEntry {
   path: string;
   size: number;
   isDirectory: boolean;
 }
 
+export interface SevenZipBudgetOptions {
+  totalBytes?: number;
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  maxDepth?: number;
+  budget?: ParserBudget;
+  format?: string;
+}
+
+interface ResolvedSevenZipOptions {
+  totalBytes: number;
+  maxEntries: number;
+  maxEntryBytes: number;
+  maxDepth: number;
+  budget?: ParserBudget;
+  format: string;
+}
+
+function resolveSevenZipOptions(
+  totalLimitOrOptions?: number | SevenZipBudgetOptions,
+): ResolvedSevenZipOptions {
+  if (typeof totalLimitOrOptions === 'number') {
+    return {
+      totalBytes: totalLimitOrOptions,
+      maxEntries: MAX_ENTRIES,
+      maxEntryBytes: MAX_ENTRY_BYTES,
+      maxDepth: MAX_DEPTH,
+      format: 'Archive',
+    };
+  }
+  return {
+    totalBytes: totalLimitOrOptions?.totalBytes ?? ARCHIVE_TOTAL_BYTES,
+    maxEntries: totalLimitOrOptions?.maxEntries ?? MAX_ENTRIES,
+    maxEntryBytes: totalLimitOrOptions?.maxEntryBytes ?? MAX_ENTRY_BYTES,
+    maxDepth: totalLimitOrOptions?.maxDepth ?? MAX_DEPTH,
+    budget: totalLimitOrOptions?.budget,
+    format: totalLimitOrOptions?.format ?? 'Archive',
+  };
+}
+
+/** Run 7-Zip command and assert a successful exit code. */
 export function runSevenZip(sevenZip: SevenZipModule, args: string[]): void {
-  try {
-    sevenZip.callMain(args);
-  } catch (error) {
-    const status = (error as { status?: unknown })?.status;
-    if (status === 0) return;
-    throw new Error(`Archive operation failed: ${error instanceof Error ? error.message : String(error)}`);
+  const status = sevenZip.callMain(args) as unknown;
+  if (typeof status === 'number' && status !== 0 && status !== 1) {
+    throw new Error(`7-Zip operation failed with exit code ${status}.`);
   }
 }
 
-/** Parse 7-Zip's technical listing before any archive member is extracted. */
-export function validateSevenZipListing(lines: string[], totalLimit = ARCHIVE_TOTAL_BYTES): SevenZipEntry[] {
-  const output = lines.join('\n');
-  const separator = output.indexOf('----------');
-  if (separator < 0) throw new Error('Could not inspect archive entries safely.');
-  const records = output.slice(separator + 10).split(/\n\s*\n/);
-  let entries = 0;
-  let total = 0;
-  const files: SevenZipEntry[] = [];
-  for (const record of records) {
-    const path = /^Path = (.+)$/m.exec(record)?.[1];
-    if (!path) continue;
-    const normalized = path.replace(/\\/g, '/');
-    if (normalized.startsWith('/') || normalized.split('/').some((part) => part === '.' || part === '..') || normalized.split('/').length > MAX_DEPTH) {
-      throw new Error('Archive contains an unsafe entry path.');
+function validateAndNormalizeSevenZipPath(
+  rawPath: string,
+  isDir: boolean,
+  maxDepth: number,
+): string {
+  for (let i = 0; i < rawPath.length; i++) {
+    const code = rawPath.charCodeAt(i);
+    if (code === 0 || code < 0x20 || code === 0x7f) {
+      throw new Error(`Unsafe archive entry path (control character): ${rawPath}`);
     }
-    entries++;
-    if (entries > MAX_ENTRIES) throw new Error('Archive contains too many entries.');
-    if (/^Folder = \+$/m.test(record)) {
-      files.push({ path, size: 0, isDirectory: true });
+  }
+  const normalized = rawPath.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    throw new Error(`Unsafe archive entry path: ${rawPath}`);
+  }
+  const clean = isDir ? normalized.replace(/\/+$/, '') : normalized;
+  if (!clean) {
+    throw new Error(`Unsafe archive entry path: ${rawPath}`);
+  }
+  const parts = clean.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new Error(`Unsafe archive entry path: ${rawPath}`);
+  }
+  if (parts.length > maxDepth) {
+    throw new Error(`Archive exceeds path depth limit (${maxDepth}).`);
+  }
+  return clean;
+}
+
+function classifyAttributesAndMode(
+  record: Map<string, string>,
+): { isDir: boolean } {
+  const symLink = record.get('Symbolic Link')?.trim();
+  const hardLink = record.get('Hard Link')?.trim();
+  if ((symLink && symLink !== '-') || (hardLink && hardLink !== '-')) {
+    throw new Error('Archive contains unsupported symbolic or hard links.');
+  }
+
+  const attributes = record.get('Attributes')?.trim() ?? '';
+  const modeField = record.get('Mode')?.trim() ?? '';
+  let isDir = record.get('Folder') === '+';
+
+  const checkModeToken = (token: string) => {
+    if (!token) return;
+    const first = token[0];
+    if (first === 'l') {
+      throw new Error('Archive contains unsupported symbolic links.');
+    }
+    if (first === 'c' || first === 'b' || first === 'p' || first === 's') {
+      throw new Error('Archive contains unsupported special file entries.');
+    }
+    if (first === 'd') {
+      isDir = true;
+    }
+  };
+
+  if (modeField) checkModeToken(modeField);
+
+  if (attributes) {
+    for (const token of attributes.split(/\s+/)) {
+      if (!token) continue;
+      if (/^[-dlcbps][rwxst-]{9}$/i.test(token)) {
+        checkModeToken(token.toLowerCase());
+      } else if (/^[RHSADILNC_.]+$/.test(token)) {
+        if (token.includes('L')) {
+          throw new Error('Archive contains unsupported symbolic links.');
+        }
+        if (token.includes('D')) {
+          isDir = true;
+        }
+      }
+    }
+  }
+
+  return { isDir };
+}
+
+/**
+ * Parse and validate 7-Zip's `-slt` technical listing before any archive member is extracted.
+ * Note: Because 7-Zip `-slt` is line-oriented text, duplicate keys within a record, ambiguous
+ * blocks lacking `Path =`, control characters, symlinks, special entries, and collisions are
+ * rejected strictly.
+ */
+export function validateSevenZipListing(
+  lines: string[],
+  totalLimitOrOptions: number | SevenZipBudgetOptions = ARCHIVE_TOTAL_BYTES,
+): SevenZipEntry[] {
+  const opts = resolveSevenZipOptions(totalLimitOrOptions);
+  const normalizedLines = lines
+    .join('\n')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
+
+  const dashIndex = normalizedLines.findIndex((line) => line.trim() === '----------');
+  const headerMarkerIndex = normalizedLines.findIndex((line) => line.trim() === '--');
+  if (dashIndex < 0 && headerMarkerIndex >= 0) {
+    return [];
+  }
+  const contentLines = dashIndex >= 0 ? normalizedLines.slice(dashIndex + 1) : normalizedLines;
+  const blocks = contentLines.join('\n').split(/\n\s*\n/);
+
+  const entries: SevenZipEntry[] = [];
+  const seenFiles = new Set<string>();
+  const seenDirs = new Set<string>();
+  let totalBytes = 0;
+
+  for (const rawBlock of blocks) {
+    const trimmed = rawBlock.replace(/^\n+|\n+$/g, '');
+    if (!trimmed.trim()) continue;
+
+    const record = new Map<string, string>();
+    const blockLines = trimmed.split('\n');
+    if (blockLines.every((line) => /^(?:Warnings|Errors):\s*\d+$/i.test(line.trim()))) {
       continue;
     }
-    const sizeText = /^Size = (\d+)$/m.exec(record)?.[1];
-    if (!sizeText) throw new Error('Archive entry has no declared size.');
-    const size = Number(sizeText);
-    if (!Number.isSafeInteger(size) || size > MAX_ENTRY_BYTES) throw new Error('Archive entry exceeds the expanded size limit.');
-    total += size;
-    if (total > totalLimit) throw new Error('Archive exceeds the expanded size limit.');
-    files.push({ path, size, isDirectory: false });
+    for (const line of blockLines) {
+      if (!line) continue;
+      if (/^ERROR:/i.test(line)) {
+        throw new Error(`7-Zip reported an archive error: ${line}`);
+      }
+      const sep = line.indexOf(' = ');
+      if (sep < 0) {
+        throw new Error('Ambiguous 7-Zip listing record: unexpected unkeyed line.');
+      }
+      const key = line.slice(0, sep);
+      const val = line.slice(sep + 3);
+      if (record.has(key)) {
+        throw new Error(`Ambiguous 7-Zip listing record: duplicate key "${key}".`);
+      }
+      record.set(key, val);
+    }
+
+    const rawPath = record.get('Path');
+    if (rawPath === undefined) {
+      throw new Error('Ambiguous 7-Zip listing record: missing Path field.');
+    }
+
+    const { isDir } = classifyAttributesAndMode(record);
+    const safePath = validateAndNormalizeSevenZipPath(rawPath, isDir, opts.maxDepth);
+
+    const rawSize = record.get('Size');
+    const size = rawSize === undefined ? 0 : Number(rawSize);
+    if (!isDir && (rawSize === undefined || !/^\d+$/.test(rawSize.trim()) || !Number.isSafeInteger(size))) {
+      throw new Error(`Invalid archive entry size in 7-Zip listing for ${safePath}.`);
+    }
+    if (!Number.isSafeInteger(size) || size < 0) {
+      throw new Error(`Invalid archive entry size in 7-Zip listing for ${safePath}.`);
+    }
+
+    if (entries.length >= opts.maxEntries) {
+      throw new Error(`Archive exceeds entry count limit (${opts.maxEntries}).`);
+    }
+
+    if (isDir) {
+      if (seenFiles.has(safePath)) {
+        throw new Error(`Archive contains duplicate entry paths: ${safePath}`);
+      }
+      seenDirs.add(safePath);
+      entries.push({ path: safePath, size: 0, isDirectory: true });
+      continue;
+    }
+
+    if (seenFiles.has(safePath) || seenDirs.has(safePath)) {
+      throw new Error(`Archive contains duplicate entry paths: ${safePath}`);
+    }
+    seenFiles.add(safePath);
+
+    if (size > opts.maxEntryBytes) {
+      throw new Error(
+        `Archive entry exceeds expanded size limit (${formatFileSize(opts.maxEntryBytes)}).`,
+      );
+    }
+
+    totalBytes += size;
+    if (!Number.isSafeInteger(totalBytes) || totalBytes > opts.totalBytes) {
+      throw new Error(
+        `Archive exceeds expanded size limit (${formatFileSize(opts.totalBytes)}).`,
+      );
+    }
+
+    opts.budget?.check('output', totalBytes);
+    opts.budget?.check('operations', entries.length + 1);
+    entries.push({ path: safePath, size, isDirectory: false });
   }
-  if (entries === 0) throw new Error('Archive contains no entries.');
-  return files;
+
+  return entries;
 }
 
-export function inspectSevenZipArchive(sevenZip: SevenZipModule, inputFile: string, output: string[], totalLimit?: number): SevenZipEntry[] {
+export function inspectSevenZipArchive(
+  sevenZip: SevenZipModule,
+  inputFile: string,
+  output: string[],
+  totalLimitOrOptions?: number | SevenZipBudgetOptions,
+): SevenZipEntry[] {
   output.length = 0;
-  runSevenZip(sevenZip, ['l', '-slt', inputFile]);
-  const entries = validateSevenZipListing(output, totalLimit);
+  runSevenZip(sevenZip, ['l', '-slt', '-y', '-p-', '-spd', inputFile]);
+  const entries = validateSevenZipListing(output, totalLimitOrOptions);
   output.length = 0;
   return entries;
 }
 
-/** Stop MEMFS writes as soon as actual inflated bytes exceed the declared budget. */
-export function extractSevenZipWithBudget(sevenZip: SevenZipModule, outDir: string, args: string[], totalLimit = ARCHIVE_TOTAL_BYTES): void {
+/**
+ * Extract via 7-Zip inside a guarded MEMFS hook that rejects symlink creation and enforces byte budgets.
+ */
+export function extractSevenZipWithBudget(
+  sevenZip: SevenZipModule,
+  outDir: string,
+  args: string[],
+  totalLimitOrOptions: number | SevenZipBudgetOptions = ARCHIVE_TOTAL_BYTES,
+): void {
+  const opts = resolveSevenZipOptions(totalLimitOrOptions);
   const fs = sevenZip.FS;
-  const originalWrite = fs.write;
-  const fileSizes = new Map<string, number>();
-  let total = 0;
-  let limitExceeded = false;
-  fs.write = (stream, buffer, offset, length, position, canOwn) => {
-    const path = fs.getPath(stream.object);
-    if (path.startsWith(`${outDir}/`)) {
-      const previous = fileSizes.get(path) ?? 0;
-      const start = position ?? (stream as typeof stream & { position?: number }).position ?? previous;
-      const next = Math.max(previous, start + length);
-      if (next > MAX_ENTRY_BYTES || total + next - previous > totalLimit) {
-        limitExceeded = true;
-        throw new Error('Archive exceeded the actual expanded byte limit.');
-      }
-      fileSizes.set(path, next);
-      total += next - previous;
-    }
-    return originalWrite.call(fs, stream, buffer, offset, length, position, canOwn);
+  const fsWithHooks = fs as unknown as {
+    write?: (...args: unknown[]) => number;
+    symlink?: (...args: unknown[]) => unknown;
   };
+  const originalWrite = fsWithHooks.write;
+  const originalSymlink = fsWithHooks.symlink;
+  let written = 0;
+
+  if (typeof originalWrite === 'function') {
+    fsWithHooks.write = ((stream: unknown, buffer: unknown, offset: number, length: number, ...rest: unknown[]) => {
+      const len = Number.isSafeInteger(length) && length >= 0 ? length : 0;
+      if (len > opts.totalBytes - written) {
+        throw new ParserResourceError(opts.format, 'decoded output', formatFileSize(opts.totalBytes));
+      }
+      if (len > 0) {
+        opts.budget?.charge('output', len);
+        written += len;
+      }
+      return originalWrite.call(fs, stream, buffer, offset, length, ...rest);
+    }) as typeof originalWrite;
+  }
+
+  if (typeof originalSymlink === 'function') {
+    fsWithHooks.symlink = (() => {
+      throw new Error('Archive attempted to create a symbolic link in MEMFS.');
+    }) as typeof originalSymlink;
+  }
+
   try {
     runSevenZip(sevenZip, args);
-    if (limitExceeded) throw new Error('Archive exceeded the actual expanded byte limit.');
-    const items = walkDirectoryWithStats(fs, outDir);
-    let totalBytes = 0;
-    if (items.length > MAX_ENTRIES) throw new Error('Archive contains too many extracted entries.');
+    const items = walkDirectoryWithStats(fs, outDir, '', {
+      maxDepth: opts.maxDepth,
+      maxEntries: opts.maxEntries,
+    });
+    let totalExtracted = 0;
     for (const item of items) {
-      if (item.rel.split('/').length > MAX_DEPTH || item.size > MAX_ENTRY_BYTES) {
-        throw new Error('Archive extracted entry exceeds its limit.');
+      if (item.isDir) continue;
+      if (item.size > opts.maxEntryBytes) {
+        throw new Error(
+          `Archive entry exceeds expanded size limit (${formatFileSize(opts.maxEntryBytes)}).`,
+        );
       }
-      totalBytes += item.size;
-      if (totalBytes > totalLimit) throw new Error('Archive exceeds the actual expanded byte limit.');
+      totalExtracted += item.size;
+      if (!Number.isSafeInteger(totalExtracted) || totalExtracted > opts.totalBytes) {
+        throw new ParserResourceError(opts.format, 'decoded output', formatFileSize(opts.totalBytes));
+      }
     }
   } finally {
-    fs.write = originalWrite;
+    if (originalWrite !== undefined) {
+      fsWithHooks.write = originalWrite;
+    }
+    if (originalSymlink !== undefined) {
+      fsWithHooks.symlink = originalSymlink;
+    }
   }
 }

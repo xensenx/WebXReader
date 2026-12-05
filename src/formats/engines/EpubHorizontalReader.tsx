@@ -3,6 +3,7 @@ import { epubLinkPage, measureEpubFragments } from './epub-navigation';
 import { embeddedImageUrl, type OwnsImageUrl } from '../../core/security/url-policy';
 import type { EpubImageResources } from './epub-image-resources';
 import { openReaderEpub } from './epub-document-policy';
+import type { ZipBudgetOptions } from '../../core/parsing/zip-budget';
 import { scopeBookCss } from '../../core/security/author-css';
 /**
  * EPUB Horizontal Scroll Reader component.
@@ -96,6 +97,7 @@ interface EpubHorizontalReaderProps {
   zoomAnchor?: EpubZoomAnchor;
   onZoomGesture?: (deltaY: number, point?: { x: number; y: number }) => void;
   onZoomTo?: (zoom: number, point?: { x: number; y: number }) => void;
+  budgetOptions?: ZipBudgetOptions;
 }
 
 const PAGE_GAP = 24;
@@ -219,6 +221,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
       zoomAnchor,
       onZoomGesture,
       onZoomTo,
+      budgetOptions,
     },
     ref
   ) {
@@ -247,6 +250,8 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     const initialProgressFractionRef = useRef(initialProgressFraction);
     const initialHrefRef = useRef(initialHref);
     const latestCfiRef = useRef(initialCfi);
+    const budgetOptionsRef = useRef(budgetOptions);
+    budgetOptionsRef.current = budgetOptions;
 
     // Initial transition & scroll synchronization refs
     const pendingScrollPageRef = useRef<number | null>(null);
@@ -551,7 +556,10 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
 
           let book = bookRef.current;
           if (!book) {
-            const opened = openReaderEpub(fileData);
+            const opened = openReaderEpub(
+              fileData,
+              budgetOptionsRef.current ? { budgetOptions: budgetOptionsRef.current } : undefined,
+            );
             book = opened.book;
             bookRef.current = book;
             imageResourcesRef.current = opened.imageResources;

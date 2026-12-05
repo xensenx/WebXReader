@@ -14,7 +14,12 @@ import {
   type ComicParseResult,
 } from './comic-archive';
 import { removeDirRecursive, walkDirectory } from './sevenzip-common';
-import { extractSevenZipWithBudget, inspectSevenZipArchive } from './sevenzip-budget';
+import {
+  extractSevenZipWithBudget,
+  inspectSevenZipArchive,
+  type SevenZipBudgetOptions,
+} from './sevenzip-budget';
+import { ZIP_LIMITS } from './zip-budget';
 import { COMIC_ARCHIVE_TOTAL_BYTES } from './archive-size-limits';
 
 export interface ComicArchiveSession {
@@ -32,6 +37,7 @@ let sessionCounter = 0;
 export async function parseSevenZipComic(
   arrayBuffer: ArrayBuffer,
   fileExtension: 'cbr' | 'cb7',
+  budgetOptions?: SevenZipBudgetOptions,
 ): Promise<ComicParseResult> {
   const listing: string[] = [];
   const sevenZip = await createSevenZipInstance((line) => listing.push(line));
@@ -41,37 +47,63 @@ export async function parseSevenZipComic(
   const baseDir = `/${sessionId}`;
   const outDir = `${baseDir}/out`;
   const inputFile = `${baseDir}/input.${fileExtension}`;
+  const inspectOptions: SevenZipBudgetOptions = {
+    ...budgetOptions,
+    totalBytes: budgetOptions?.totalBytes ?? COMIC_ARCHIVE_TOTAL_BYTES,
+    format: budgetOptions?.format ?? fileExtension.toUpperCase(),
+  };
 
   FS.mkdir(baseDir);
   FS.mkdir(outDir);
 
   try {
     FS.writeFile(inputFile, new Uint8Array(arrayBuffer));
-    const entries = inspectSevenZipArchive(sevenZip, inputFile, listing, COMIC_ARCHIVE_TOTAL_BYTES)
+    const entries = inspectSevenZipArchive(sevenZip, inputFile, listing, inspectOptions)
       .filter(({ path, isDirectory }) => !isDirectory && !shouldIgnoreEntry(path.replace(/\\/g, '/')));
     const images = entries.filter(({ path }) => isImageFileName(path)).sort((a, b) => naturalCompare(a.path, b.path));
     if (images.length === 0) {
       throw new Error(`No readable image files found in the .${fileExtension} archive.`);
     }
 
-    function extractEntry(entry: (typeof entries)[number]): Uint8Array {
+    function extractEntry(entry: (typeof entries)[number], maxBytes = entry.size): Uint8Array {
       const outputFile = `${outDir}/${entry.path.replace(/\\/g, '/')}`;
-      extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-', '-spd', `-i!${entry.path}`], entry.size);
+      extractSevenZipWithBudget(
+        sevenZip,
+        outDir,
+        ['x', inputFile, `-o${outDir}`, '-y', '-p-', '-spd', `-i!${entry.path}`],
+        {
+          totalBytes: maxBytes,
+          budget: budgetOptions?.budget,
+          format: inspectOptions.format,
+        },
+      );
       const bytes = FS.readFile(outputFile) as Uint8Array;
       FS.unlink(outputFile);
       return bytes;
     }
 
     const info = entries.find(({ path }) => /(?:^|[\\/])ComicInfo\.xml$/i.test(path));
-    const { metadata, readingDirection, coverImageIndex, bookmarks } = info
-      ? parseComicInfoXml(new TextDecoder().decode(extractEntry(info)))
-      : { metadata: {}, bookmarks: [] };
-    const cover = images[coverImageIndex ?? 0] ?? images[0];
+    const { metadata, readingDirection, coverImageIndex, bookmarks } =
+      info && info.size <= 1024 * 1024
+        ? parseComicInfoXml(new TextDecoder().decode(extractEntry(info, 1024 * 1024)))
+        : { metadata: {}, bookmarks: [] };
+
+    const preferredCover = coverImageIndex !== undefined ? images[coverImageIndex] : undefined;
+    const coverCandidates = preferredCover
+      ? [preferredCover, ...images.filter((candidate) => candidate !== preferredCover)]
+      : images;
     let coverImage: string | undefined;
-    try {
-      coverImage = await extractCoverDataUrl(extractEntry(cover), getImageMimeType(cover.path));
-    } catch (error) {
-      console.warn('Could not extract comic cover:', error);
+    for (const candidate of coverCandidates.slice(0, 8)) {
+      if (candidate.size > ZIP_LIMITS.coverBytes) continue;
+      try {
+        coverImage = await extractCoverDataUrl(
+          extractEntry(candidate, ZIP_LIMITS.coverBytes),
+          getImageMimeType(candidate.path),
+        );
+        if (coverImage) break;
+      } catch (error) {
+        console.warn('Could not extract comic cover:', error);
+      }
     }
     const imagePaths = images.map(({ path }) => path.replace(/\\/g, '/'));
     return {
@@ -93,7 +125,8 @@ export async function parseSevenZipComic(
  */
 export async function openComicArchiveSession(
   arrayBuffer: ArrayBuffer,
-  fileExtension: string = '7z'
+  fileExtension: string = '7z',
+  budgetOptions?: SevenZipBudgetOptions,
 ): Promise<ComicArchiveSession> {
   const listing: string[] = [];
   const sevenZip = await createSevenZipInstance((line) => listing.push(line));
@@ -103,6 +136,11 @@ export async function openComicArchiveSession(
   const baseDir = `/${sessionId}`;
   const outDir = `${baseDir}/out`;
   const inputFile = `${baseDir}/input.${fileExtension}`;
+  const extractOptions: SevenZipBudgetOptions = {
+    ...budgetOptions,
+    totalBytes: budgetOptions?.totalBytes ?? COMIC_ARCHIVE_TOTAL_BYTES,
+    format: budgetOptions?.format ?? fileExtension.toUpperCase(),
+  };
 
   FS.mkdir(baseDir);
   FS.mkdir(outDir);
@@ -110,8 +148,8 @@ export async function openComicArchiveSession(
   try {
     const bytes = new Uint8Array(arrayBuffer);
     FS.writeFile(inputFile, bytes);
-    inspectSevenZipArchive(sevenZip, inputFile, listing, COMIC_ARCHIVE_TOTAL_BYTES);
-    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-'], COMIC_ARCHIVE_TOTAL_BYTES);
+    inspectSevenZipArchive(sevenZip, inputFile, listing, extractOptions);
+    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-'], extractOptions);
   } catch (error) {
     removeDirRecursive(FS, baseDir);
     throw error;

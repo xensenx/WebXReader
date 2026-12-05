@@ -1,7 +1,7 @@
-import { detectRasterMimeType } from './embedded-raster';
-﻿import type JSZip from 'jszip';
-import { normalizeReaderUrl } from './sanitize-reader-html';
-import { bytesToBase64, readZipEntryLimited, ZIP_LIMITS } from './zip-budget';
+import JSZip from 'jszip';
+import { COVER_LIMITS, validateRasterBytes } from './embedded-raster';
+import { normalizeReaderUrl, sanitizeSvgMarkup } from './sanitize-reader-html';
+import { bytesToBase64, ZIP_LIMITS, readZipEntryLimited } from './zip-budget';
 
 const MAX_PACKAGE_BYTES = 1024 * 1024;
 const MAX_COVER_PAGE_BYTES = 256 * 1024;
@@ -53,10 +53,15 @@ function embeddedImage(href: string | null): string | undefined {
   const encoded = /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,([a-z0-9+/=\s]+)$/i.exec(href ?? '')?.[1];
   if (!encoded || encoded.length > Math.ceil(ZIP_LIMITS.coverBytes / 3) * 4) return undefined;
   try {
-    const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
-    const mime = detectRasterMimeType(bytes);
-    return mime && bytes.length <= ZIP_LIMITS.coverBytes
-      ? `data:${mime};base64,${bytesToBase64(bytes)}`
+    const clean = encoded.replace(/\s+/g, '');
+    const bytes = Uint8Array.from(atob(clean), (character) => character.charCodeAt(0));
+    const header = validateRasterBytes(bytes, {
+      maxBytes: COVER_LIMITS.maxArchiveBytes,
+      maxDimension: COVER_LIMITS.maxDimension,
+      maxPixels: COVER_LIMITS.maxPixels,
+    });
+    return header
+      ? `data:${header.mime};base64,${bytesToBase64(bytes)}`
       : undefined;
   } catch {
     return undefined;
@@ -109,8 +114,12 @@ export async function extractEpubCover(zip: JSZip): Promise<string | undefined> 
     attempted.add(path);
     try {
       const bytes = await readZipEntryLimited(entry, ZIP_LIMITS.coverBytes);
-      const mime = detectRasterMimeType(bytes);
-      if (mime) return `data:${mime};base64,${bytesToBase64(bytes)}`;
+      const header = validateRasterBytes(bytes, {
+        maxBytes: COVER_LIMITS.maxArchiveBytes,
+        maxDimension: COVER_LIMITS.maxDimension,
+        maxPixels: COVER_LIMITS.maxPixels,
+      });
+      if (header) return `data:${header.mime};base64,${bytesToBase64(bytes)}`;
       if (/\.svg$/i.test(path)) {
         const svg = new TextDecoder().decode(bytes);
         const doc = parseXml(svg);
@@ -129,8 +138,14 @@ export async function extractEpubCover(zip: JSZip): Promise<string | undefined> 
         if (images.length && !doc.querySelector('path, rect, circle, ellipse, line, polyline, polygon, text')) {
           return undefined;
         }
+        const safeSvg = sanitizeSvgMarkup(svg, {
+          maxBytes: COVER_LIMITS.maxArchiveBytes,
+          maxDimension: COVER_LIMITS.maxDimension,
+          maxPixels: COVER_LIMITS.maxPixels,
+        });
+        if (!safeSvg) return undefined;
         // SVGs are used only in an HTML image element, with scripts and external resources disabled.
-        return `data:image/svg+xml;base64,${bytesToBase64(bytes)}`;
+        return `data:image/svg+xml;base64,${bytesToBase64(new TextEncoder().encode(safeSvg))}`;
       }
     } catch {
       // A broken or oversized candidate should not hide the next candidate.

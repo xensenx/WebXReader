@@ -1,6 +1,7 @@
-import { detectRasterMimeType } from '../../core/parsing/embedded-raster';
+import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-raster';
+import { sanitizeSvgMarkup } from '../../core/parsing/sanitize-reader-html';
+import { ZIP_LIMITS, bytesToBase64 } from '../../core/parsing/zip-budget';
 import { sanitizeReaderLink } from '../../core/security/reader-links';
-import { bytesToBase64 } from '../../core/parsing/zip-budget';
 import { embeddedImageUrl, epubPackageReference, ownedImageBlobUrl, resolveEpubPackagePath } from '../../core/security/url-policy';
 import type { EpubContent, EpubResourceBook } from './EpubReader';
 
@@ -26,17 +27,24 @@ export function createEpubImageResources(book: EpubResourceBook) {
       if (!response.ok) return undefined;
       const blob = await response.blob();
       if (blob.type === 'image/svg+xml') {
+        if (blob.size > ZIP_LIMITS.coverBytes) return undefined;
         const markup = await blob.text();
-        const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement;
-        if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') return undefined;
+        const safeSvg = sanitizeSvgMarkup(markup, { ownsImageUrl });
+        if (!safeSvg) return undefined;
         // Preserve SVG image-mode rendering without exposing the archive Blob
         // as an app-origin SVG document if the image is opened separately.
-        const image = 'data:image/svg+xml;base64,' + bytesToBase64(new TextEncoder().encode(markup));
+        const image = 'data:image/svg+xml;base64,' + bytesToBase64(new TextEncoder().encode(safeSvg));
         approved.add(image);
         return image;
       }
-      const mime = detectRasterMimeType(new Uint8Array(await blob.slice(0, 36).arrayBuffer()));
-      if (mime && mime === blob.type) {
+      if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
+      const headerSlice = new Uint8Array(await blob.slice(0, 65536).arrayBuffer());
+      const header = validateRasterBytes(headerSlice, {
+        maxBytes: ZIP_LIMITS.entryBytes,
+        maxDimension: IMAGE_LIMITS.maxDimension,
+        maxPixels: IMAGE_LIMITS.maxPixels,
+      });
+      if (header && header.mime === blob.type) {
         approved.add(value);
         return value;
       }

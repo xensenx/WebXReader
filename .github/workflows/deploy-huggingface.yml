@@ -19,14 +19,15 @@ on:
       - '.github/workflows/deploy-huggingface.yml'
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   deploy:
     if: github.repository == 'xensenx/WebXReader' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     concurrency:
       group: huggingface-spaces-production
       cancel-in-progress: true
@@ -42,6 +43,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci

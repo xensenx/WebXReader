@@ -3,6 +3,7 @@
  */
 
 import { openReaderEpub } from './epub-document-policy';
+import type { ZipBudgetOptions } from '../../core/parsing/zip-budget';
 import { epubSpineDestination } from './epub-navigation';
 import { finiteReaderValue, normalizeReaderTypography } from '../../core/security/reader-typography';
 import { sanitizeReaderLink } from '../../core/security/reader-links';
@@ -54,6 +55,7 @@ interface EpubReaderProps {
   zoomAnchor?: EpubZoomAnchor;
   onZoomGesture?: (deltaY: number, point?: { x: number; y: number }) => void;
   onZoomTo?: (zoom: number, point?: { x: number; y: number }) => void;
+  budgetOptions?: ZipBudgetOptions;
 }
 
 export type EpubContent = {
@@ -757,7 +759,7 @@ export function applyWithScrollAnchor(
 
 const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
   function EpubScrollReader(
-    { fileData, settings, initialCfi, onProgressUpdate, onToggleControls, readerZoom = 1, zoomAnchor, onZoomGesture, onZoomTo },
+    { fileData, settings, initialCfi, onProgressUpdate, onToggleControls, readerZoom = 1, zoomAnchor, onZoomGesture, onZoomTo, budgetOptions },
     ref
   ) {
     const viewerRef = useRef<HTMLDivElement>(null);
@@ -808,6 +810,8 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
     onZoomGestureRef.current = onZoomGesture;
     const onZoomToRef = useRef(onZoomTo);
     onZoomToRef.current = onZoomTo;
+    const budgetOptionsRef = useRef(budgetOptions);
+    budgetOptionsRef.current = budgetOptions;
     const readerZoomRef = useRef(readerZoom);
     readerZoomRef.current = readerZoom;
     const previewedZoomRef = useRef<number | null>(null);
@@ -1079,7 +1083,10 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
         pendingProgressRef.current = null;
         imageSectionMapRef.current.clear();
       }
-      const { book, prepare } = openReaderEpub(fileData);
+      const { book, prepare } = openReaderEpub(
+        fileData,
+        budgetOptionsRef.current ? { budgetOptions: budgetOptionsRef.current } : undefined,
+      );
       bookRef.current = book;
       epubSearchIndexRef.current = null;
       locationsReadyRef.current = false;

@@ -4,7 +4,8 @@ import { parse, walk } from 'css-tree';
 export { sanitizeBookCss } from '../security/author-css';
 export { normalizeReaderUrl } from '../security/url-policy';
 import { sanitizeBookDeclarations } from '../security/author-css';
-import { documentFragmentId, embeddedImageUrl, svgFragmentReference, type OwnsImageUrl } from '../security/url-policy';
+import { documentFragmentId, embeddedImageUrl, rasterDataUrl, svgFragmentReference, type OwnsImageUrl } from '../security/url-policy';
+import { IMAGE_LIMITS, validateImageDimensionValues } from './embedded-raster';
 import { sanitizeReaderLink } from '../security/reader-links';
 
 export interface SanitizeReaderHtmlOptions {
@@ -15,6 +16,149 @@ export interface SanitizeReaderHtmlOptions {
 }
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
+const MAX_SVG_BYTES = 2 * 1024 * 1024;
+const MAX_SVG_ELEMENTS = 10_000;
+const MAX_SVG_DEPTH = 64;
+const SVG_ALLOWED_TAGS = [
+  'svg', 'image', 'g', 'path', 'circle', 'rect', 'line', 'polyline',
+  'polygon', 'ellipse', 'defs', 'use', 'clippath', 'pattern', 'text', 'tspan',
+  'symbol', 'lineargradient', 'radialgradient', 'stop', 'title', 'desc',
+];
+const SVG_ALLOWED_ATTRS = [
+  'id', 'class', 'style', 'viewBox', 'xmlns', 'xmlns:xlink', 'href', 'xlink:href',
+  'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
+  'd', 'transform', 'preserveAspectRatio', 'x', 'y', 'width', 'height',
+  'opacity', 'clip-path', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry',
+  'points', 'offset', 'stop-color', 'stop-opacity', 'gradientUnits',
+  'gradientTransform', 'patternUnits', 'patternTransform', 'clipPathUnits',
+  'font-size', 'font-family', 'font-weight', 'text-anchor', 'dominant-baseline',
+];
+const SVG_FORBID_TAGS = ['script', 'style', 'iframe', 'object', 'embed', 'video', 'audio', 'source', 'foreignObject', 'a'];
+
+function parseSvgNumericDimension(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.endsWith('%')) return undefined;
+  const match = /^(\d+(?:\.\d+)?)(?:px)?$/i.exec(trimmed);
+  if (!match) return undefined;
+  const val = Number(match[1]);
+  return Number.isFinite(val) && val > 0 ? Math.ceil(val) : undefined;
+}
+
+function validateSvgTree(root: Element, maxDimension: number, maxPixels: number): boolean {
+  let count = 0;
+  const stack: Array<{ el: Element; depth: number }> = [{ el: root, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.depth > MAX_SVG_DEPTH) return false;
+    count++;
+    if (count > MAX_SVG_ELEMENTS) return false;
+    for (let i = 0; i < current.el.children.length; i++) {
+      stack.push({ el: current.el.children[i], depth: current.depth + 1 });
+    }
+  }
+
+  const width = parseSvgNumericDimension(root.getAttribute('width'));
+  const height = parseSvgNumericDimension(root.getAttribute('height'));
+  if (width !== undefined && height !== undefined) {
+    if (!validateImageDimensionValues(width, height, maxDimension, maxPixels)) return false;
+  } else if ((width !== undefined && width > maxDimension) || (height !== undefined && height > maxDimension)) {
+    return false;
+  }
+
+  const viewBox = root.getAttribute('viewBox');
+  if (viewBox) {
+    const nums = viewBox.trim().split(/[\s,]+/).map(Number);
+    if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n))) return false;
+    const vbW = Math.ceil(Math.abs(nums[2]));
+    const vbH = Math.ceil(Math.abs(nums[3]));
+    if (vbW > maxDimension || vbH > maxDimension) return false;
+    if (vbW > 0 && vbH > 0 && !validateImageDimensionValues(vbW, vbH, maxDimension, maxPixels)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function serializeNodesEquivalent(a: Element, b: Element): boolean {
+  if (a.localName.toLowerCase() !== b.localName.toLowerCase() || a.children.length !== b.children.length) return false;
+  const aAttrs = a.attributes;
+  for (let i = 0; i < aAttrs.length; i++) {
+    const attr = aAttrs[i];
+    if (!b.hasAttribute(attr.name) && attr.name !== 'xmlns' && !attr.name.startsWith('xmlns:')) return false;
+  }
+  for (let i = 0; i < a.children.length; i++) {
+    if (!serializeNodesEquivalent(a.children[i], b.children[i])) return false;
+  }
+  return true;
+}
+
+function hasUnsafeXmlConstructs(markup: string): boolean {
+  return /\0|<!DOCTYPE|<!ENTITY|<\?xml-stylesheet|<!--/i.test(markup);
+}
+
+/**
+ * Validates and sanitizes standalone SVG markup for isolated `<img>` data-URL rendering
+ * and persistent cover storage, rejecting scripts, foreignObject, external references,
+ * and oversized dimensions while keeping clean minimal vector markup intact.
+ */
+export function sanitizeSvgMarkup(
+  markup: string,
+  options?: {
+    maxBytes?: number;
+    maxDimension?: number;
+    maxPixels?: number;
+    ownsImageUrl?: OwnsImageUrl;
+  },
+): string | undefined {
+  if (typeof markup !== 'string' || !markup.trim()) return undefined;
+  const maxBytes = options?.maxBytes ?? MAX_SVG_BYTES;
+  const maxDimension = options?.maxDimension ?? IMAGE_LIMITS.maxDimension;
+  const maxPixels = options?.maxPixels ?? IMAGE_LIMITS.maxPixels;
+  if (new TextEncoder().encode(markup).byteLength > maxBytes) return undefined;
+  if (hasUnsafeXmlConstructs(markup)) return undefined;
+  if (!DOMPurify.isSupported) return undefined;
+
+  const xmlDoc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  const root = xmlDoc.documentElement;
+  if (
+    !root ||
+    root.localName !== 'svg' ||
+    root.namespaceURI !== svgNamespace ||
+    xmlDoc.getElementsByTagNameNS('*', 'parsererror').length > 0
+  ) {
+    return undefined;
+  }
+  if (!validateSvgTree(root, maxDimension, maxPixels)) return undefined;
+
+  const cleanFragment = DOMPurify.sanitize(markup, {
+    PARSER_MEDIA_TYPE: 'application/xhtml+xml',
+    ALLOWED_TAGS: SVG_ALLOWED_TAGS,
+    ALLOWED_ATTR: SVG_ALLOWED_ATTRS,
+    FORBID_TAGS: SVG_FORBID_TAGS,
+    ALLOW_DATA_ATTR: false,
+    RETURN_DOM_FRAGMENT: true,
+    ALLOWED_URI_REGEXP: /^(?:data:|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
+  });
+
+  sanitizeResourceAttributes(cleanFragment, {
+    allowImages: true,
+    allowSvg: true,
+    ownsImageUrl: (url) => Boolean(rasterDataUrl(url) || options?.ownsImageUrl?.(url)),
+  });
+
+  const cleanRoot = cleanFragment.firstElementChild;
+  if (!cleanRoot || cleanRoot.localName !== 'svg') return undefined;
+  if (!validateSvgTree(cleanRoot, maxDimension, maxPixels)) return undefined;
+
+  if (!cleanRoot.getAttribute('xmlns')) {
+    cleanRoot.setAttribute('xmlns', svgNamespace);
+  }
+  if (serializeNodesEquivalent(root, cleanRoot)) {
+    return markup;
+  }
+  return new XMLSerializer().serializeToString(cleanRoot);
+}
 const svgLinkElements = new Set(['use', 'lineargradient', 'radialgradient', 'pattern']);
 const svgPresentationAttrs = ['fill', 'stroke', 'clip-path'];
 const colorFunctions = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch',
