@@ -15,6 +15,7 @@ import type {
   FormatSettings,
 } from '../types/book';
 import { DEFAULT_SETTINGS } from '../types/book';
+import { normalizeReaderTypography } from '../core/security/reader-typography';
 import {
   getSettings,
   saveSettings,
@@ -75,7 +76,7 @@ function mergeSettings(
   const hasCustom = hasCustomOverride(bookOverrides, format);
   const fmt = (format && global.formatSettings?.[format]) || undefined;
 
-  return {
+  return normalizeReaderTypography({
     fontFamily:
       (hasCustom && bookOverrides?.fontFamily !== undefined)
         ? bookOverrides.fontFamily
@@ -142,7 +143,7 @@ function mergeSettings(
       (hasCustom && bookOverrides?.invertColors !== undefined)
         ? Boolean(bookOverrides.invertColors)
         : Boolean(fmt?.invertColors ?? global.invertColors ?? false),
-  };
+  }, true);
 }
 
 export function useReaderSettings(bookId: string, format?: BookFormat): UseReaderSettingsResult {
@@ -194,6 +195,7 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
 
   const updateReaderSettings = useCallback(
     async (partial: ReaderSettingsUpdate) => {
+      partial = normalizeReaderTypography(partial);
       if (format && !isCustomBook) {
         // Universal format setting for this format
         const currentFmt = globalSettings.formatSettings?.[format] ?? {};

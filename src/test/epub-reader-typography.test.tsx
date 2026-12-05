@@ -8,6 +8,7 @@ import {
   type ScrollAnchorManager,
 } from '../formats/engines/EpubReader';
 import type { EffectiveReaderSettings } from '../hooks/useReaderSettings';
+import { DEFAULT_SETTINGS } from '../types/book';
 
 describe('EPUB Reader Typography Enhancements', () => {
   const baseSettings: EffectiveReaderSettings = {
@@ -56,6 +57,24 @@ describe('EPUB Reader Typography Enhancements', () => {
   });
 
   describe('buildEpubThemeRules', () => {
+    it.each(['serif; color: red', 'serif/*'])('uses safe defaults for the malformed font family %s', (fontFamily) => {
+      const invalid: EffectiveReaderSettings = {
+        ...baseSettings,
+        fontFamily,
+        textAlign: 'sideways' as EffectiveReaderSettings['textAlign'],
+        lineHeight: Number.POSITIVE_INFINITY,
+        paragraphSpacing: -1,
+        fontSize: 2000,
+      };
+      const css = buildEpubThemeCss(invalid, colors, Number.NaN, -10, Number.NaN, Number.POSITIVE_INFINITY);
+
+      expect(css).toContain('font-family: ' + DEFAULT_SETTINGS.fontFamily + ' !important;');
+      expect(css).toContain('text-align: ' + DEFAULT_SETTINGS.textAlign + ' !important;');
+      expect(css).toContain('line-height: ' + DEFAULT_SETTINGS.lineHeight + ' !important;');
+      expect(css).toContain('font-size: ' + DEFAULT_SETTINGS.fontSize + 'px !important;');
+      expect(css).not.toMatch(/color: red|sideways|NaN|Infinity|\/\*/);
+    });
+
     it('sets font-family, line-height, and paragraph spacing with !important across body and text elements', () => {
       const rules = buildEpubThemeRules(baseSettings, colors, 18, 24, 0, 0);
 
@@ -160,6 +179,22 @@ describe('EPUB Reader Typography Enhancements', () => {
   });
 
   describe('applyTypographyToDocument', () => {
+    it('updates its own stylesheet when a chapter already uses the same identifier', () => {
+      const doc = document.implementation.createHTMLDocument();
+      const paragraph = doc.createElement('p');
+      paragraph.id = 'webx-epub-typography';
+      paragraph.textContent = 'Publication text';
+      doc.body.appendChild(paragraph);
+
+      applyTypographyToDocument(doc, 'p { color: blue; }');
+      applyTypographyToDocument(doc, 'p { color: black; }');
+
+      expect(doc.head.querySelectorAll('style')).toHaveLength(1);
+      expect(doc.head.querySelector('style')?.textContent).toBe('p { color: black; }');
+      expect(paragraph.parentElement).toBe(doc.body);
+      expect(paragraph.textContent).toBe('Publication text');
+    });
+
     it('injects or updates the style tag with generated CSS in document head', () => {
       const doc = document.implementation.createHTMLDocument('EPUB Chapter');
       const css = 'p { font-family: "Consolas" !important; line-height: 2 !important; }';

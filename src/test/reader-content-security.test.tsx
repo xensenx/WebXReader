@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { PaginatedReader } from '../components/reader/PaginatedReader';
 import { ScrollReader } from '../components/reader/ScrollReader';
 import { clearDatabase, getBookContent, listBooks, restoreBackup } from '../core/storage/database';
 import { sanitizeBookCss, sanitizeReaderHtml } from '../core/parsing/sanitize-reader-html';
 import { parseHtml } from '../core/parsing/html-parser';
-import { isExternalNetworkUrl, isInlineOrNetworkUrl, prepareEpubImageSources, type EpubResourceBook } from '../formats/engines/EpubReader';
+import type { EpubResourceBook } from '../formats/engines/EpubReader';
+import { createEpubImageResources } from '../formats/engines/epub-image-resources';
+import { ChapterBody } from '../components/reader/ChapterBody';
+import { embeddedImageUrl, epubPackageReference } from '../core/security/url-policy';
 import { DEFAULT_SETTINGS } from '../types/book';
 import type { BackupData, Book, Chapter } from '../types/book';
 
@@ -17,6 +20,10 @@ const unsafeChapterHtml = [
   '<iframe srcdoc="&lt;script&gt;alert(5)&lt;/script&gt;"></iframe>',
   '<a href="javascript:alert(6)">unsafe link</a>',
 ].join('');
+
+const raster = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const localBlob = 'blob:' + location.origin + '/reader-raster';
+const ownsImageUrl = (url: string) => url === localBlob;
 
 const book: Book = {
   id: 'security-book',
@@ -152,8 +159,8 @@ describe('Reader chapter HTML security', () => {
 
       expect(sanitized).not.toContain('</style');
       expect(sanitized).not.toContain('<img');
-      expect(sanitized).toContain('color: red;');
-      expect(sanitized).toContain('font-size: 16px;');
+      expect(sanitized).toContain('p{color:red}');
+      expect(sanitized).not.toContain('font-size:16px');
     });
 
     it('strips @import rules that could load remote stylesheets', () => {
@@ -166,7 +173,7 @@ describe('Reader chapter HTML security', () => {
 
       expect(sanitized).not.toContain('@import');
       expect(sanitized).not.toContain('attacker.com');
-      expect(sanitized).toContain('margin: 10px;');
+      expect(sanitized).toContain('margin:10px');
     });
 
     it('strips external network url() references from CSS', () => {
@@ -183,7 +190,7 @@ describe('Reader chapter HTML security', () => {
       expect(sanitized).not.toContain('http://attacker.com');
       expect(sanitized).not.toContain('//attacker.com');
       expect(sanitized).toContain('data:image/png;base64,iVBORw0KGgo=');
-      expect(sanitized).toContain('blob:http://localhost:5173/123');
+      expect(sanitized).not.toContain('blob:http://localhost:5173/123');
     });
 
     it.each([
@@ -195,18 +202,33 @@ describe('Reader chapter HTML security', () => {
       expect(sanitizeBookCss(`a { background: ${source}; color: red; }`)).not.toContain('attacker.test');
     });
 
-    it.each(['image', 'image-set', '-webkit-image-set', String.raw`i\6d age-set`])(
-      'invalidates quoted external sources in %s while preserving safe strings', (name) => {
-        const css = sanitizeBookCss(String.raw`a { background: ${name}("\68 ttps://attacker.test/x" 1x, "data:image/png;base64,AA==" 2x); }`);
-        expect(css).toContain(`${name}(invalid-external-image`);
+    it.each(['image-set', '-webkit-image-set', String.raw`i\6d age-set`])(
+      'removes quoted external candidates in %s and preserves the local candidate', (name) => {
+        const css = sanitizeBookCss(String.raw`a { background: ${name}("\68 ttps://attacker.test/x" 1x, "${raster}" 2x); }`);
+        expect(css).toContain('image-set(');
         expect(css).not.toContain('attacker.test');
-        expect(css).toContain('"data:image/png;base64,AA=="');
+        expect(css).toContain(raster);
       },
     );
 
-    it('preserves safe CSS URLs verbatim, including escaped names and schemes', () => {
-      const css = String.raw`a { a: u\72l("data:image/png;base64,AA=="); b: url(\62 lob:https://local/id); c: url(#fragment); d: url(../local.png); content: "https://example.test"; }`;
-      expect(sanitizeBookCss(css)).toBe(css);
+    it('rejects a remote image() source and retains a valid local declaration', () => {
+      const clean = sanitizeBookCss('a{background-image:url(' + raster + ');background-image:image("https://example.test/x")}');
+      expect(clean).not.toContain('https://example.test/x');
+      expect(clean).toContain(raster);
+    });
+
+    it('validates escaped URLs, archive replacements and verified fragments', () => {
+      const css = String.raw`a { background-image: u\72l("${raster}"); cursor: url(\62 lob:https://local/id);
+        clip-path: url(#fragment); list-style-image: url(../local.png); content: "https://example.test"; }`;
+      const clean = sanitizeBookCss(css, {
+        fragments: new Set(['fragment']),
+        resolve: (url) => url === '../local.png' ? raster : undefined,
+      });
+      expect(clean).toContain('background-image:url("' + raster + '")');
+      expect(clean).toContain('clip-path:url(#fragment)');
+      expect(clean).toContain('list-style-image:url(' + raster + ')');
+      expect(clean).toContain('content:"https://example.test"');
+      expect(clean).not.toContain('blob:');
     });
 
     it('neutralizes HTML comments and legacy expression / -moz-binding constructs', () => {
@@ -225,16 +247,20 @@ describe('Reader chapter HTML security', () => {
   });
 
   describe('F04: Reader network containment and local-first resource policy', () => {
-    it('disallows external network URLs on embedded <img> elements while allowing blob and data URIs', () => {
+    it('disallows network and unowned URLs on embedded images while allowing verified local images', () => {
       const htmlWithImages = `
         <img src="https://attacker.com/tracker.png" alt="tracker" />
         <img src="http://attacker.com/http-tracker.png" alt="http-tracker" />
         <img src="//attacker.com/proto-tracker.png" alt="proto-tracker" />
-        <img src="blob:http://localhost:5173/local-page.jpg" alt="local-page" />
-        <img src="data:image/png;base64,iVBORw0KGgo=" alt="data-page" />
+        <img src="/covers/same-origin.png" alt="same-origin" />
+        <img src="../relative.png" alt="relative" />
+        <img src="${localBlob}" alt="local-page" />
+        <img src="${localBlob}-unknown" alt="unowned" />
+        <img src="${raster}" srcset="/secondary.png 2x" data-src="/lazy.png" alt="data-page" />
+        <img src="data:image/png;base64,PGh0bWw+" alt="wrong type" />
       `;
 
-      const sanitized = sanitizeReaderHtml(htmlWithImages, { allowImages: true });
+      const sanitized = sanitizeReaderHtml(htmlWithImages, { allowImages: true, ownsImageUrl });
 
       // External network URLs stripped of src attribute
       expect(sanitized).not.toContain('https://attacker.com');
@@ -242,27 +268,59 @@ describe('Reader chapter HTML security', () => {
       expect(sanitized).not.toContain('//attacker.com');
 
       // Safe local/inlined images retain their src
-      expect(sanitized).toContain('blob:http://localhost:5173/local-page.jpg');
-      expect(sanitized).toContain('data:image/png;base64,iVBORw0KGgo=');
+      const { container } = render(<div dangerouslySetInnerHTML={{ __html: sanitized }} />);
+      expect(Array.from(container.querySelectorAll('img[src]'), (image) => image.getAttribute('src')))
+        .toEqual([localBlob, raster]);
+      expect(container.querySelector('[srcset], [data-src]')).toBeNull();
     });
 
     it('disallows external network URLs on SVG <image> elements', () => {
       const svgWithImages = `
         <svg viewBox="0 0 100 100">
           <image href="https://attacker.com/leak.png" width="100" height="100" />
-          <image href="blob:http://localhost:5173/safe-svg.png" width="100" height="100" />
+          <image href="${localBlob}" width="100" height="100" />
+          <image xlink:href="${raster}" />
+          <image href="data:image/svg+xml;base64,PHN2Zy8+" />
         </svg>
       `;
 
-      const sanitized = sanitizeReaderHtml(svgWithImages, { allowImages: true, allowSvg: true });
+      const sanitized = sanitizeReaderHtml(svgWithImages, { allowImages: true, allowSvg: true, ownsImageUrl });
 
       expect(sanitized).not.toContain('https://attacker.com/leak.png');
-      expect(sanitized).toContain('blob:http://localhost:5173/safe-svg.png');
+      expect(sanitized).toContain(localBlob);
+      expect(sanitized).toContain(raster);
+      expect(sanitized).not.toContain('data:image/svg+xml');
+    });
+
+    it('keeps SVG references within the local illustration and rejects other resource URLs', () => {
+      const html = `
+        <svg viewBox="0 0 20 20">
+          <defs><path id="shape" d="M0 0h10v10z"/>
+            <linearGradient id="shade"><stop offset="0" stop-color="blue" /></linearGradient>
+          </defs>
+          <use href="#shape" xlink:href="/other.svg#shape" fill="url(#shade)" />
+          <use xlink:href="#shape" />
+          <use href="art.svg#shape" xlink:href="#outside" />
+          <rect id="remote-paint" width="20" height="20" fill="url(/paint.svg#shade)" stroke="rgb(0 0 0)" />
+        </svg>
+        <svg><path id="outside" /></svg>`;
+      const options = { allowImages: true, allowSvg: true };
+      const clean = sanitizeReaderHtml(html, options);
+      const { container } = render(<div dangerouslySetInnerHTML={{ __html: sanitizeReaderHtml(clean, options) }} />);
+      const [localUse, xlinkUse, rejectedUse] = container.querySelectorAll('use');
+      expect(localUse.getAttribute('href')).toBe('#shape');
+      expect(localUse.getAttribute('xlink:href')).toBeNull();
+      expect(localUse.getAttribute('fill')).toBe('url(#shade)');
+      expect(xlinkUse.getAttribute('xlink:href')).toBe('#shape');
+      expect(rejectedUse.hasAttributes()).toBe(false);
+      expect(container.querySelector('#remote-paint')?.getAttribute('fill')).toBeNull();
+      expect(container.querySelector('#remote-paint')?.getAttribute('stroke')).toBe('rgb(0 0 0)');
     });
 
     it('preserves external hyperlinks for user-initiated navigation but strips javascript: URLs', () => {
       const links = `
-        <a href="https://en.wikipedia.org/wiki/Special:Search" target="_blank" rel="noopener noreferrer">Wikipedia</a>
+        <a href="https://en.wikipedia.org/wiki/Special:Search" target="untrusted" rel="opener" ping="/ping">Wikipedia</a>
+        <a href="mailto:reader@example.test" target="_top" rel="opener">Mail</a>
         <a href="javascript:alert(1)">Exploit</a>
       `;
 
@@ -270,40 +328,51 @@ describe('Reader chapter HTML security', () => {
 
       expect(sanitized).toContain('https://en.wikipedia.org/wiki/Special:Search');
       expect(sanitized).not.toContain('javascript:');
+      const { container } = render(<div dangerouslySetInnerHTML={{ __html: sanitized }} />);
+      const [web, mail, blocked] = container.querySelectorAll('a');
+      expect(web).toHaveAttribute('target', '_blank');
+      expect(web).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(web).not.toHaveAttribute('ping');
+      expect(mail).toHaveAttribute('href', 'mailto:reader@example.test');
+      expect(mail).not.toHaveAttribute('target');
+      expect(mail).not.toHaveAttribute('rel');
+      expect(blocked).not.toHaveAttribute('href');
     });
 
     it.each(['ht\ttps://attacker.test/x', 'ht\ntps://attacker.test/x', 'htt\rps://attacker.test/x'])('blocks browser-normalized image URLs: %s', async (source) => {
-      expect(isExternalNetworkUrl(source)).toBe(true);
-      expect(isInlineOrNetworkUrl(source)).toBe(true);
+      expect(embeddedImageUrl(source)).toBeUndefined();
+      expect(epubPackageReference(source)).toBeUndefined();
       const doc = document.implementation.createHTMLDocument();
       doc.body.innerHTML = '<img><svg><image /></svg>';
       doc.querySelector('img')!.setAttribute('src', source);
       doc.querySelector('image')!.setAttribute('href', source);
       const clean = sanitizeReaderHtml(doc.body.innerHTML, { allowImages: true, allowSvg: true });
       expect(clean).not.toContain('attacker.test');
-      await prepareEpubImageSources({} as EpubResourceBook, { document: doc });
+      await createEpubImageResources({} as EpubResourceBook).prepare({ document: doc });
       expect(doc.querySelector('img')!.hasAttribute('src')).toBe(false);
       expect(doc.querySelector('image')!.hasAttribute('href')).toBe(false);
     });
 
-    it('retains unresolved inline srcset entries and rejects other inline schemes', async () => {
+    it('retains supported raster srcset entries and rejects unresolved, unowned and unsupported candidates', async () => {
       const doc = document.implementation.createHTMLDocument();
       doc.body.innerHTML = '<img>';
       const image = doc.querySelector('img')!;
-      image.setAttribute('srcset', 'data:image/png;base64,AAAA 1x, blob:https://local/id 2x, javascript:alert(1) 3x, https://attacker.test/x 4x');
-      await prepareEpubImageSources({} as EpubResourceBook, { document: doc });
-      expect(image.getAttribute('srcset')).toBe('data:image/png;base64,AAAA 1x, blob:https://local/id 2x');
+      image.setAttribute('srcset', raster + ' 1x, blob:https://local/id 2x, file:///sample 3x, https://attacker.test/x 4x, missing.png 5x');
+      await createEpubImageResources({} as EpubResourceBook).prepare({ document: doc });
+      expect(image.getAttribute('srcset')).toBe(raster + ' 1x');
     });
 
-    it('identifies external network URLs accurately via isExternalNetworkUrl', () => {
-      expect(isExternalNetworkUrl('\u0000https://example.com/image.png')).toBe(true);
-      expect(isExternalNetworkUrl('https://example.com/image.png')).toBe(true);
-      expect(isExternalNetworkUrl('http://example.com/image.png')).toBe(true);
-      expect(isExternalNetworkUrl('//example.com/image.png')).toBe(true);
-      expect(isExternalNetworkUrl('blob:http://localhost:5173/uuid')).toBe(false);
-      expect(isExternalNetworkUrl('data:image/png;base64,123')).toBe(false);
-      expect(isExternalNetworkUrl('images/cover.jpg')).toBe(false);
-      expect(isExternalNetworkUrl('../chapter1.xhtml')).toBe(false);
+    it('navigates footnotes in chapter content without changing the application route', () => {
+      const targetScroll = vi.fn();
+      const { container, getByText } = render(<section data-reader-viewport="test">
+        <ChapterBody className="test" preserveAlignment html={sanitizeReaderHtml('<a href="#note%201">Read note</a><a href="/missing.xhtml">Unavailable</a>')} />
+        <ChapterBody className="test" preserveAlignment html={sanitizeReaderHtml('<p id="note 1">Footnote</p>')} />
+      </section>);
+      Object.defineProperty(getByText('Footnote'), 'scrollIntoView', { value: targetScroll });
+      expect(fireEvent.click(getByText('Read note'))).toBe(false);
+      expect(fireEvent.click(getByText('Unavailable'))).toBe(false);
+      expect(targetScroll).toHaveBeenCalledOnce();
+      expect(container.querySelector('[id="note 1"]')).toBeInTheDocument();
     });
   });
 

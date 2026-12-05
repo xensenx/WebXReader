@@ -11,8 +11,11 @@ export function detectRasterMimeType(bytes: Uint8Array): string | undefined {
   return undefined;
 }
 
-export function embeddedRasterUrl(bytes: Uint8Array | null): string | undefined {
+export function embeddedRasterUrl(bytes: Uint8Array | null, beforeEncode?: (chars: number) => void): string | undefined {
   if (!bytes || bytes.length > ZIP_LIMITS.coverBytes) return undefined;
   const mime = detectRasterMimeType(bytes);
-  return mime ? `data:${mime};base64,${bytesToBase64(bytes)}` : undefined;
+  if (!mime) return undefined;
+  const prefix = `data:${mime};base64,`;
+  beforeEncode?.(prefix.length + Math.ceil(bytes.length / 3) * 4);
+  return prefix + bytesToBase64(bytes);
 }

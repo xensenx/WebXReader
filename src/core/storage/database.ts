@@ -4,6 +4,7 @@
  */
 
 import { normalizeLibraryName } from '../../features/library/library-name';
+import { normalizeReaderTypography } from '../security/reader-typography';
 import type { TermsAcceptance } from '../../app/legal';
 import { appendSeriesBooks, BOOK_COMPLETION_THRESHOLD, normalizeSeries, reorderSeriesVolumes } from '../../features/series/series';
 import { APP_THEME_OPTIONS, DEFAULT_SETTINGS } from '../../types/book';
@@ -36,7 +37,13 @@ function normalizeUserSettings(settings: Omit<Partial<UserSettings>, 'theme'> & 
   const savedTheme = settings.theme === 'light' ? 'dark' : settings.theme;
   const theme = APP_THEME_OPTIONS.find(({ value }) => value === savedTheme)?.value ?? DEFAULT_SETTINGS.theme;
   return {
-    ...DEFAULT_SETTINGS, ...settings, theme, libraryName: normalizeLibraryName(settings.libraryName),
+    ...normalizeReaderTypography({ ...DEFAULT_SETTINGS, ...settings }, true),
+    formatSettings: Object.fromEntries(
+      Object.entries(settings.formatSettings ?? DEFAULT_SETTINGS.formatSettings ?? {}).map(
+        ([format, prefs]) => [format, normalizeReaderTypography(prefs && typeof prefs === 'object' ? prefs : {})],
+      ),
+    ),
+    theme, libraryName: normalizeLibraryName(settings.libraryName),
     libraryGridColumns: normalizeLibraryGridColumns(settings.libraryGridColumns),
     id: 'global',
     importFileLimitBytes: normalizeStorageLimit(settings.importFileLimitBytes),
@@ -699,11 +706,12 @@ export async function clearSettings(): Promise<void> {
 }
 
 export async function getBookSettings(bookId: string): Promise<BookSettings | undefined> {
-  return withTransaction<BookSettings | undefined>(STORES.bookSettings, 'readonly', (store) => store.get(bookId));
+  const settings = await withTransaction<BookSettings | undefined>(STORES.bookSettings, 'readonly', (store) => store.get(bookId));
+  return settings && normalizeReaderTypography(settings);
 }
 
 export async function saveBookSettings(settings: BookSettings): Promise<void> {
-  await withTransaction(STORES.bookSettings, 'readwrite', (store) => store.put(settings));
+  await withTransaction(STORES.bookSettings, 'readwrite', (store) => store.put(normalizeReaderTypography(settings)));
 }
 
 // ============================================================
@@ -1075,7 +1083,7 @@ export async function restoreBackup(backup: BackupData): Promise<{ booksRestored
       }
       for (const bookSetting of backup.bookSettings) {
         if (hasBookId(bookSetting) && restorableIds.has(bookSetting.bookId)) {
-          tx.objectStore(STORES.bookSettings).put(bookSetting);
+          tx.objectStore(STORES.bookSettings).put(normalizeReaderTypography(bookSetting));
         }
       }
       if (backup.series?.length) restoreSeriesRecords(tx, backup.series, bookIdRemap, errors);

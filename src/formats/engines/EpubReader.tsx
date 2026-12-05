@@ -2,10 +2,14 @@
  * EPUB Reader component powered by epub.js.
  */
 
-import { normalizeReaderUrl } from '../../core/parsing/sanitize-reader-html';
+import { openReaderEpub } from './epub-document-policy';
+import { epubSpineDestination } from './epub-navigation';
+import { finiteReaderValue, normalizeReaderTypography } from '../../core/security/reader-typography';
+import { sanitizeReaderLink } from '../../core/security/reader-links';
+import { documentLink } from '../../core/security/url-policy';
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useImperativeHandle, forwardRef } from 'react';
 import type { CSSProperties } from 'react';
-import ePub from 'epubjs';
+import type ePub from 'epubjs';
 import type { Rendition, Location } from 'epubjs';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { EffectiveReaderSettings } from '../../hooks/useReaderSettings';
@@ -64,11 +68,6 @@ export type EpubContent = {
 
 export type EpubResourceBook = ReturnType<typeof ePub>;
 
-type EpubResources = {
-  get: (path: string) => string | Promise<string | undefined> | undefined;
-  urls?: string[];
-};
-
 export type EpubSearchSection = {
   index: number;
   href: string;
@@ -87,29 +86,9 @@ export interface EpubSearchSectionIndex {
   text: string;
 }
 
-export const isInlineOrNetworkUrl = (value: string) =>
-  /^(?:data:|blob:|https?:|file:|mailto:|javascript:)/i.test(normalizeReaderUrl(value));
-
-/**
- * Returns true when a URL points to an external network resource that an
- * untrusted book should NOT be allowed to load (privacy / tracking risk).
- * `data:` and `blob:` URLs are considered safe inline resources.
- */
-export const isExternalNetworkUrl = (value: string): boolean =>
-  /^(?:https?:|\/\/)/i.test(normalizeReaderUrl(value));
-
 export const withoutFragment = (value: string) => value.split('#')[0].split('?')[0];
 
-const appendCandidate = (candidates: string[], value: string | undefined) => {
-  if (!value || candidates.includes(value)) return;
-  candidates.push(value);
-};
-
-/**
- * EPUBs can reference an asset by its package path, a chapter-relative path,
- * or a URL which has already been substituted by epub.js. Resolve all three
- * forms through epub.js's resource map before the iframe is paginated.
- */
+/** Normalizes incomplete or bare EPUB CFI locations. */
 export function normalizeEpubLocation(target: string | undefined): string | undefined {
   if (!target || typeof target !== 'string') return undefined;
   const s = target.trim();
@@ -135,102 +114,6 @@ export function normalizeEpubLocation(target: string | undefined): string | unde
 
   return s;
 }
-
-export const resolveEpubResource = async (
-  book: EpubResourceBook,
-  rawSource: string,
-  contents: EpubContent
-): Promise<string | undefined> => {
-  const source = rawSource.trim();
-  if (!source || isInlineOrNetworkUrl(source)) return undefined;
-
-  const candidates: string[] = [];
-  appendCandidate(candidates, source);
-  appendCandidate(candidates, withoutFragment(source));
-
-  const section = typeof contents.sectionIndex === 'number'
-    ? book.spine.get(contents.sectionIndex)
-    : undefined;
-  const baseUrl = section?.url || contents.document?.baseURI;
-
-  if (baseUrl) {
-    try {
-      const normalizedBase = baseUrl.startsWith('http://') || baseUrl.startsWith('https://')
-        ? baseUrl
-        : `http://epub.local${baseUrl.startsWith('/') ? '' : '/'}${baseUrl}`;
-      const resolved = new URL(source, normalizedBase);
-      appendCandidate(candidates, resolved.pathname);
-      appendCandidate(candidates, resolved.pathname.replace(/^\//, ''));
-      const resolvedNoFrag = new URL(withoutFragment(source), normalizedBase);
-      appendCandidate(candidates, resolvedNoFrag.pathname);
-      appendCandidate(candidates, resolvedNoFrag.pathname.replace(/^\//, ''));
-    } catch {
-      // Some archived EPUB paths are not valid browser URLs. The package
-      // path candidates below still cover those publications.
-    }
-  }
-
-  try {
-    const resolvedFromBook = book.resolve(source, true);
-    if (resolvedFromBook) {
-      appendCandidate(candidates, resolvedFromBook);
-      appendCandidate(candidates, resolvedFromBook.replace(/^\//, ''));
-    }
-  } catch {
-    // Keep trying the resource map with the candidates already collected.
-  }
-
-  const resources = book.resources as unknown as EpubResources;
-  if (resources && typeof resources.get === 'function') {
-    for (const candidate of candidates) {
-      try {
-        const rep = await Promise.resolve(resources.get(candidate));
-        if (typeof rep === 'string' && rep.length > 0) {
-          return rep;
-        }
-      } catch {}
-    }
-
-    // Match against the manifest when a browser URL and a package-relative URL
-    // describe the same asset but do not have identical string forms.
-    const normalizedCandidates = candidates.map((candidate) => withoutFragment(candidate));
-    const manifestUrl = resources.urls?.find((url) => {
-      if (normalizedCandidates.includes(withoutFragment(url))) return true;
-      try {
-        return normalizedCandidates.includes(withoutFragment(book.resolve(url, true)));
-      } catch {
-        return false;
-      }
-    });
-
-    if (manifestUrl) {
-      try {
-        const rep = await Promise.resolve(resources.get(manifestUrl));
-        if (typeof rep === 'string' && rep.length > 0) {
-          return rep;
-        }
-      } catch {}
-    }
-  }
-
-  // Direct archive lookup fallback with leading slash handling
-  // (epub.js archive.getBlob / archive.createUrl expects a leading slash)
-  const archive = (book as unknown as { archive?: { createUrl: (url: string) => Promise<string> } }).archive;
-  if (archive && typeof archive.createUrl === 'function') {
-    for (const candidate of candidates) {
-      const clean = withoutFragment(candidate).replace(/^http:\/\/epub\.local\/?/, '');
-      const slashPath = clean.startsWith('/') ? clean : '/' + clean;
-      try {
-        const rep = await archive.createUrl(slashPath);
-        if (typeof rep === 'string' && rep.length > 0) {
-          return rep;
-        }
-      } catch {}
-    }
-  }
-
-  return undefined;
-};
 
 const waitForImageLayout = (image: HTMLImageElement): Promise<void> => {
   if (!image.complete || image.naturalWidth <= 0) {
@@ -382,93 +265,6 @@ const restoreEpubZoomAnchor = (
   }
 };
 
-const resolveSrcset = async (
-  book: EpubResourceBook,
-  contents: EpubContent,
-  element: Element,
-  attribute: string
-) => {
-  const value = element.getAttribute(attribute);
-  if (!value) return;
-
-  // A data URL can contain commas; consume its URL before the descriptors.
-  const entries = Array.from(value.matchAll(/(?:^|,)\s*((?:data:\S+|[^,\s]+)(?:\s+[^,]*)?)/gi),
-    (match) => match[1].replace(/,$/, ''));
-  const resolvedEntries: string[] = [];
-  for (const entry of entries) {
-    const match = entry.trim().match(/^(\S+)(\s+.*)?$/);
-    if (!match) continue;
-    if (isExternalNetworkUrl(match[1])) {
-      // Discard external network tracking images in srcset (F04)
-      continue;
-    }
-    const resolved = await resolveEpubResource(book, match[1], contents);
-    if (resolved) {
-      resolvedEntries.push(`${resolved}${match[2] || ''}`);
-    } else if (/^(?:data:|blob:)/i.test(normalizeReaderUrl(match[1])) || !isInlineOrNetworkUrl(match[1])) {
-      resolvedEntries.push(entry.trim());
-    }
-  }
-  if (resolvedEntries.length > 0) {
-    element.setAttribute(attribute, resolvedEntries.join(', '));
-  } else {
-    element.removeAttribute(attribute);
-  }
-};
-
-export const prepareEpubImageSources = async (
-  book: EpubResourceBook,
-  contents: EpubContent
-) => {
-  const document = contents.document;
-  if (!document) return [] as HTMLImageElement[];
-
-  const images = Array.from(document.querySelectorAll('img'));
-  const svgImages = Array.from(document.querySelectorAll('svg image'));
-
-  await Promise.all(images.map(async (image) => {
-    const declaredSource = image.getAttribute('src');
-    const lazySource = image.getAttribute('data-src') || image.getAttribute('data-original');
-    const source = lazySource && (
-      !declaredSource ||
-      declaredSource === 'about:blank' ||
-      declaredSource.startsWith('data:')
-    )
-      ? lazySource
-      : declaredSource || lazySource;
-    if (source) {
-      if (isExternalNetworkUrl(source)) {
-        // Discard external network tracking images (F04)
-        image.removeAttribute('src');
-        image.removeAttribute('data-src');
-        image.removeAttribute('data-original');
-      } else {
-        const replacement = await resolveEpubResource(book, source, contents);
-        if (replacement) image.setAttribute('src', replacement);
-      }
-    }
-    await resolveSrcset(book, contents, image, 'srcset');
-  }));
-
-  await Promise.all(svgImages.map(async (image) => {
-    const source = image.getAttribute('href') || image.getAttribute('xlink:href');
-    if (!source) return;
-    if (isExternalNetworkUrl(source)) {
-      // Discard external network tracking images (F04)
-      image.removeAttribute('href');
-      image.removeAttribute('xlink:href');
-    } else {
-      const replacement = await resolveEpubResource(book, source, contents);
-      if (replacement) {
-        image.setAttribute('href', replacement);
-        image.setAttribute('xlink:href', replacement);
-      }
-    }
-  }));
-
-  return images;
-};
-
 export async function buildEpubSearchIndex(book: EpubResourceBook): Promise<EpubSearchSectionIndex[]> {
   await book.ready;
   const sections: EpubSearchSection[] = [];
@@ -547,6 +343,11 @@ export function buildEpubThemeRules(
   effectiveLetterSpacing: number,
   effectiveWordSpacing: number
 ): Record<string, Record<string, string>> {
+  settings = normalizeReaderTypography(settings, true);
+  effectiveFontSize = finiteReaderValue(effectiveFontSize, 6, 216, settings.fontSize)!;
+  effectiveMargin = finiteReaderValue(effectiveMargin, 0, 720, settings.contentMargin)!;
+  effectiveLetterSpacing = finiteReaderValue(effectiveLetterSpacing, -8, 24, settings.letterSpacing)!;
+  effectiveWordSpacing = finiteReaderValue(effectiveWordSpacing, -12, 72, settings.wordSpacing)!;
   const { sheetBg, sheetFg, sheetLink } = colors;
   return {
     html: {
@@ -776,6 +577,8 @@ export function buildEpubThemeCss(
     .join('\n\n');
 }
 
+const typographyStyles = new WeakMap<Document, HTMLStyleElement>();
+
 export function applyTypographyToDocument(
   doc: Document,
   cssText: string
@@ -784,10 +587,11 @@ export function applyTypographyToDocument(
   const head = doc.head || doc.querySelector('head');
   if (!head) return;
 
-  let styleEl = doc.getElementById('webx-epub-typography') as HTMLStyleElement | null;
+  let styleEl = typographyStyles.get(doc);
   if (!styleEl) {
     styleEl = doc.createElement('style');
-    styleEl.id = 'webx-epub-typography';
+    if (!doc.getElementById('webx-epub-typography')) styleEl.id = 'webx-epub-typography';
+    typographyStyles.set(doc, styleEl);
   }
   // Append to head so it is the last child and has cascade priority over author stylesheets
   head.appendChild(styleEl);
@@ -1275,7 +1079,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
         pendingProgressRef.current = null;
         imageSectionMapRef.current.clear();
       }
-      const book = ePub(fileData);
+      const { book, prepare } = openReaderEpub(fileData);
       bookRef.current = book;
       epubSearchIndexRef.current = null;
       locationsReadyRef.current = false;
@@ -1590,16 +1394,11 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
       };
       rendition.on('attached', patchContinuousManagerScrollMath);
 
-      // Resolve image references while the spine document is still being
-      // serialized and stabilize image dimensions before epub.js measures the
-      // section. Resizing an image view after it is prepended moves the scroll
-      // surface and feels like the reader is pulling against the user.
-      book.spine.hooks.content.register(async (document: Document, section: { index?: number; href?: string }) => {
-        const contents: EpubContent = {
-          document,
-          sectionIndex: section.index,
-        };
-        const images = await prepareEpubImageSources(book, contents);
+      // Reserve space for approved images before epub.js measures the section.
+      // Resizing a view after it is prepended moves the scroll surface.
+      book.spine.hooks.content.register(async (document: Document, section: { index: number; href?: string; url?: string }) => {
+        await prepare(document, section);
+        const images = Array.from(document.querySelectorAll('img'));
         if (!isScrolled) return;
 
         const body = document.body;
@@ -1756,14 +1555,38 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
 
       applyThemeRef.current(rendition);
 
-      // epub.js runs its built-in image adjustment before the publication is
-      // laid out. Some EPUBs therefore receive a zero/too-small max-height
-      // and their images become invisible. Re-apply the reader constraints at
-      // the content-document level after epub.js's own content hooks, while
-      // also recovering common lazy-image attributes used by EPUB exports.
+      // Re-apply layout constraints after epub.js's image adjustment, which
+      // can assign a zero or too-small max-height before layout completes.
+      const linkedDocuments = new WeakSet<Document>();
       rendition.hooks.content.register(async (contents: EpubContent) => {
         const document = contents.document;
         if (!document) return;
+
+        if (!linkedDocuments.has(document)) {
+          linkedDocuments.add(document);
+          // epub.js installs its own link behavior during the rendition hook.
+          for (const anchor of document.querySelectorAll('a')) sanitizeReaderLink(anchor);
+          const openExternalLink = (event: MouseEvent) => {
+            if (!event.isTrusted || (event.button !== 0 && event.button !== 1)) return;
+            const anchor = (event.target as Element | null)?.closest?.('a');
+            if (!anchor) return;
+            const link = documentLink(anchor.getAttribute('href') ?? '');
+            if (link?.kind === 'mail') return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (link?.kind === 'external') {
+              // The EPUB iframe keeps its no-popups sandbox.
+              window.open(link.href, '_blank', 'noopener,noreferrer');
+            } else if (link?.kind === 'internal' && event.button === 0) {
+              const index = contents.sectionIndex ?? contents.section?.index;
+              const href = contents.section?.href ?? (index === undefined ? undefined : book.spine.get(index)?.href);
+              const destination = href && epubSpineDestination(book, href, link.href);
+              if (destination) void rendition.display(destination).catch(() => {});
+            }
+          };
+          document.addEventListener('click', openExternalLink, true);
+          document.addEventListener('auxclick', openExternalLink, true);
+        }
 
         // EPUB content lives in same-origin iframes, so its wheel events do
         // not bubble to the outer reader stage. Intercept browser zoom in each
@@ -1905,7 +1728,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
           return;
         }
 
-        const images = await prepareEpubImageSources(book, contents);
+        const images = Array.from(document.querySelectorAll('img'));
         images.forEach((image) => image.setAttribute('decoding', 'async'));
 
         const body = document.body;

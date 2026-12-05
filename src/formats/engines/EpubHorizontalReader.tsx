@@ -1,3 +1,9 @@
+import { handleReaderLink } from '../../core/security/reader-links';
+import { epubLinkPage, measureEpubFragments } from './epub-navigation';
+import { embeddedImageUrl, type OwnsImageUrl } from '../../core/security/url-policy';
+import type { EpubImageResources } from './epub-image-resources';
+import { openReaderEpub } from './epub-document-policy';
+import { scopeBookCss } from '../../core/security/author-css';
 /**
  * EPUB Horizontal Scroll Reader component.
  *
@@ -18,7 +24,6 @@ import {
   useMemo,
 } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
-import ePub from 'epubjs';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { EffectiveReaderSettings } from '../../hooks/useReaderSettings';
 import type { ReaderSearchResult } from '../../components/reader/search-types';
@@ -32,9 +37,6 @@ import {
   getEpubSheetColors,
   buildEpubSearchIndex,
   withoutFragment,
-  isInlineOrNetworkUrl,
-  isExternalNetworkUrl,
-  resolveEpubResource,
   type EpubReaderHandle,
   type EpubZoomAnchor,
   type EpubResourceBook,
@@ -47,10 +49,7 @@ import {
 } from './epub-flipbook-dimensions';
 import {
   sanitizeReaderHtml,
-  sanitizeBookCss,
-  escapeAttr,
 } from '../../core/parsing/sanitize-reader-html';
-import { scopeCss } from './EpubDoubleSidedReader';
 import styles from './EpubHorizontalReader.module.css';
 
 export interface HorizontalPageInfo {
@@ -59,6 +58,8 @@ export interface HorizontalPageInfo {
   sectionHref: string;
   chapterTitle: string;
   columnPageIndex: number;
+  fragments?: ReadonlyMap<string, number>;
+  ownsImageUrl?: OwnsImageUrl;
   totalSectionPages: number;
   isImageOnly: boolean;
   imageSrc?: string;
@@ -66,6 +67,7 @@ export interface HorizontalPageInfo {
   cfi: string;
   htmlContent: string;
   authorStyles?: string;
+  styleKey?: string;
 }
 
 interface ParsedSection {
@@ -79,6 +81,7 @@ interface ParsedSection {
   htmlContent: string;
   textContent: string;
   authorStyles?: string;
+  styleKey?: string;
 }
 
 interface EpubHorizontalReaderProps {
@@ -237,6 +240,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     const dimensionsRef = useRef<FlipBookDimensions | null>(null);
     dimensionsRef.current = dimensions;
 
+    const imageResourcesRef = useRef<EpubImageResources | null>(null);
     const bookRef = useRef<EpubResourceBook | null>(null);
     const parsedSectionsRef = useRef<ParsedSection[]>([]);
     const initialCfiRef = useRef(initialCfi);
@@ -373,6 +377,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
             newPages.push({
               globalIndex: newPages.length,
               sectionIndex: sec.index,
+              ownsImageUrl: imageResourcesRef.current?.ownsImageUrl,
               sectionHref: sec.href,
               chapterTitle: sec.title,
               columnPageIndex: 0,
@@ -381,15 +386,21 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
               imageSrc: sec.imageSrc,
               imageHtml: sec.imageHtml,
               cfi: sec.cfi,
-              htmlContent: sec.imageHtml || (sec.imageSrc ? `<img src="${escapeAttr(sec.imageSrc)}" class="${styles.fullImage}" alt="" />` : sec.htmlContent),
+              htmlContent: sec.imageHtml || sec.htmlContent,
               authorStyles: sec.authorStyles,
+              styleKey: sec.styleKey,
             });
           } else {
             let sectionPagesCount = 1;
+            let fragments: ReadonlyMap<string, number> | undefined;
             try {
+              if (sec.styleKey) measureContainer.setAttribute('data-epub-style', sec.styleKey);
+              else measureContainer.removeAttribute('data-epub-style');
               const sanitizedSecContent = sanitizeReaderHtml(sec.htmlContent, {
+                epub: true,
                 allowImages: true,
                 allowSvg: true,
+                ownsImageUrl: imageResourcesRef.current?.ownsImageUrl,
               });
 
               // Clear and rebuild measurement container safely via DOM API
@@ -401,9 +412,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
 
               if (sec.authorStyles) {
                 const authorStyleEl = document.createElement('style');
-                authorStyleEl.textContent = sanitizeBookCss(
-                  scopeCss(sec.authorStyles, `.${styles.measureRoot}`),
-                );
+                authorStyleEl.textContent = sec.authorStyles;
                 measureContainer.appendChild(authorStyleEl);
               }
 
@@ -419,6 +428,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
               } else {
                 sectionPagesCount = Math.max(1, Math.ceil(sec.textContent.length / 900));
               }
+              fragments = measureEpubFragments(measureContainer, dims.printableW, sectionPagesCount);
             } catch {
               sectionPagesCount = Math.max(1, Math.ceil(sec.textContent.length / 900));
             }
@@ -427,14 +437,17 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
               newPages.push({
                 globalIndex: newPages.length,
                 sectionIndex: sec.index,
+                ownsImageUrl: imageResourcesRef.current?.ownsImageUrl,
                 sectionHref: sec.href,
                 chapterTitle: sec.title,
                 columnPageIndex: colIdx,
+                fragments,
                 totalSectionPages: sectionPagesCount,
                 isImageOnly: false,
                 cfi: sec.cfi,
                 htmlContent: sec.htmlContent,
                 authorStyles: sec.authorStyles,
+                styleKey: sec.styleKey,
               });
             }
           }
@@ -538,8 +551,10 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
 
           let book = bookRef.current;
           if (!book) {
-            book = ePub(fileData);
+            const opened = openReaderEpub(fileData);
+            book = opened.book;
             bookRef.current = book;
+            imageResourcesRef.current = opened.imageResources;
           }
           await book.ready;
 
@@ -595,9 +610,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
               const svgImgEl = doc.querySelector('image') || doc.getElementsByTagName('image')[0];
               const svgEl = doc.querySelector('svg') || doc.getElementsByTagName('svg')[0];
 
-              let imageSrc = '';
-              if (imgEl) imageSrc = imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '';
-              else if (svgImgEl) imageSrc = svgImgEl.getAttribute('href') || svgImgEl.getAttribute('xlink:href') || '';
+              const imageSrc = imgEl?.getAttribute('src') || undefined;
 
               const textContent = body.textContent?.trim() || '';
               let isImageOnly = Boolean(imgEl || svgImgEl || svgEl) && textContent.length < 60;
@@ -615,97 +628,18 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                 }
               }
 
-              // Resolve image URL
-              if (imageSrc) {
-                if (isExternalNetworkUrl(imageSrc)) {
-                  // Discard external network tracking images (F04)
-                  imageSrc = '';
-                } else if (!isInlineOrNetworkUrl(imageSrc)) {
-                  try {
-                    const resolved = await resolveEpubResource(book, imageSrc, {
-                      document: doc,
-                      sectionIndex: section.index,
-                    });
-                    if (resolved) imageSrc = resolved;
-                  } catch {
-                    // ignore
-                  }
-                }
-              }
-
-              let imageHtml = '';
-              if (isImageOnly) {
-                if (svgEl) {
-                  const innerSvgImgs = [
-                    ...Array.from(svgEl.getElementsByTagName('image')),
-                    ...Array.from(svgEl.getElementsByTagName('img')),
-                  ];
-                  for (const sImg of innerSvgImgs) {
-                    const h = sImg.getAttribute('href') || sImg.getAttribute('xlink:href') || sImg.getAttribute('src');
-                    if (h) {
-                      if (isExternalNetworkUrl(h)) {
-                        sImg.removeAttribute('href');
-                        sImg.removeAttribute('xlink:href');
-                        sImg.removeAttribute('src');
-                      } else if (!isInlineOrNetworkUrl(h)) {
-                        try {
-                          const r = await resolveEpubResource(book, h, { document: doc, sectionIndex: section.index });
-                          if (r) {
-                            sImg.setAttribute('href', r);
-                            sImg.setAttribute('xlink:href', r);
-                            sImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', r);
-                            sImg.setAttributeNS('http://www.w3.org/1999/xlink', 'href', r);
-                            if (!imageSrc) imageSrc = r;
-                          }
-                        } catch {}
-                      }
-                    }
-                  }
-                  imageHtml = svgEl.outerHTML;
-                } else if (imageSrc) {
-                  imageHtml = `<img src="${escapeAttr(imageSrc)}" class="${styles.fullImage}" alt="" />`;
-                }
-              } else {
-                // Resolve images within chapter body
-                const bodyImgs = [
-                  ...Array.from(body.getElementsByTagName('img')),
-                  ...Array.from(body.getElementsByTagName('image')),
-                ];
-                for (const bImg of bodyImgs) {
-                  const src = bImg.getAttribute('src') || bImg.getAttribute('href') || bImg.getAttribute('xlink:href');
-                  if (src) {
-                    if (isExternalNetworkUrl(src)) {
-                      bImg.removeAttribute('src');
-                      bImg.removeAttribute('href');
-                      bImg.removeAttribute('xlink:href');
-                    } else if (!isInlineOrNetworkUrl(src)) {
-                      try {
-                        const r = await resolveEpubResource(book, src, { document: doc, sectionIndex: section.index });
-                        if (r) {
-                          if (bImg.tagName.toLowerCase() === 'image') {
-                            bImg.setAttribute('href', r);
-                            bImg.setAttribute('xlink:href', r);
-                          } else {
-                            bImg.setAttribute('src', r);
-                          }
-                        }
-                      } catch {}
-                    }
-                  }
-                }
-              }
-
               parsedList.push({
                 index: section.index,
                 href: section.href,
                 title: chapterTitle,
                 cfi: sectionCfi,
                 isImageOnly,
-                imageSrc: imageSrc || undefined,
-                imageHtml,
+                imageSrc,
+                imageHtml: isImageOnly ? svgEl?.outerHTML : undefined,
                 htmlContent: body.innerHTML,
                 textContent,
-                authorStyles,
+                authorStyles: scopeBookCss(authorStyles, body.getAttribute('data-epub-style') ?? ''),
+                styleKey: body.getAttribute('data-epub-style') ?? undefined,
               });
             } catch (err) {
               console.warn('Failed to parse spine section:', section.href, err);
@@ -1213,7 +1147,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
           <style>{themeCssRef.current}</style>
         )}
         {authorStylesRef.current && (
-          <style>{sanitizeBookCss(scopeCss(authorStylesRef.current, `.${styles.columnSlider}`))}</style>
+          <style>{authorStylesRef.current}</style>
         )}
 
         {loading && (
@@ -1247,6 +1181,9 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                 ? Math.max(0, Math.min(pages.length - 1, Math.round(scrollTrackRef.current.scrollLeft / Math.max(1, stride))))
                 : activePageIndex;
               const isRendered = Math.abs(idx - activePageIndex) <= 5 || Math.abs(idx - scrollIdx) <= 5;
+              const imageSrc = isRendered && !page.imageHtml && page.imageSrc
+                ? embeddedImageUrl(page.imageSrc, page.ownsImageUrl)
+                : undefined;
               const isActive = idx === activePageIndex;
 
               return (
@@ -1265,26 +1202,13 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                       onZoomTo?.(1);
                     }
                   }}
+                  onAuxClick={(event) => handleReaderLink(event)}
                   onClick={(e) => {
                     if (hasDraggedRef.current) return;
-                    const target = e.target as HTMLElement;
-                    const anchor = target.closest('a');
-                    if (anchor) {
-                      const href = anchor.getAttribute('href');
-                      if (href) {
-                        e.preventDefault();
-                        const targetPath = withoutFragment(href).trim();
-                        if (targetPath) {
-                          const targetPage = pagesRef.current.findIndex(
-                            (p) =>
-                              withoutFragment(p.sectionHref).includes(targetPath) ||
-                              targetPath.includes(withoutFragment(p.sectionHref))
-                          );
-                          if (targetPage >= 0) turnToPage(targetPage);
-                        }
-                      }
-                      return;
-                    }
+                    if (handleReaderLink(e, (href) => {
+                      const targetPage = epubLinkPage(pagesRef.current, idx, href);
+                      if (targetPage >= 0) turnToPage(targetPage);
+                    })) return;
 
                     // Clicking near margins / center toggles reader chrome
                     if (onToggleControls) {
@@ -1305,10 +1229,10 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                       }}
                     >
                       {page.isImageOnly ? (
-                        <div className={styles.imageWrapper}>
-                          {page.imageSrc ? (
+                        <div className={styles.imageWrapper} data-epub-style={page.styleKey}>
+                          {imageSrc ? (
                             <img
-                              src={page.imageSrc}
+                              src={imageSrc}
                               className={styles.fullImage}
                               alt={page.chapterTitle || ''}
                             />
@@ -1316,8 +1240,10 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                             <div
                               dangerouslySetInnerHTML={{
                                 __html: sanitizeReaderHtml(page.imageHtml || page.htmlContent || '', {
+                                  epub: true,
                                   allowImages: true,
                                   allowSvg: true,
+                                  ownsImageUrl: page.ownsImageUrl,
                                 }),
                               }}
                             />
@@ -1341,6 +1267,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                           >
                             <div
                               className={styles.columnSlider}
+                              data-epub-style={page.styleKey}
                               style={{
                                 height: `${dimensions.printableH}px`,
                                 columnWidth: `${dimensions.printableW}px`,
@@ -1350,8 +1277,10 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                               }}
                               dangerouslySetInnerHTML={{
                                 __html: sanitizeReaderHtml(page.htmlContent, {
+                                  epub: true,
                                   allowImages: true,
                                   allowSvg: true,
+                                  ownsImageUrl: page.ownsImageUrl,
                                 }),
                               }}
                             />

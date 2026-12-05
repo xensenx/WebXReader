@@ -1,45 +1,102 @@
 import type { BookFormat } from '../../types/book';
-import DOMPurify from 'dompurify';
-import { ident, string, tokenize, tokenTypes, url } from 'css-tree';
-
-// Match the URL parser's removal of embedded ASCII tab/newline characters.
-export const normalizeReaderUrl = (value: string): string =>
-  value.replace(/[\t\n\r]/g, '').trim().replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+import DOMPurify, { type Config } from 'dompurify';
+import { parse, walk } from 'css-tree';
+export { sanitizeBookCss } from '../security/author-css';
+export { normalizeReaderUrl } from '../security/url-policy';
+import { sanitizeBookDeclarations } from '../security/author-css';
+import { documentFragmentId, embeddedImageUrl, svgFragmentReference, type OwnsImageUrl } from '../security/url-policy';
+import { sanitizeReaderLink } from '../security/reader-links';
 
 export interface SanitizeReaderHtmlOptions {
   allowImages?: boolean;
   allowSvg?: boolean;
+  ownsImageUrl?: OwnsImageUrl;
+  epub?: boolean;
 }
 
-let purifyInstance: any = null;
-let isHookAttached = false;
+const svgNamespace = 'http://www.w3.org/2000/svg';
+const svgLinkElements = new Set(['use', 'lineargradient', 'radialgradient', 'pattern']);
+const svgPresentationAttrs = ['fill', 'stroke', 'clip-path'];
+const colorFunctions = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch',
+  'oklab', 'oklch', 'color', 'color-mix', 'light-dark', 'calc', 'min', 'max', 'clamp']);
 
-function getPurifyInstance(): any {
-  if (!purifyInstance) {
-    if (typeof (DOMPurify as any)?.sanitize === 'function') {
-      purifyInstance = DOMPurify;
-    } else if (typeof DOMPurify === 'function' && typeof window !== 'undefined') {
-      purifyInstance = (DOMPurify as any)(window);
+function localSvgReference(element: Element, value: string, references: Map<Element, Set<string>>): string | undefined {
+  const href = svgFragmentReference(value);
+  const svg = element.closest('svg');
+  if (!href || !svg) return undefined;
+  let ids = references.get(svg);
+  if (!ids) {
+    ids = new Set(Array.from(svg.querySelectorAll('[id]'), (target) => target.id));
+    references.set(svg, ids);
+  }
+  return ids.has(documentFragmentId(href)) ? href : undefined;
+}
+
+function isSafeSvgPresentation(element: Element, value: string, references: Map<Element, Set<string>>): boolean {
+  try {
+    let safe = true;
+    walk(parse(value, { context: 'value' }), (node) => {
+      if (node.type === 'Url' && !localSvgReference(element, node.value, references)) safe = false;
+      if (node.type === 'Raw' ||
+          (node.type === 'Function' && !colorFunctions.has(node.name.toLowerCase()))) safe = false;
+    });
+    return safe;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeResourceAttributes(fragment: DocumentFragment, options?: SanitizeReaderHtmlOptions): void {
+  const references = new Map<Element, Set<string>>();
+  let styleFragments: Set<string> | undefined;
+  for (const node of fragment.querySelectorAll('a, [src], [href], [xlink\\:href], [fill], [stroke], [clip-path], [target], [rel], [style], [srcset]')) {
+    const tag = node.localName.toLowerCase();
+    const isSvg = node.namespaceURI === svgNamespace;
+    if (tag === 'a') sanitizeReaderLink(node);
+    else {
+      node.removeAttribute('target');
+      node.removeAttribute('rel');
     }
-    if (purifyInstance && !isHookAttached && typeof purifyInstance.addHook === 'function') {
-      purifyInstance.addHook('uponSanitizeAttribute', (node: any, data: any) => {
-        const tag = node.tagName && String(node.tagName).toLowerCase();
-        const attr = data.attrName && String(data.attrName).toLowerCase();
-        // Disallow external network URLs on embedded media/images to enforce local-first privacy (F04)
-        if (
-          (tag === 'img' || tag === 'image') &&
-          (attr === 'src' || attr === 'href' || attr === 'xlink:href' || attr === 'data-src')
-        ) {
-          const val = normalizeReaderUrl(data.attrValue || '');
-          if (/^(?:https?:|\/\/)/i.test(val)) {
-            data.keepAttr = false;
-          }
-        }
+
+    for (const attr of ['src', 'href', 'xlink:href']) {
+      const value = node.getAttribute(attr);
+      if (value === null || (tag === 'a' && attr === 'href')) continue;
+      let safe: string | undefined;
+      if ((tag === 'img' && attr === 'src') || (isSvg && tag === 'image' && attr !== 'src')) {
+        safe = embeddedImageUrl(value, options?.ownsImageUrl);
+      } else if (isSvg && svgLinkElements.has(tag) && attr !== 'src') {
+        safe = localSvgReference(node, value, references);
+      }
+      if (safe) {
+        if (safe !== value) node.setAttribute(attr, safe);
+      } else node.removeAttribute(attr);
+    }
+
+    // The archive pass has already resolved responsive candidates; check them
+    // again after parsing the chapter markup.
+    if (node.hasAttribute('srcset')) {
+      const candidates = (node.getAttribute('srcset') ?? '').split(/,\s+/);
+      if (!options?.epub || !['img', 'source'].includes(tag) || !candidates.every((candidate) => {
+        const [url, descriptor, extra] = candidate.trim().split(/\s+/);
+        return !extra && (!descriptor || /^(?:[1-9]\d*w|(?:\d+(?:\.\d+)?|\.\d+)x)$/.test(descriptor)) &&
+          embeddedImageUrl(url, options.ownsImageUrl);
+      })) node.removeAttribute('srcset');
+    }
+    if (node.hasAttribute('style')) {
+      styleFragments ??= new Set(Array.from(fragment.querySelectorAll('svg [id]'), (target) => target.id));
+      const value = sanitizeBookDeclarations(node.getAttribute('style') ?? '', {
+        resolve: (url, kind) => kind === 'image' ? embeddedImageUrl(url, options?.ownsImageUrl) : undefined,
+        fragments: styleFragments,
       });
-      isHookAttached = true;
+      if (value) node.setAttribute('style', value);
+      else node.removeAttribute('style');
+    }
+
+    for (const attr of svgPresentationAttrs) {
+      const value = node.getAttribute(attr);
+      if (value !== null && (!isSvg || !isSafeSvgPresentation(node, value, references))) node.removeAttribute(attr);
     }
   }
-  return purifyInstance;
 }
 
 /**
@@ -56,9 +113,14 @@ export function sanitizeReaderHtml(
   options?: SanitizeReaderHtmlOptions
 ): string {
   if (typeof content !== 'string') return '';
+  const fragment = sanitizeReaderFragment(content, options);
+  if (!fragment) return '';
+  const template = document.createElement('template');
+  template.content.appendChild(fragment);
+  return template.innerHTML;
+}
 
-  const purify = getPurifyInstance();
-
+export function sanitizeReaderFragment(content: string, options?: SanitizeReaderHtmlOptions): DocumentFragment | undefined {
   const allowImages = Boolean(options?.allowImages);
   const allowSvg = Boolean(options?.allowSvg);
 
@@ -78,7 +140,7 @@ export function sanitizeReaderHtml(
 
   if (allowImages) {
     allowedTags.push('img');
-    allowedAttrs.push('src', 'width', 'height', 'loading', 'data-src');
+    allowedAttrs.push('src', 'width', 'height', 'loading');
   } else {
     forbidTags.push('img');
   }
@@ -86,23 +148,50 @@ export function sanitizeReaderHtml(
   if (allowSvg) {
     allowedTags.push(
       'svg', 'image', 'g', 'path', 'circle', 'rect', 'line', 'polyline',
-      'polygon', 'ellipse', 'defs', 'use', 'clippath', 'pattern', 'text', 'tspan'
+      'polygon', 'ellipse', 'defs', 'use', 'clippath', 'pattern', 'text', 'tspan',
+      'symbol', 'lineargradient', 'radialgradient', 'stop'
     );
     allowedAttrs.push(
       'viewBox', 'xmlns', 'xmlns:xlink', 'xlink:href', 'fill', 'stroke',
       'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'd', 'transform',
-      'preserveAspectRatio', 'x', 'y', 'width', 'height', 'opacity'
+      'preserveAspectRatio', 'x', 'y', 'width', 'height', 'opacity', 'clip-path',
+      'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'points',
+      'offset', 'stop-color', 'stop-opacity', 'gradientUnits', 'gradientTransform',
+      'patternUnits', 'patternTransform', 'clipPathUnits'
     );
   }
+  if (options?.epub) {
+    allowedTags.push('main', 'header', 'footer', 'aside', 'nav', 'address', 'dl', 'dt', 'dd',
+      'ruby', 'rb', 'rt', 'rp', 'rtc', 'small', 'q', 'abbr', 'cite', 'kbd', 'samp', 'mark',
+      'wbr', 'col', 'colgroup', 'tfoot', 'picture', 'source');
+    allowedAttrs.push('lang', 'xml:lang', 'dir', 'colspan', 'rowspan', 'scope', 'start',
+      'value', 'type', 'srcset', 'sizes', 'media', 'style');
+    forbidTags.splice(forbidTags.indexOf('source'), 1);
+  }
 
-  if (purify && typeof purify.sanitize === 'function') {
-    return purify.sanitize(content, {
+  if (DOMPurify.isSupported) {
+    const config: Config = {
       ALLOWED_TAGS: allowedTags,
       ALLOWED_ATTR: allowedAttrs,
       ALLOW_DATA_ATTR: false,
       FORBID_TAGS: forbidTags,
-      ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|blob|data):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
-    });
+      // This is a preliminary filter. The inert fragment is checked per element
+      // before serialization because href has different meanings on a, image and use.
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|blob|data):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
+    };
+    let fragment: DocumentFragment;
+    if (options?.epub) {
+      // Keep supplied markup in a template-owned document throughout filtering.
+      fragment = document.createElement('template').content;
+      const wrapper = fragment.ownerDocument.createElement('div');
+      wrapper.innerHTML = content;
+      DOMPurify.sanitize(wrapper, { ...config, IN_PLACE: true });
+      while (wrapper.firstChild) fragment.appendChild(wrapper.firstChild);
+    } else {
+      fragment = DOMPurify.sanitize(content, { ...config, RETURN_DOM_FRAGMENT: true });
+    }
+    sanitizeResourceAttributes(fragment, options);
+    return fragment;
   }
 
   // Fail closed: regex filtering is not safe sanitization.
@@ -110,88 +199,7 @@ export function sanitizeReaderHtml(
   console.error(
     'sanitizeReaderHtml: DOMPurify is unavailable — returning empty string for safety.',
   );
-  return '';
-}
-
-/**
- * Sanitizes untrusted CSS extracted from an EPUB/book document so it can be
- * safely placed inside a `<style>` element in the main application DOM.
- *
- * The critical threat is a `</style>` sequence (or case-variants / HTML-entity-
- * decoded equivalents) that terminates the style element and allows arbitrary
- * HTML injection. This function:
- *
- * 1. Strips any literal `</style` substring (case-insensitive).
- * 2. Removes `@import` rules that could load external stylesheets.
- * 3. Removes `url(...)` values that reference external `http:`, `https:`, or `//` resources
- *    (privacy leak vector — F04). `data:`, `blob:`, and bare fragment refs are kept.
- * 4. Removes `expression(...)` (legacy IE CSS expression attack surface).
- * 5. Removes `-moz-binding` (legacy Firefox XBL binding attack surface).
- *
- * This is NOT a full CSS parser; it is a defence-in-depth layer. The primary
- * protection is to never interpolate the output into an `innerHTML` string —
- * always assign it via `element.textContent` on a `<style>` element created
- * through the DOM API.
- *
- * @param cssText - Raw CSS text from an untrusted book document
- * @returns Sanitized CSS string safe for `style.textContent` assignment
- */
-export function sanitizeBookCss(cssText: unknown): string {
-  if (typeof cssText !== 'string' || !cssText.trim()) return '';
-
-  let css = cssText;
-
-  // 1. Remove any sequence that could close a <style> element or HTML comments.
-  css = css.replace(/<\s*\/?\s*style/gi, '/* removed */');
-  css = css.replace(/<\s*\/?[a-zA-Z]/g, '/* removed */');
-  css = css.replace(/<!--/g, '/*').replace(/--\s*!?\s*>/g, '*/');
-
-  // 2. Strip all @import rules (external stylesheet loading).
-  css = css.replace(/@import\s+[^;{}]+;?/gi, '/* import-rule removed */');
-
-  // 3. Inspect CSS tokens so escaped names and resource values are decoded.
-  // Apply edits backwards to preserve the spelling of all safe CSS.
-  const edits: { start: number; end: number; value: string }[] = [];
-  const functions: { name: string; start: number; contentStart: number }[] = [];
-  const isExternal = (value: string) => /^(?:https?:|\/\/)/i.test(normalizeReaderUrl(value));
-  tokenize(css, (type, start, end) => {
-    const token = css.slice(start, end);
-    const parent = functions.at(-1);
-    if (type === tokenTypes.Url) {
-      if (isExternal(url.decode(token))) edits.push({ start, end, value: '/* url removed */' });
-    } else if (type === tokenTypes.Function || type === tokenTypes.LeftParenthesis) {
-      functions.push({
-        name: type === tokenTypes.Function ? ident.decode(token.slice(0, -1)).toLowerCase() : '',
-        start,
-        contentStart: end,
-      });
-    } else if (type === tokenTypes.RightParenthesis) {
-      const fn = functions.pop();
-      if (fn?.name === 'url') {
-        const content = css.slice(fn.contentStart, start).trim();
-        const decoded = content.startsWith('"') || content.startsWith("'")
-          ? string.decode(content)
-          : url.decode(`url(${content})`);
-        if (isExternal(decoded)) edits.push({ start: fn.start, end, value: '/* url removed */' });
-      }
-    } else if (type === tokenTypes.String && parent &&
-      /^(?:image|(?:-webkit-)?image-set)$/.test(parent.name) && isExternal(string.decode(token))) {
-      // A bare identifier is not an image source: invalidate the declaration,
-      // keeping image()/image-set() in place rather than exposing its strings.
-      edits.push({ start, end, value: 'invalid-external-image' });
-    }
-  });
-  for (const edit of edits.sort((a, b) => b.start - a.start)) {
-    css = css.slice(0, edit.start) + edit.value + css.slice(edit.end);
-  }
-
-  // 4. Remove expression() (legacy IE).
-  css = css.replace(/expression\s*\(/gi, '/* expression removed */(');
-
-  // 5. Remove -moz-binding (legacy Firefox XBL).
-  css = css.replace(/-moz-binding\s*:/gi, '/* moz-binding removed */:');
-
-  return css;
+  return undefined;
 }
 
 /**
@@ -251,8 +259,6 @@ function normalizeMhtTables(content: DocumentFragment): void {
   }
 }
 
-const inlineRaster = /^data:image\/(?:png|jpeg|gif|webp|bmp|avif);base64,/i;
-
 export function allowsEmbeddedReaderImages(format?: BookFormat): boolean {
   return format === 'mht' || format === 'mobi' || format === 'azw3' || format === 'fb2' || format === 'docx';
 }
@@ -267,10 +273,6 @@ function sanitizeEmbeddedReaderHtml(content: unknown, normalizeTables: boolean):
   const template = document.createElement('template');
   template.innerHTML = sanitizeReaderHtml(content, { allowImages: true });
   for (const image of template.content.querySelectorAll('img')) {
-    if (!inlineRaster.test(image.getAttribute('src') ?? '')) {
-      image.removeAttribute('src');
-    }
-    image.removeAttribute('data-src');
     image.setAttribute('decoding', 'async');
   }
   if (normalizeTables) normalizeMhtTables(template.content);

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseMobi, decompressPalmDocLZ77 } from '../core/parsing/mobi-parser';
+import { KINDLE_LIMITS, ParserBudget } from '../core/security/resource-budget';
+import { createKindleFixture } from './kindle-test-helpers';
 
 describe('MOBI & PalmDOC Parser', () => {
   describe('PalmDOC LZ77 Decompressor', () => {
@@ -41,12 +43,36 @@ describe('MOBI & PalmDOC Parser', () => {
       expect(output.length).toBe(0);
     });
 
+    it('copies overlapping back-references and checks output before allocating', () => {
+      const compressed = Uint8Array.of(65, 0x80, 0x0a);
+      expect(decompressPalmDocLZ77(compressed)).toEqual(Uint8Array.of(65, 65, 65, 65, 65, 65));
+      const budget = new ParserBudget('PalmDOC', KINDLE_LIMITS, { output: 5, allocations: 6 });
+      expect(() => decompressPalmDocLZ77(compressed, budget)).toThrow(/decoded output/);
+      expect(budget.allocate(6)).toHaveLength(6);
+    });
+
+    it.each([Uint8Array.of(3, 65), Uint8Array.of(0x80), Uint8Array.of(65, 0x80, 16)])('rejects an incomplete or out-of-range token', (input) => {
+      expect(() => decompressPalmDocLZ77(input)).toThrow(/PalmDOC/);
+    });
+
     it('gracefully ignores invalid or degenerate backwards distance without crashing', () => {
       // 0x80, 0x00 has distance 0, which is invalid. It should be skipped rather than throwing fatal error.
       const input = new Uint8Array([0x41, 0x42, 0x80, 0x00, 0x43]);
       const output = decompressPalmDocLZ77(input);
       expect(new TextDecoder().decode(output)).toBe('ABC');
     });
+  });
+
+  it('counts uncompressed text cumulatively across empty records', async () => {
+    const fixture = createKindleFixture([Uint8Array.of(65, 66), new Uint8Array(), Uint8Array.of(67, 68)]);
+    await expect(parseMobi(fixture, { limits: { output: 4 } })).resolves.toMatchObject({ rawText: 'ABCD' });
+    await expect(parseMobi(fixture, { limits: { output: 3 } })).rejects.toThrow(/decoded output/);
+  });
+
+  it('rejects record data inside the PDB table', async () => {
+    const fixture = createKindleFixture([Uint8Array.of(65)]);
+    new DataView(fixture).setUint32(78, 80);
+    await expect(parseMobi(fixture)).rejects.toThrow(/record offset or ordering/);
   });
 
   describe('MOBI Parsing from Fixture', () => {

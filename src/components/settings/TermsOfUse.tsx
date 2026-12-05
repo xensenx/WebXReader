@@ -236,9 +236,9 @@ export function TermsOfUse() {
         </TermsSection>
 
         <TermsSection title="18. Governing Law and Jurisdiction">
-          <p>These Terms of Use shall be governed by and interpreted in accordance with the applicable laws of India.</p>
-          <p>Subject to applicable mandatory consumer protection laws and other jurisdictional requirements, disputes arising from these terms or the use of WebXReader shall be subject to the jurisdiction of competent courts in Bengaluru, Karnataka, India.</p>
-          <p>Nothing in this section deprives users of mandatory legal protections available to them under applicable law.</p>
+          <p>These Terms of Use shall be interpreted and enforced in accordance with applicable law.</p>
+          <p>Any disputes arising from these Terms or the use of WebXReader shall be subject to the jurisdiction of courts or other competent authorities as determined by applicable law.</p>
+          <p>Nothing in these Terms shall restrict, exclude, or otherwise prejudice any mandatory consumer protection rights or legal remedies available to users under applicable law.</p>
         </TermsSection>
 
         <TermsSection title="19. Severability">

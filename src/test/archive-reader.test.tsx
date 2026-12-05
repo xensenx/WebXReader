@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ArchiveReader, type ArchiveReaderHandle } from '../formats/engines/ZipReader';
 import { DEFAULT_SETTINGS } from '../types/book';
 import { createSyntheticRar, SAMPLE_JPEG } from './comic-test-helpers';
+import { createKindleFixture } from './kindle-test-helpers';
+import { KINDLE_LIMITS } from '../core/security/resource-budget';
 
 vi.mock('../core/parsing/pdf-init', () => ({
   pdfjsLib: {
@@ -31,6 +33,28 @@ async function archiveBytes(format: 'zip' | 'rar'): Promise<ArrayBuffer> {
 }
 
 describe('Archive navigation', () => {
+  it('reports the Kindle output limit for a nested entry without saving progress for that entry', async () => {
+    const zip = new JSZip();
+    const encoder = new TextEncoder();
+    zip.file('normal.mobi', createKindleFixture([encoder.encode('Readable book')]));
+    zip.file('bounded.azw3', createKindleFixture([encoder.encode('First chunk '), encoder.encode('Also a second chunk')], 1, true));
+    const ref = createRef<ArchiveReaderHandle>();
+    const onProgressUpdate = vi.fn();
+    const previous = KINDLE_LIMITS.output;
+    try {
+      KINDLE_LIMITS.output = 20;
+      render(<ArchiveReader ref={ref} fileData={await zip.generateAsync({ type: 'arraybuffer' })} archiveType="zip"
+        readerSettings={{ ...DEFAULT_SETTINGS, readingMode: 'scroll' }} onProgressUpdate={onProgressUpdate} />);
+      await screen.findByText('bounded.azw3');
+      await act(async () => ref.current?.goToEntry('bounded.azw3'));
+      expect(await screen.findByText(/failed to open entry: .*decoded output limit/i)).toBeInTheDocument();
+      expect(onProgressUpdate).not.toHaveBeenCalled();
+      await act(async () => ref.current?.goToEntry('normal.mobi'));
+      expect(await screen.findByText('Readable book')).toBeInTheDocument();
+    } finally {
+      KINDLE_LIMITS.output = previous;
+    }
+  });
   it.each(['zip', 'rar'] as const)('resumes an entry and opens file search matches in %s', async (format) => {
     const ref = createRef<ArchiveReaderHandle>();
     const onProgressUpdate = vi.fn();

@@ -1,11 +1,28 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'path'
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'static-hosting-csp',
+    apply: 'build',
+    transformIndexHtml(html) {
+      const headers = readFileSync(resolve(import.meta.dirname, 'public/_headers'), 'utf8')
+      const policy = /^\s*Content-Security-Policy:[ \t]*(.+)$/im.exec(headers)?.[1]
+      if (!policy) throw new Error('Missing Content-Security-Policy in public/_headers')
+
+      // Meta policies supplement response headers and cannot control embedding.
+      const metaPolicy = policy.split(';').map((directive) => directive.trim())
+        .filter((directive) => !/^(?:frame-ancestors|report-uri|sandbox)\b/i.test(directive))
+        .join('; ')
+        .replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+      return html.replace('<!-- production-csp -->', () =>
+        `<meta http-equiv="Content-Security-Policy" content="${metaPolicy}" />`)
+    },
+  }],
   preview: {
     port: 4173,
     strictPort: true,
