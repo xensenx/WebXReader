@@ -138,7 +138,10 @@ export function createEpubImageResources(book: EpubResourceBook) {
           if (!source) continue;
           const replacement = await resolve(source, contents);
           if (replacement) {
-            if (image.getAttribute('src') !== replacement) image.setAttribute('src', replacement);
+            const approvedReplacement = embeddedImageUrl(replacement, ownsImageUrl);
+            if (approvedReplacement && image.getAttribute('src') !== approvedReplacement) {
+              image.setAttribute('src', approvedReplacement);
+            }
             break;
           }
         }
@@ -153,8 +156,10 @@ export function createEpubImageResources(book: EpubResourceBook) {
         if (!source) return;
         const replacement = await resolve(source, contents);
         if (replacement) {
-          image.setAttribute('href', replacement);
-          image.setAttributeNS(xlink, 'xlink:href', replacement);
+          const approvedReplacement = embeddedImageUrl(replacement, ownsImageUrl);
+          if (!approvedReplacement) return;
+          image.setAttribute('href', approvedReplacement);
+          image.setAttributeNS(xlink, 'xlink:href', approvedReplacement);
         }
       }),
       ...Array.from(doc.querySelectorAll('picture > source[srcset]'), (source) => prepareSrcset(source, contents)),
