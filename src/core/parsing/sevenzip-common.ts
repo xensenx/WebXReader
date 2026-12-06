@@ -138,6 +138,7 @@ interface WalkState {
   maxDepth: number;
   maxEntries: number;
   visitedDirInodes: Set<string>;
+  visitedFileInodes: Set<string>;
 }
 
 function walkRecursive(
@@ -190,6 +191,13 @@ function walkRecursive(
       results.push({ full, rel, isDir: true, size: 0, mtime: stat.mtime });
       walkRecursive(FS, full, rel, depth + 1, state, results);
     } else if (FS.isFile(stat.mode)) {
+      const fileKey = getInodeKey(stat);
+      if (fileKey) {
+        if (state.visitedFileInodes.has(fileKey)) {
+          throw new Error(`Hard-linked file detected in extracted archive: ${rel}`);
+        }
+        state.visitedFileInodes.add(fileKey);
+      }
       if (!Number.isSafeInteger(stat.size) || stat.size < 0) {
         throw new Error(`Invalid extracted file size for ${rel}.`);
       }
@@ -229,6 +237,7 @@ export function walkDirectoryWithStats(
     maxDepth: options?.maxDepth ?? MAX_MEMFS_DEPTH,
     maxEntries: options?.maxEntries ?? MAX_MEMFS_ENTRIES,
     visitedDirInodes: new Set<string>(),
+    visitedFileInodes: new Set<string>(),
   };
   walkRecursive(FS, dir, prefix, 0, state, results);
   return results;

@@ -131,6 +131,8 @@ describe('Comic Formats: CBR & CB7 Support', () => {
       const data1 = await session.getPageData(1);
       expect(data1).toBeDefined();
       expect(data1?.length).toBeGreaterThan(0);
+      expect(Array.from(await session.getPageData(1) ?? [])).toEqual(Array.from(data1 ?? []));
+      expect((await session.getPageBlob(0))?.size).toBe(blob0?.size);
 
       // Verify out of bounds handling
       const blobInvalid = await session.getPageBlob(99);

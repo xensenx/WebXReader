@@ -64,9 +64,9 @@ function resolveSevenZipOptions(
 }
 
 /** Run 7-Zip command and assert a successful exit code. */
-export function runSevenZip(sevenZip: SevenZipModule, args: string[]): void {
+export function runSevenZip(sevenZip: SevenZipModule, args: string[], allowWarnings = true): void {
   const status = sevenZip.callMain(args) as unknown;
-  if (typeof status === 'number' && status !== 0 && status !== 1) {
+  if (typeof status === 'number' && status !== 0 && (!allowWarnings || status !== 1)) {
     throw new Error(`7-Zip operation failed with exit code ${status}.`);
   }
 }
@@ -285,34 +285,154 @@ export function extractSevenZipWithBudget(
   const fs = sevenZip.FS;
   const fsWithHooks = fs as unknown as {
     write?: (...args: unknown[]) => number;
+    truncate?: (...args: unknown[]) => void;
+    ftruncate?: (...args: unknown[]) => void;
+    mknod?: (...args: unknown[]) => unknown;
+    rename?: (...args: unknown[]) => void;
+    unlink?: (...args: unknown[]) => void;
+    rmdir?: (...args: unknown[]) => void;
+    chmod?: (...args: unknown[]) => void;
+    utime?: (...args: unknown[]) => void;
     symlink?: (...args: unknown[]) => unknown;
+    getPath?: (node: unknown) => string;
+    getStream?: (fd: number) => { node?: unknown } | undefined;
   };
   const originalWrite = fsWithHooks.write;
+  const originalTruncate = fsWithHooks.truncate;
+  const originalFtruncate = fsWithHooks.ftruncate;
+  const originalMknod = fsWithHooks.mknod;
+  const originalRename = fsWithHooks.rename;
+  const originalUnlink = fsWithHooks.unlink;
+  const originalRmdir = fsWithHooks.rmdir;
+  const originalChmod = fsWithHooks.chmod;
+  const originalUtime = fsWithHooks.utime;
   const originalSymlink = fsWithHooks.symlink;
   let written = 0;
+  let created = 0;
+  let violation: Error | undefined;
+  const rejectRuntime = (error: Error): never => {
+    violation = error;
+    throw error;
+  };
+  const root = outDir.replace(/\/+$/, '');
+  const inside = (path: string) => path === root || path.startsWith(`${root}/`);
+  const checkPath = (path: string) => {
+    if (!inside(path) || path.slice(root.length + 1).split('/').some((part) => part === '..' || part === '.')) {
+      rejectRuntime(new Error('Archive attempted to mutate outside the extraction root.'));
+    }
+  };
+  const chargeGrowth = (node: unknown, size: number, knownPath?: string) => {
+    const file = node as { usedBytes?: number; mode?: number };
+    if (typeof file?.mode !== 'number' || !fs.isFile(file.mode)) return;
+    const path = knownPath ?? fsWithHooks.getPath?.(node);
+    if (!path) return rejectRuntime(new Error('Archive output has no filesystem path.'));
+    checkPath(path);
+    const oldSize = file.usedBytes ?? 0;
+    const growth = Math.max(0, size - oldSize);
+    if (size > opts.maxEntryBytes) {
+      rejectRuntime(new ParserResourceError(opts.format, 'entry decoded output', formatFileSize(opts.maxEntryBytes)));
+    }
+    if (growth > opts.totalBytes - written) {
+      rejectRuntime(new ParserResourceError(opts.format, 'decoded output', formatFileSize(opts.totalBytes)));
+    }
+    try { opts.budget?.charge('output', growth); }
+    catch (error) { rejectRuntime(error instanceof Error ? error : new Error(String(error))); }
+    written += growth;
+  };
 
   if (typeof originalWrite === 'function') {
     fsWithHooks.write = ((stream: unknown, buffer: unknown, offset: number, length: number, ...rest: unknown[]) => {
-      const len = Number.isSafeInteger(length) && length >= 0 ? length : 0;
-      if (len > opts.totalBytes - written) {
-        throw new ParserResourceError(opts.format, 'decoded output', formatFileSize(opts.totalBytes));
-      }
-      if (len > 0) {
-        opts.budget?.charge('output', len);
-        written += len;
+      const fileStream = stream as { node?: { usedBytes?: number }; position?: number; flags?: number };
+      const position = typeof rest[0] === 'number' ? rest[0]
+        : (fileStream.flags ?? 0) & 1024 ? fileStream.node?.usedBytes ?? 0 : fileStream.position ?? 0;
+      if (fileStream.node && Number.isSafeInteger(position) && Number.isSafeInteger(length) && length >= 0) {
+        chargeGrowth(fileStream.node, position + length);
       }
       return originalWrite.call(fs, stream, buffer, offset, length, ...rest);
     }) as typeof originalWrite;
   }
 
+  if (typeof originalTruncate === 'function') {
+    fsWithHooks.truncate = ((path: unknown, length: unknown) => {
+      if (typeof path === 'string') {
+        checkPath(path);
+        const stat = fs.stat(path);
+        if (fs.isFile(stat.mode) && typeof length === 'number') {
+          chargeGrowth({ mode: stat.mode, usedBytes: stat.size }, length, path);
+        }
+      } else if (path && typeof length === 'number') {
+        chargeGrowth(path, length);
+      }
+      return originalTruncate.call(fs, path, length);
+    }) as typeof originalTruncate;
+  }
+  if (typeof originalFtruncate === 'function') {
+    fsWithHooks.ftruncate = ((fd: unknown, length: unknown) => {
+      const node = typeof fd === 'number' ? fsWithHooks.getStream?.(fd)?.node : undefined;
+      if (node && typeof length === 'number') chargeGrowth(node, length);
+      return originalFtruncate.call(fs, fd, length);
+    }) as typeof originalFtruncate;
+  }
+  if (typeof originalMknod === 'function') {
+    fsWithHooks.mknod = ((path: unknown, mode: unknown, ...rest: unknown[]) => {
+      if (typeof path !== 'string' || typeof mode !== 'number') return rejectRuntime(new Error('Invalid archive output path.'));
+      checkPath(path);
+      if (!fs.isFile(mode) && !fs.isDir(mode)) rejectRuntime(new Error('Archive contains unsupported special file entries.'));
+      if (++created > opts.maxEntries) rejectRuntime(new Error(`Archive exceeds entry count limit (${opts.maxEntries}).`));
+      if (path.slice(root.length + 1).split('/').length > opts.maxDepth) {
+        rejectRuntime(new Error(`Archive exceeds path depth limit (${opts.maxDepth}).`));
+      }
+      return originalMknod.call(fs, path, mode, ...rest);
+    }) as typeof originalMknod;
+  }
+  if (typeof originalRename === 'function') {
+    fsWithHooks.rename = ((oldPath: unknown, newPath: unknown) => {
+      if (typeof oldPath !== 'string' || typeof newPath !== 'string') return rejectRuntime(new Error('Invalid archive rename.'));
+      checkPath(oldPath);
+      checkPath(newPath);
+      return originalRename.call(fs, oldPath, newPath);
+    }) as typeof originalRename;
+  }
+  const guardedPath = (target: unknown) => {
+    const path = typeof target === 'string' ? target : fsWithHooks.getPath?.(target);
+    if (!path) return rejectRuntime(new Error('Archive mutation has no filesystem path.'));
+    checkPath(path);
+  };
+  if (typeof originalUnlink === 'function') {
+    fsWithHooks.unlink = ((target: unknown) => {
+      guardedPath(target);
+      return originalUnlink.call(fs, target);
+    }) as typeof originalUnlink;
+  }
+  if (typeof originalRmdir === 'function') {
+    fsWithHooks.rmdir = ((target: unknown) => {
+      guardedPath(target);
+      return originalRmdir.call(fs, target);
+    }) as typeof originalRmdir;
+  }
+  if (typeof originalChmod === 'function') {
+    fsWithHooks.chmod = ((target: unknown, ...rest: unknown[]) => {
+      guardedPath(target);
+      return originalChmod.call(fs, target, ...rest);
+    }) as typeof originalChmod;
+  }
+  if (typeof originalUtime === 'function') {
+    fsWithHooks.utime = ((target: unknown, ...rest: unknown[]) => {
+      guardedPath(target);
+      return originalUtime.call(fs, target, ...rest);
+    }) as typeof originalUtime;
+  }
+
   if (typeof originalSymlink === 'function') {
     fsWithHooks.symlink = (() => {
-      throw new Error('Archive attempted to create a symbolic link in MEMFS.');
+      rejectRuntime(new Error('Archive attempted to create a symbolic link in MEMFS.'));
     }) as typeof originalSymlink;
   }
 
   try {
-    runSevenZip(sevenZip, args);
+    try { runSevenZip(sevenZip, args, false); }
+    catch (error) { throw violation ?? new Error(`Uncaught 7-Zip runtime failure: ${String(error)}`); }
+    if (violation) throw violation;
     const items = walkDirectoryWithStats(fs, outDir, '', {
       maxDepth: opts.maxDepth,
       maxEntries: opts.maxEntries,
@@ -334,6 +454,14 @@ export function extractSevenZipWithBudget(
     if (originalWrite !== undefined) {
       fsWithHooks.write = originalWrite;
     }
+    if (originalTruncate !== undefined) fsWithHooks.truncate = originalTruncate;
+    if (originalFtruncate !== undefined) fsWithHooks.ftruncate = originalFtruncate;
+    if (originalMknod !== undefined) fsWithHooks.mknod = originalMknod;
+    if (originalRename !== undefined) fsWithHooks.rename = originalRename;
+    if (originalUnlink !== undefined) fsWithHooks.unlink = originalUnlink;
+    if (originalRmdir !== undefined) fsWithHooks.rmdir = originalRmdir;
+    if (originalChmod !== undefined) fsWithHooks.chmod = originalChmod;
+    if (originalUtime !== undefined) fsWithHooks.utime = originalUtime;
     if (originalSymlink !== undefined) {
       fsWithHooks.symlink = originalSymlink;
     }

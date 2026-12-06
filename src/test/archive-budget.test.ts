@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import {
   ZIP_LIMITS,
+  createArchiveBudget,
   openBudgetedZip,
   preflightZipCentralDirectory,
   readZipEntryLimited,
@@ -18,6 +19,7 @@ import { parseZip } from '../core/parsing/zip-parser';
 import { parseCbz } from '../core/parsing/cbz-parser';
 import { parseCb7 } from '../core/parsing/cb7-parser';
 import { extractCoverDataUrl } from '../core/parsing/comic-archive';
+import { createSevenZipInstance } from '../core/parsing/sevenzip-init';
 import { createSyntheticCb7, SAMPLE_JPEG } from './comic-test-helpers';
 import { ParserResourceError } from '../core/security/resource-budget';
 
@@ -147,7 +149,7 @@ describe('archive expansion budgets', () => {
     }
   });
 
-  it('aborts spoofed headers and meters third-party entry.async and internalStream calls cumulatively', async () => {
+  it('aborts spoofed headers and permits repeated reads without charging output twice', async () => {
     const spoofed = buildRawStoredZip([
       {
         name: 'spoof.bin',
@@ -167,7 +169,7 @@ describe('archive expansion budgets', () => {
     });
     const ab = await loaded.file('a.bin')!.async('arraybuffer');
     expect(ab.byteLength).toBe(60);
-    await expect(loaded.file('a.bin')!.async('uint8array')).rejects.toThrow(ParserResourceError);
+    expect((await loaded.file('a.bin')!.async('uint8array')).byteLength).toBe(60);
 
     const bomb = new JSZip();
     bomb.file('big.bin', new Uint8Array(200 * 1024).fill(0x41));
@@ -175,6 +177,94 @@ describe('archive expansion budgets', () => {
     await expect(openBudgetedZip(bombBuf, { maxEntryBytes: 32 * 1024 })).rejects.toThrow(/expanded byte limit/i);
     const bombLoaded = await openBudgetedZip(bombBuf);
     await expect(readZipEntryLimited(bombLoaded.file('big.bin')!, 32 * 1024)).rejects.toThrow(/expanded byte limit/i);
+  });
+
+  it('uses the requested comic ceiling without changing generic archive defaults', () => {
+    expect(ZIP_LIMITS.totalBytes).toBe(300 * 1024 * 1024);
+    const comic = createArchiveBudget('Comic ZIP', 100);
+    comic.charge('output', 100);
+    expect(() => comic.charge('output', 1)).toThrow(ParserResourceError);
+    const largerComic = createArchiveBudget('Comic ZIP', ZIP_LIMITS.totalBytes + 1);
+    expect(() => largerComic.charge('output', ZIP_LIMITS.totalBytes + 1)).not.toThrow();
+  });
+
+  it('extracts a comic-sized package above a configurable generic ceiling', async () => {
+    const zip = new JSZip();
+    zip.file('page.jpg', new Uint8Array(15).fill(5));
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    await expect(openBudgetedZip(bytes, { totalBytes: 10 })).rejects.toThrow(ParserResourceError);
+    const comic = await openBudgetedZip(bytes, { totalBytes: 20, format: 'Comic ZIP' });
+    expect((await readZipEntryLimited(comic.file('page.jpg')!)).length).toBe(15);
+    expect((await readZipEntryLimited(comic.file('page.jpg')!)).length).toBe(15);
+  });
+
+  it('reconciles local headers and central directory before JSZip indexes entries', async () => {
+    const original = buildRawStoredZip([{ name: 'page.txt', data: new Uint8Array([1, 2]) }]);
+    const localName = original.slice();
+    localName[30] = 'x'.charCodeAt(0);
+    await expect(openBudgetedZip(localName)).rejects.toThrow(/conflicting local and central filenames/i);
+
+    const badOffset = original.slice();
+    const centralAt = badOffset.indexOf(0x50, 32);
+    const centralView = new DataView(badOffset.buffer);
+    centralView.setUint32(centralAt + 42, 0x7fffffff, true);
+    await expect(openBudgetedZip(badOffset)).rejects.toThrow(/local header offset/i);
+
+    const badRange = original.slice();
+    new DataView(badRange.buffer).setUint32(centralAt + 20, 1000, true);
+    await expect(openBudgetedZip(badRange)).rejects.toThrow(/compressed-data range/i);
+
+    const unicode = new JSZip();
+    unicode.file('café/第一話.txt', 'text');
+    const loaded = await openBudgetedZip(await unicode.generateAsync({ type: 'uint8array' }));
+    expect(new TextDecoder().decode(await readZipEntryLimited(loaded.file('café/第一話.txt')!))).toBe('text');
+  });
+
+  it('accepts data descriptors and bounded ZIP64 entry sizes while rejecting incomplete ZIP64 metadata', async () => {
+    const streamed = new JSZip();
+    streamed.file('empty.txt', new Uint8Array(0));
+    streamed.file('chapter.txt', 'chapter');
+    const descriptorZip = await streamed.generateAsync({
+      type: 'uint8array', compression: 'DEFLATE', streamFiles: true,
+    });
+    const descriptorLoaded = await openBudgetedZip(descriptorZip);
+    expect(new TextDecoder().decode(await readZipEntryLimited(descriptorLoaded.file('chapter.txt')!))).toBe('chapter');
+    expect((await readZipEntryLimited(descriptorLoaded.file('empty.txt')!)).length).toBe(0);
+
+    const original = buildRawStoredZip([{ name: 'z.txt', data: new Uint8Array([9]) }]);
+    const originalView = new DataView(original.buffer);
+    const oldEocd = original.length - 22;
+    const cdAt = originalView.getUint32(oldEocd + 16, true);
+    const nameLen = originalView.getUint16(cdAt + 28, true);
+    const insertAt = cdAt + 46 + nameLen;
+    const zip64 = new Uint8Array(original.length + 20);
+    zip64.set(original.subarray(0, insertAt));
+    zip64.set(original.subarray(insertAt), insertAt + 20);
+    const view = new DataView(zip64.buffer);
+    view.setUint16(cdAt + 30, 20, true);
+    view.setUint32(cdAt + 20, 0xffffffff, true);
+    view.setUint32(cdAt + 24, 0xffffffff, true);
+    view.setUint16(insertAt, 1, true);
+    view.setUint16(insertAt + 2, 16, true);
+    view.setBigUint64(insertAt + 4, 1n, true);
+    view.setBigUint64(insertAt + 12, 1n, true);
+    view.setUint32(oldEocd + 20 + 12, originalView.getUint32(oldEocd + 12, true) + 20, true);
+    const loaded = await openBudgetedZip(zip64);
+    expect(Array.from(await readZipEntryLimited(loaded.file('z.txt')!))).toEqual([9]);
+
+    const incomplete = zip64.slice();
+    new DataView(incomplete.buffer).setUint16(insertAt + 2, 8, true);
+    await expect(openBudgetedZip(incomplete)).rejects.toThrow(/compressed-data range|ZIP64/i);
+  });
+
+  it.each(['STORE', 'DEFLATE'] as const)('cancels %s workers without disrupting the next extraction', async (method) => {
+    const archive = new JSZip();
+    archive.file('large.bin', new Uint8Array(48 * 1024).fill(0x41));
+    archive.file('small.bin', new Uint8Array([7]));
+    const loaded = await openBudgetedZip(await archive.generateAsync({ type: 'uint8array', compression: method }));
+    await expect(readZipEntryLimited(loaded.file('large.bin')!, 17 * 1024)).rejects.toThrow(/expanded byte limit/i);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(Array.from(await readZipEntryLimited(loaded.file('small.bin')!))).toEqual([7]);
   });
 
   it('closes unbudgeted extraction bypasses in EPUB and DOCX parsers', async () => {
@@ -310,6 +400,99 @@ describe('archive expansion budgets', () => {
     expect(() => extractSevenZipWithBudget(mockModule as never, '/out', ['x'])).toThrow(/symbolic link/i);
     expect(mockModule.FS.write).toBe(origWrite);
     expect(mockModule.FS.symlink).toBe(origSymlink);
+  });
+
+  it('guards real 7-Zip MEMFS growth and restores hooks after rejection', async () => {
+    const archive = await createSyntheticCb7([
+      { name: 'ch1/01.jpg', content: SAMPLE_JPEG },
+      { name: 'ch1/02.jpg', content: SAMPLE_JPEG },
+    ]);
+    const sevenZip = await createSevenZipInstance();
+    const fs = sevenZip.FS;
+    fs.mkdir('/guard-test');
+    fs.mkdir('/guard-test/out');
+    fs.writeFile('/guard-test/in.7z', new Uint8Array(archive));
+    const originalWrite = fs.write;
+    const fsWithMknod = fs as unknown as { mknod?: (...args: unknown[]) => unknown };
+    const originalMknod = fsWithMknod.mknod;
+    const args = ['x', '/guard-test/in.7z', '-o/guard-test/out', '-y', '-p-'];
+    try {
+      expect(() => extractSevenZipWithBudget(sevenZip, '/guard-test/out', args, {
+        totalBytes: SAMPLE_JPEG.length * 2,
+        maxEntryBytes: SAMPLE_JPEG.length - 1,
+      })).toThrow(/entry decoded output/i);
+      expect(fs.write).toBe(originalWrite);
+      expect(fsWithMknod.mknod).toBe(originalMknod);
+    } finally {
+      removeDirRecursive(fs, '/guard-test');
+    }
+  });
+
+  it('charges cumulative MEMFS growth across separate output files before writes', () => {
+    const first = { mode: 0o100644, usedBytes: 0, path: '/out/a.jpg' };
+    const second = { mode: 0o100644, usedBytes: 0, path: '/out/b.jpg' };
+    const fs = {
+      isFile: (mode: number) => (mode & 0o170000) === 0o100000,
+      isDir: (mode: number) => (mode & 0o170000) === 0o040000,
+      getPath: (node: typeof first) => node.path,
+      write: (stream: { node: typeof first }, _buffer: Uint8Array, _offset: number, length: number) => {
+        stream.node.usedBytes += length;
+        return length;
+      },
+    };
+    const originalWrite = fs.write;
+    const module = {
+      FS: fs,
+      callMain: () => {
+        fs.write({ node: first }, new Uint8Array(6), 0, 6);
+        fs.write({ node: second }, new Uint8Array(6), 0, 6);
+        return 0;
+      },
+    };
+    expect(() => extractSevenZipWithBudget(module as never, '/out', ['x'], {
+      totalBytes: 10,
+      maxEntryBytes: 10,
+    })).toThrow(ParserResourceError);
+    expect(first.usedBytes).toBe(6);
+    expect(second.usedBytes).toBe(0);
+    expect(fs.write).toBe(originalWrite);
+  });
+
+  it('rejects MEMFS creation outside the extraction root and restores the hook', () => {
+    const fs = {
+      isFile: (mode: number) => (mode & 0o170000) === 0o100000,
+      isDir: (mode: number) => (mode & 0o170000) === 0o040000,
+      mknod: (_path: string, _mode: number) => ({}),
+    };
+    const original = fs.mknod;
+    const module = { FS: fs, callMain: () => fs.mknod('/outside/page.jpg', 0o100644) };
+    expect(() => extractSevenZipWithBudget(module as never, '/out', ['x'])).toThrow(/extraction root/i);
+    expect(fs.mknod).toBe(original);
+  });
+
+  it('rejects duplicate regular-file inodes during extracted-tree validation', () => {
+    const fs: SevenZipFS = {
+      readdir: () => ['.', '..', 'a.jpg', 'b.jpg'],
+      lstat: (path) => path === '/out'
+        ? { mode: 0o040755, size: 0, ino: 1 }
+        : { mode: 0o100644, size: 1, ino: 2 },
+      stat: (path) => path === '/out'
+        ? { mode: 0o040755, size: 0, ino: 1 }
+        : { mode: 0o100644, size: 1, ino: 2 },
+      isDir: (mode) => (mode & 0o170000) === 0o040000,
+      isFile: (mode) => (mode & 0o170000) === 0o100000,
+      unlink: () => {},
+      rmdir: () => {},
+    };
+    expect(() => walkDirectoryWithStats(fs, '/out')).toThrow(/Hard-linked file/i);
+  });
+
+  it('rejects warning exits during extraction before exposing partial output', () => {
+    const fs = { write: () => 0 };
+    const originalWrite = fs.write;
+    const module = { FS: fs, callMain: () => 1 };
+    expect(() => extractSevenZipWithBudget(module as never, '/out', ['x'])).toThrow(/exit code 1/i);
+    expect(fs.write).toBe(originalWrite);
   });
 
   it('enforces coverBytes (5 MiB) before decoding and falls back to smaller candidates across ZIP/CBZ/CB7/FB2', async () => {

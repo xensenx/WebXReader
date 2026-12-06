@@ -13,7 +13,7 @@ import {
   extractCoverDataUrl,
   type ComicParseResult,
 } from './comic-archive';
-import { removeDirRecursive, walkDirectory } from './sevenzip-common';
+import { removeDirRecursive } from './sevenzip-common';
 import {
   extractSevenZipWithBudget,
   inspectSevenZipArchive,
@@ -145,33 +145,20 @@ export async function openComicArchiveSession(
   FS.mkdir(baseDir);
   FS.mkdir(outDir);
 
+  let entries;
   try {
     const bytes = new Uint8Array(arrayBuffer);
     FS.writeFile(inputFile, bytes);
-    inspectSevenZipArchive(sevenZip, inputFile, listing, extractOptions);
-    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-'], extractOptions);
+    entries = inspectSevenZipArchive(sevenZip, inputFile, listing, extractOptions);
   } catch (error) {
     removeDirRecursive(FS, baseDir);
     throw error;
   }
 
-  try {
-    FS.unlink(inputFile);
-  } catch {
-    // ignore
-  }
-
-  const allEntries = walkDirectory(FS, outDir);
-  const pathToFullMap = new Map<string, string>();
-  const imagePaths: string[] = [];
-
-  for (const entry of allEntries) {
-    if (shouldIgnoreEntry(entry.rel)) continue;
-    if (isImageFileName(entry.rel)) {
-      imagePaths.push(entry.rel);
-      pathToFullMap.set(entry.rel, entry.full);
-    }
-  }
+  const images = entries.filter((entry) => !entry.isDirectory &&
+    isImageFileName(entry.path) && !shouldIgnoreEntry(entry.path))
+    .sort((a, b) => naturalCompare(a.path, b.path));
+  const imagePaths = images.map((entry) => entry.path);
 
   if (imagePaths.length === 0) {
     removeDirRecursive(FS, baseDir);
@@ -181,34 +168,43 @@ export async function openComicArchiveSession(
   imagePaths.sort(naturalCompare);
 
   let isClosed = false;
+  const extractedPaths = new Set<string>();
+
+  const readPage = (pageIndex: number): Uint8Array | undefined => {
+    if (isClosed || pageIndex < 0 || pageIndex >= images.length) return undefined;
+    const entry = images[pageIndex];
+    const relPath = entry.path.replace(/\\/g, '/');
+    try {
+      extractSevenZipWithBudget(
+        sevenZip,
+        outDir,
+        ['x', inputFile, `-o${outDir}`, '-y', '-p-', '-spd', `-i!${entry.path}`],
+        {
+          ...extractOptions,
+          totalBytes: Math.min(extractOptions.totalBytes!, entry.size),
+          maxEntryBytes: Math.min(extractOptions.maxEntryBytes ?? ZIP_LIMITS.entryBytes, entry.size),
+          // A reread performs bounded work, but the same page contributes
+          // decoded output to its parent archive only once.
+          budget: extractedPaths.has(entry.path) ? undefined : extractOptions.budget,
+        },
+      );
+      const data = FS.readFile(`${outDir}/${relPath}`) as Uint8Array;
+      extractedPaths.add(entry.path);
+      return data;
+    } finally {
+      removeDirRecursive(FS, outDir);
+      if (!isClosed) FS.mkdir(outDir);
+    }
+  };
 
   return {
     pageNames: imagePaths,
     getPageData: async (pageIndex: number): Promise<Uint8Array | undefined> => {
-      if (isClosed || pageIndex < 0 || pageIndex >= imagePaths.length) return undefined;
-      const relPath = imagePaths[pageIndex];
-      const fullPath = pathToFullMap.get(relPath);
-      if (!fullPath) return undefined;
-      try {
-        return FS.readFile(fullPath) as Uint8Array;
-      } catch (err) {
-        console.error(`Failed to read page data for ${relPath}:`, err);
-        return undefined;
-      }
+      return readPage(pageIndex);
     },
     getPageBlob: async (pageIndex: number): Promise<Blob | undefined> => {
-      if (isClosed || pageIndex < 0 || pageIndex >= imagePaths.length) return undefined;
-      const relPath = imagePaths[pageIndex];
-      const fullPath = pathToFullMap.get(relPath);
-      if (!fullPath) return undefined;
-      try {
-        const data = FS.readFile(fullPath);
-        const mimeType = getImageMimeType(relPath);
-        return new Blob([data as any], { type: mimeType });
-      } catch (err) {
-        console.error(`Failed to read page blob for ${relPath}:`, err);
-        return undefined;
-      }
+      const data = readPage(pageIndex);
+      return data ? new Blob([data as BlobPart], { type: getImageMimeType(imagePaths[pageIndex]) }) : undefined;
     },
     close: () => {
       if (!isClosed) {

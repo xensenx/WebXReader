@@ -19,6 +19,8 @@ import { embeddedRasterUrl } from './embedded-raster';
 import type { Chapter, BookMetadata } from '../../types/book';
 import { sanitizeBookChapter } from './sanitize-reader-html';
 import { splitByHeadings } from './html-parser';
+import { ParserBudget } from '../security/resource-budget';
+import { ARCHIVE_PARSER_LIMITS } from './zip-budget';
 
 export interface DocxParseOptions {
   autoDetectChapters?: boolean;
@@ -173,20 +175,82 @@ export async function parseDocx(
   const hasNodeFileSupport =
     typeof process !== 'undefined' && Boolean(process.versions?.node);
   const mammothInput: mammoth.ConvertOptions = { file: budgetedFile };
+  let browserMemory: ParserBudget | undefined;
+  let reservedRetained = 0;
 
   if (!hasNodeFileSupport) {
     // mammoth's browser bundle ignores `options.file` and calls JSZip on `arrayBuffer`.
-    // Re-pack only pre-validated, already-budgeted bytes as uncompressed STORE entries.
-    const storeZip = new JSZip();
-    for (const entry of Object.values(zip.files)) {
-      if (entry.dir) continue;
-      const bytes = await readCachedEntry(entry.name);
-      storeZip.file(entry.name, bytes, { compression: 'STORE' });
+    // Its two conversions reopen the package. Reserve for decoded entries,
+    // JSZip's generated buffer, the second archive index, and the input copy
+    // before decoding any entry. The browser bundle cannot consume { file }.
+    // Walk OPC relationships so unrelated package members are never expanded.
+    // Mammoth can still use its conventional fallback part names when a
+    // relationship is absent, so keep those parts if they exist.
+    const selected = new Set<string>();
+    const queue = [
+      '[Content_Types].xml', '_rels/.rels', 'word/document.xml',
+      ...['styles', 'numbering', 'footnotes', 'endnotes', 'comments']
+        .map((part) => `word/${part}.xml`),
+    ];
+    while (queue.length) {
+      const path = queue.shift()!;
+      const entry = findEntry(path);
+      if (!entry || selected.has(path)) continue;
+      selected.add(path);
+      const slash = path.lastIndexOf('/');
+      if (!path.endsWith('.rels') && path !== '[Content_Types].xml') {
+        queue.push(`${slash < 0 ? '' : path.slice(0, slash + 1)}_rels/${path.slice(slash + 1)}.rels`);
+      }
+      if (!path.endsWith('.rels')) continue;
+      const xml = new TextDecoder().decode(await readCachedEntry(path));
+      const relationships = new DOMParser().parseFromString(xml, 'application/xml');
+      for (const relation of Array.from(relationships.getElementsByTagNameNS('*', 'Relationship'))) {
+        if (relation.getAttribute('TargetMode')?.toLowerCase() === 'external') continue;
+        const target = relation.getAttribute('Target');
+        if (!target) continue;
+        const sourceDir = path === '_rels/.rels' ? '' : path.slice(0, path.lastIndexOf('/_rels/') + 1);
+        const parts: string[] = [];
+        for (const segment of `${target.startsWith('/') ? '' : sourceDir}${target}`.split('/')) {
+          if (!segment || segment === '.') continue;
+          if (segment === '..') parts.pop();
+          else parts.push(segment);
+        }
+        const resolved = parts.join('/');
+        if (findEntry(resolved)) queue.push(resolved);
+      }
     }
-    mammothInput.arrayBuffer = await storeZip.generateAsync({
-      type: 'arraybuffer',
-      compression: 'STORE',
+    const entries = [...selected].map((path) => findEntry(path)!);
+    const expanded = entries.reduce((sum, entry) => sum +
+      ((entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0), 0);
+    const packageOverhead = entries.reduce((sum, entry) => sum + 128 + 2 * entry.name.length, 0);
+    const projectedPeak = expanded * 4 + buffer.byteLength * 2 + packageOverhead;
+    browserMemory = new ParserBudget('DOCX browser', {
+      ...ARCHIVE_PARSER_LIMITS,
+      retained: ARCHIVE_PARSER_LIMITS.output,
     });
+    try {
+      browserMemory.charge('allocations', projectedPeak);
+      reservedRetained = expanded * 2 + packageOverhead;
+      browserMemory.charge('retained', reservedRetained);
+    } catch (error) {
+      entryCache.clear();
+      throw error;
+    }
+    const storeZip = new JSZip();
+    try {
+      for (const entry of entries) {
+        const bytes = await readCachedEntry(entry.name);
+        storeZip.file(entry.name, bytes, { compression: 'STORE' });
+      }
+      mammothInput.arrayBuffer = await storeZip.generateAsync({
+        type: 'arraybuffer',
+        compression: 'STORE',
+      });
+    } catch (error) {
+      entryCache.clear();
+      browserMemory.releaseRetained(reservedRetained);
+      throw error;
+    }
   }
 
   // 3. Convert DOCX to rich semantic HTML using mammoth
@@ -209,6 +273,10 @@ export async function parseDocx(
   } catch (err) {
     if (isArchiveSecurityError(err)) throw err;
     throw new Error(`Failed to parse DOCX document body: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    entryCache.clear();
+    mammothInput.arrayBuffer = undefined;
+    if (browserMemory) browserMemory.releaseRetained(reservedRetained);
   }
 
   const cleanHtml = sanitizeBookChapter(html, 'docx');
