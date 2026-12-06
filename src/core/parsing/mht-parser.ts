@@ -605,7 +605,6 @@ function decodeValidatedMhtImage(
     maxBytes: limits.maxBytes,
     maxDimension: limits.maxDimension,
     maxPixels: limits.maxPixels,
-    requireDimensions: true,
   });
   if (!header || header.mime !== normalizedType) return undefined;
 

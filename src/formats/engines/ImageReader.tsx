@@ -174,7 +174,7 @@ export const ImageReader = memo(
       setNaturalSize(null);
 
       const header = validateRasterBytes(
-        new Uint8Array(fileData, 0, Math.min(fileData.byteLength, 65536)),
+        new Uint8Array(fileData),
         {
           maxBytes: Math.max(fileData.byteLength, 65536),
           maxDimension: IMAGE_LIMITS.maxDimension,

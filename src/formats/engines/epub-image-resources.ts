@@ -38,8 +38,7 @@ export function createEpubImageResources(book: EpubResourceBook) {
         return image;
       }
       if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
-      const headerSlice = new Uint8Array(await blob.slice(0, 65536).arrayBuffer());
-      const header = validateRasterBytes(headerSlice, {
+      const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
         maxBytes: ZIP_LIMITS.entryBytes,
         maxDimension: IMAGE_LIMITS.maxDimension,
         maxPixels: IMAGE_LIMITS.maxPixels,

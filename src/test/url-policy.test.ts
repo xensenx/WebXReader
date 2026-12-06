@@ -4,8 +4,8 @@ import { createEpubImageResources } from '../formats/engines/epub-image-resource
 import { epubLinkPage } from '../formats/engines/epub-navigation';
 import type { EpubResourceBook } from '../formats/engines/EpubReader';
 
-const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
-const png = 'data:image/png;base64,iVBORw0KGgo=';
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/AwMDEwMDAAMYAAQMAA4d/nOIAAAAASUVORK5CYII=';
+const pngBytes = Uint8Array.from(atob(png.slice(png.indexOf(',') + 1)), (c) => c.charCodeAt(0));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -25,7 +25,8 @@ it.each([
 it('accepts a matching supported raster signature and a separately approved Blob URL', () => {
   const blob = 'blob:' + location.origin + '/image-id';
   expect(rasterDataUrl(png)).toBe(png);
-  expect(rasterDataUrl('data:IMAGE/PNG;base64,iVBORw0KGgo')).toBeTruthy();
+  expect(rasterDataUrl(png.replace('image/png', 'IMAGE/PNG'))).toBeTruthy();
+  expect(rasterDataUrl('data:image/png;base64,iVBORw0KGgo=')).toBeUndefined();
   expect(ownedImageBlobUrl(blob)).toBeUndefined();
   expect(ownedImageBlobUrl(blob, (candidate) => candidate === blob)).toBe(blob);
   expect(ownedImageBlobUrl('blob:https://other.test/image-id', () => true)).toBeUndefined();

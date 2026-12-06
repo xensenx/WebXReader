@@ -326,10 +326,9 @@ export async function extractCoverDataUrl(
     if (byteLength === 0 || byteLength > COVER_LIMITS.maxArchiveBytes) {
       return undefined;
     }
-    const headerBytes =
-      source instanceof Uint8Array
-        ? source.subarray(0, Math.min(source.byteLength, 65536))
-        : new Uint8Array(await source.slice(0, 65536).arrayBuffer());
+    const headerBytes = source instanceof Uint8Array
+      ? source
+      : new Uint8Array(await source.arrayBuffer());
     const header = validateRasterBytes(headerBytes, {
       maxBytes: COVER_LIMITS.maxArchiveBytes,
       maxDimension: COVER_LIMITS.maxDimension,

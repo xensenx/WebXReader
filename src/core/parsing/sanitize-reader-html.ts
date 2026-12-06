@@ -16,7 +16,7 @@ export interface SanitizeReaderHtmlOptions {
 }
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
-const MAX_SVG_BYTES = 2 * 1024 * 1024;
+export const MAX_SVG_BYTES = 2 * 1024 * 1024;
 const MAX_SVG_ELEMENTS = 10_000;
 const MAX_SVG_DEPTH = 64;
 const SVG_ALLOWED_TAGS = [

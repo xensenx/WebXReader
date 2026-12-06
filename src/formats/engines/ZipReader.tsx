@@ -28,6 +28,7 @@ import {
   ZIP_LIMITS,
 } from '../../core/parsing/zip-budget';
 import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-raster';
+import { ActiveImageBudget } from '../../core/security/active-image-budget';
 import type { ParserBudget } from '../../core/security/resource-budget';
 import {
   Folder,
@@ -206,6 +207,7 @@ export const ArchiveReader = memo(function ArchiveReader({
 
   // Blob URLs for image collection caching and revocation
   const activeBlobUrlsRef = useRef<Map<string, string>>(new Map());
+  const decodedImagesRef = useRef(new ActiveImageBudget<string>());
   const blobGenerationRef = useRef(0);
   const pendingBlobUrlsRef = useRef<Map<string, Promise<string | undefined>>>(new Map());
   const archiveBudgetRef = useRef<ParserBudget | undefined>(undefined);
@@ -229,6 +231,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       }
     });
     activeBlobUrlsRef.current.clear();
+    decodedImagesRef.current.clear();
   };
 
   const showToast = (msg: string) => {
@@ -570,17 +573,34 @@ export const ArchiveReader = memo(function ArchiveReader({
       const load = (async () => { try {
         const blob = await archiveSession.getEntryBlob(entry.path);
         if (generation !== blobGenerationRef.current) return undefined;
-        const headerSlice = new Uint8Array(await blob.slice(0, 65536).arrayBuffer());
-        const header = validateRasterBytes(headerSlice, {
+        if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
+        const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
           maxBytes: ZIP_LIMITS.entryBytes,
           maxDimension: IMAGE_LIMITS.maxDimension,
           maxPixels: IMAGE_LIMITS.maxPixels,
         });
-        if (!header || generation !== blobGenerationRef.current) return undefined;
+        if (!header || (blob.type && blob.type !== header.mime) || generation !== blobGenerationRef.current) return undefined;
+        if (!decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) {
+          if (!activeCollection || activeCollection.images[activeCollection.currentIndex]?.path !== entry.path) return undefined;
+          const distance = (path: string) => {
+            const index = activeCollection.images.findIndex((image) => image.path === path);
+            return index < 0 ? Infinity : Math.abs(index - activeCollection.currentIndex);
+          };
+          const stale = [...activeBlobUrlsRef.current.entries()].sort(([left], [right]) => distance(right) - distance(left));
+          for (const [path, oldUrl] of stale) {
+            if (path === entry.path) continue;
+            URL.revokeObjectURL(oldUrl);
+            activeBlobUrlsRef.current.delete(path);
+            decodedImagesRef.current.release(path);
+            if (decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) break;
+          }
+          if (!decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) return undefined;
+        }
         const url = URL.createObjectURL(blob);
         activeBlobUrlsRef.current.set(entry.path, url);
         return url;
       } catch {
+        if (!activeBlobUrlsRef.current.has(entry.path)) decodedImagesRef.current.release(entry.path);
         return undefined;
       } finally {
         pendingBlobUrlsRef.current.delete(entry.path);
@@ -588,7 +608,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       pendingBlobUrlsRef.current.set(entry.path, load);
       return load;
     },
-    [archiveSession]
+    [archiveSession, activeCollection]
   );
 
   useEffect(() => {
@@ -600,6 +620,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       if (!visiblePaths.has(path)) {
         URL.revokeObjectURL(url);
         activeBlobUrlsRef.current.delete(path);
+        decodedImagesRef.current.release(path);
       }
     }
   }, [activeCollection]);

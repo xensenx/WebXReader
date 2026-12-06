@@ -1,5 +1,6 @@
 ﻿import { ParserBudget, ParserResourceError } from '../security/resource-budget';
 import { bytesToBase64, ZIP_LIMITS } from './zip-budget';
+import { primaryAvifExtent } from './avif-metadata';
 
 const MEGABYTE = 1024 * 1024;
 
@@ -30,13 +31,15 @@ export interface RasterHeaderInfo {
   animatedPixels?: number;
 }
 
+/** Metadata walks are bounded independently of the encoded payload size. */
+export const IMAGE_METADATA_LIMITS = { jpegMarkers: 4096, animationBlocks: 65536 } as const;
+
 export interface RasterValidationOptions {
   maxBytes?: number;
   maxDimension?: number;
   maxPixels?: number;
   maxAnimatedFrames?: number;
   maxAnimatedPixels?: number;
-  requireDimensions?: boolean;
   budget?: ParserBudget;
 }
 
@@ -83,8 +86,11 @@ export function validateImageDimensionValues(
 }
 
 /**
- * Inspects binary signature and structural header dimensions for supported raster formats.
- * Returns null if the signature or parsed header structure is invalid/corrupted.
+ * Inspects structural metadata, never compressed pixels. Callers pass complete
+ * size-bounded bytes before browser decoding: a signature alone is insufficient.
+ * JPEG walks at most 4096 markers; PNG/GIF/WebP walk at most 65536 blocks;
+ * AVIF walks at most 4096 boxes. Browser decoder and GPU memory remain outside
+ * this structural inspection boundary.
  */
 export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null {
   if (!bytes || bytes.length < 3) return null;
@@ -99,7 +105,7 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
     let rawHeight: number | undefined;
     let steps = 0;
 
-    while (offset + 3 < bytes.length && steps++ < 4096) {
+    while (offset + 3 < bytes.length && steps++ < IMAGE_METADATA_LIMITS.jpegMarkers) {
       if (bytes[offset] !== 0xff) {
         offset++;
         continue;
@@ -109,10 +115,10 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
       const marker = bytes[offset++];
       if (marker === 0xd9 || marker === 0xda) break;
       if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
-      if (offset + 2 > bytes.length) break;
+      if (offset + 2 > bytes.length) return null;
       const segmentLength = view.getUint16(offset, false);
       if (segmentLength < 2) return null;
-      if (offset + segmentLength > bytes.length) break;
+      if (offset + segmentLength > bytes.length) return null;
 
       const payload = offset + 2;
       if (marker === 0xe1 && segmentLength >= 14 && readAscii(bytes, payload, payload + 6) === 'Exif\0\0') {
@@ -123,10 +129,10 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
             const be = bytes[tiffStart] === 0x4d && bytes[tiffStart + 1] === 0x4d;
             if (le || be) {
               const ifd0 = view.getUint32(tiffStart + 4, le);
-              if (tiffStart + ifd0 + 2 <= bytes.length) {
+              if (tiffStart + ifd0 + 2 <= offset + segmentLength) {
                 const count = Math.min(view.getUint16(tiffStart + ifd0, le), 128);
                 let entryOffset = tiffStart + ifd0 + 2;
-                for (let i = 0; i < count && entryOffset + 12 <= bytes.length; i++) {
+                for (let i = 0; i < count && entryOffset + 12 <= offset + segmentLength; i++) {
                   if (view.getUint16(entryOffset, le) === 0x0112) {
                     orientation = view.getUint16(entryOffset + 8, le);
                     break;
@@ -148,19 +154,19 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
         marker === 0xcd || marker === 0xce || marker === 0xcf;
       if (isSof) {
         if (segmentLength < 7 || payload + 6 > bytes.length) return null;
+        if (rawWidth !== undefined || rawHeight !== undefined) return null;
         rawHeight = view.getUint16(payload + 1, false);
         rawWidth = view.getUint16(payload + 3, false);
         if (rawWidth === 0 || rawHeight === 0) return null;
-        const transposed = orientation >= 5 && orientation <= 8;
-        return {
-          mime: 'image/jpeg',
-          width: transposed ? rawHeight : rawWidth,
-          height: transposed ? rawWidth : rawHeight,
-        };
       }
       offset += segmentLength;
     }
 
+    if (steps > IMAGE_METADATA_LIMITS.jpegMarkers && offset + 3 < bytes.length) return null;
+    if (rawWidth !== undefined && rawHeight !== undefined) {
+      const transposed = orientation >= 5 && orientation <= 8;
+      return { mime: 'image/jpeg', width: transposed ? rawHeight : rawWidth, height: transposed ? rawWidth : rawHeight };
+    }
     return { mime: 'image/jpeg' };
   }
 
@@ -180,6 +186,42 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
     if (width === 0 || height === 0 || !isValidPngBitDepth(colorType, bitDepth)) {
       return null;
     }
+    let offset = 8;
+    let steps = 0;
+    let declaredFrames: number | undefined;
+    let frames = 0;
+    let animatedPixels = 0;
+    let complete = false;
+    while (offset + 12 <= bytes.length && steps++ < IMAGE_METADATA_LIMITS.animationBlocks) {
+      const length = view.getUint32(offset, false);
+      const type = readAscii(bytes, offset + 4, offset + 8);
+      if (length > bytes.length - offset - 12) return null;
+      const body = offset + 8;
+      if (type === 'acTL') {
+        if (declaredFrames !== undefined || length !== 8) return null;
+        declaredFrames = view.getUint32(body, false);
+        if (!declaredFrames) return null;
+      } else if (type === 'fcTL') {
+        if (declaredFrames === undefined || length !== 26) return null;
+        const fw = view.getUint32(body + 4, false);
+        const fh = view.getUint32(body + 8, false);
+        const x = view.getUint32(body + 12, false);
+        const y = view.getUint32(body + 16, false);
+        if (!fw || !fh || fw > width || fh > height || x > width - fw || y > height - fh) return null;
+        frames++;
+        animatedPixels += fw * fh;
+        if (!Number.isSafeInteger(animatedPixels)) return null;
+      } else if (type === 'IEND') {
+        if (length !== 0) return null;
+        complete = true;
+        break;
+      }
+      offset += length + 12;
+    }
+    if (declaredFrames !== undefined) {
+      if (!complete || frames !== declaredFrames || steps >= IMAGE_METADATA_LIMITS.animationBlocks) return null;
+      return { mime: 'image/png', width, height, frames, animatedPixels };
+    }
     return { mime: 'image/png', width, height };
   }
 
@@ -193,31 +235,35 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
 
     let frames = 0;
     let animatedPixels = 0;
+    let complete = false;
     if (bytes.length >= 13) {
       const packed = bytes[10];
       const gctSize = packed & 0x80 ? 3 * (1 << ((packed & 0x07) + 1)) : 0;
       let offset = 13 + gctSize;
-      const maxSteps = 8192;
+      const maxSteps = IMAGE_METADATA_LIMITS.animationBlocks;
       let steps = 0;
       while (offset < bytes.length && steps++ < maxSteps) {
         const block = bytes[offset++];
-        if (block === 0x3b) break; // trailer
+        if (block === 0x3b) { complete = true; break; } // trailer
         if (block === 0x2c) {
           if (offset + 9 > bytes.length) break;
           const fw = view.getUint16(offset + 4, true);
           const fh = view.getUint16(offset + 6, true);
           const lctPacked = bytes[offset + 8];
           const lctSize = lctPacked & 0x80 ? 3 * (1 << ((lctPacked & 0x07) + 1)) : 0;
-          if (fw === 0 || fh === 0) return null;
+          if (fw === 0 || fh === 0 || view.getUint16(offset, true) + fw > width ||
+              view.getUint16(offset + 2, true) + fh > height) return null;
           frames++;
           animatedPixels += fw * fh;
           if (frames > IMAGE_LIMITS.maxAnimatedFrames || animatedPixels > IMAGE_LIMITS.maxAnimatedPixels) {
             break;
           }
+          if (offset + 9 + lctSize + 1 > bytes.length) return null;
           offset += 9 + lctSize + 1; // descriptor + LCT + LZW min code size
           while (offset < bytes.length && steps++ < maxSteps) {
             const subLen = bytes[offset++];
             if (subLen === 0) break;
+            if (offset + subLen > bytes.length) return null;
             offset += subLen;
           }
         } else if (block === 0x21) {
@@ -226,14 +272,16 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
           while (offset < bytes.length && steps++ < maxSteps) {
             const subLen = bytes[offset++];
             if (subLen === 0) break;
+            if (offset + subLen > bytes.length) return null;
             offset += subLen;
           }
         } else {
-          break;
+          return null;
         }
       }
     }
 
+    if (!complete) return null;
     return {
       mime: 'image/gif',
       width,
@@ -264,24 +312,31 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
       return { mime: 'image/webp', width, height };
     }
     if (chunk === 'VP8X') {
-      if (bytes.length < 30) return null;
+      if (bytes.length < 30 || view.getUint32(16, true) !== 10) return null;
       const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
       const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
       if (width === 0 || height === 0) return null;
       let frames = 1;
       let animatedPixels = width * height;
       if ((bytes[20] & 0x02) !== 0) {
+        const riffEnd = 8 + view.getUint32(4, true);
+        if (riffEnd > bytes.length || riffEnd < 30) return null;
         let pos = 12 + 8 + view.getUint32(16, true);
         if (pos % 2 === 1) pos++;
         frames = 0;
         animatedPixels = 0;
         let steps = 0;
-        while (pos + 8 <= bytes.length && steps++ < 4096) {
+        while (pos + 8 <= riffEnd && steps++ < IMAGE_METADATA_LIMITS.animationBlocks) {
           const cid = readAscii(bytes, pos, pos + 4);
           const clen = view.getUint32(pos + 4, true);
-          if (cid === 'ANMF' && pos + 24 <= bytes.length) {
-            const fw = 1 + (bytes[pos + 20] | (bytes[pos + 21] << 8) | (bytes[pos + 22] << 16));
-            const fh = 1 + (bytes[pos + 23] | (bytes[pos + 24] << 8) | (bytes[pos + 25] << 16));
+          if (clen > riffEnd - pos - 8) return null;
+          if (cid === 'ANMF') {
+            if (clen < 16 || pos + 24 > riffEnd) return null;
+            const x = 2 * (bytes[pos + 8] | (bytes[pos + 9] << 8) | (bytes[pos + 10] << 16));
+            const y = 2 * (bytes[pos + 11] | (bytes[pos + 12] << 8) | (bytes[pos + 13] << 16));
+            const fw = 1 + (bytes[pos + 14] | (bytes[pos + 15] << 8) | (bytes[pos + 16] << 16));
+            const fh = 1 + (bytes[pos + 17] | (bytes[pos + 18] << 8) | (bytes[pos + 19] << 16));
+            if (fw > width || fh > height || x > width - fw || y > height - fh) return null;
             frames++;
             animatedPixels += fw * fh;
             if (frames > IMAGE_LIMITS.maxAnimatedFrames || animatedPixels > IMAGE_LIMITS.maxAnimatedPixels) {
@@ -289,75 +344,33 @@ export function inspectRasterHeader(bytes: Uint8Array): RasterHeaderInfo | null 
             }
           }
           const step = 8 + clen + (clen % 2);
-          if (step <= 8) break;
+          if (step > riffEnd - pos) return null;
           pos += step;
         }
+        if (pos !== riffEnd || frames === 0 || steps >= IMAGE_METADATA_LIMITS.animationBlocks) return null;
       }
       return { mime: 'image/webp', width, height, frames: frames || 1, animatedPixels: animatedPixels || width * height };
     }
     return null;
   }
 
-  // AVIF (ISO-BMFF ftyp box + optional ispe dimension box)
+  // AVIF: require an unambiguous primary-item extent. Sequence brands require
+  // timeline accounting that this parser cannot establish, so they are omitted.
   if (bytes.length >= 16 && readAscii(bytes, 4, 8) === 'ftyp') {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const ftypSize = view.getUint32(0, false);
-    if (ftypSize < 16 || ftypSize > Math.max(bytes.length, 64)) return null;
-    const majorBrand = readAscii(bytes, 8, 12);
-    let isAvif = majorBrand === 'avif' || majorBrand === 'avis';
-    const brandEnd = Math.min(bytes.length, ftypSize);
-    for (let pos = 16; pos + 4 <= brandEnd; pos += 4) {
-      const compat = readAscii(bytes, pos, pos + 4);
-      if (compat === 'avif' || compat === 'avis') {
-        isAvif = true;
-        break;
-      }
+    if (ftypSize < 16 || ftypSize > bytes.length || ftypSize % 4 !== 0) return null;
+    let isAvif = false;
+    let sequence = false;
+    for (let pos = 8; pos + 4 <= ftypSize; pos += 4) {
+      if (pos === 12) continue; // minor version, not a brand
+      const brand = readAscii(bytes, pos, pos + 4);
+      if (brand === 'avif') isAvif = true;
+      if (brand === 'avis') sequence = true;
     }
-    if (!isAvif) return null;
-
-    // Locate optional `ispe` box inside meta -> iprp -> ipco within the header prefix.
-    const scanLimit = Math.min(bytes.length, 65536);
-    const scanBoxes = (start: number, end: number, depth: number): { width: number; height: number } | undefined => {
-      if (depth > 5) return undefined;
-      let pos = start;
-      let count = 0;
-      while (pos + 8 <= end && count++ < 128) {
-        let size = view.getUint32(pos, false);
-        const type = readAscii(bytes, pos + 4, pos + 8);
-        let headerLen = 8;
-        if (size === 1 && pos + 16 <= end) {
-          const hi = view.getUint32(pos + 8, false);
-          const lo = view.getUint32(pos + 12, false);
-          size = hi * 0x100000000 + lo;
-          headerLen = 16;
-        } else if (size === 0) {
-          size = end - pos;
-        }
-        if (!Number.isSafeInteger(size) || size < headerLen || pos + size > end) break;
-        const bodyStart = pos + headerLen;
-        if (type === 'ispe' && size >= headerLen + 12) {
-          const width = view.getUint32(bodyStart + 4, false);
-          const height = view.getUint32(bodyStart + 8, false);
-          return { width, height };
-        }
-        if (type === 'meta' && size >= headerLen + 4) {
-          const hit = scanBoxes(bodyStart + 4, pos + size, depth + 1);
-          if (hit) return hit;
-        } else if (type === 'iprp' || type === 'ipco') {
-          const hit = scanBoxes(bodyStart, pos + size, depth + 1);
-          if (hit) return hit;
-        }
-        pos += size;
-      }
-      return undefined;
-    };
-
-    const dims = scanBoxes(0, scanLimit, 0);
-    if (dims) {
-      if (dims.width === 0 || dims.height === 0) return null;
-      return { mime: 'image/avif', width: dims.width, height: dims.height };
-    }
-    return { mime: 'image/avif' };
+    if (!isAvif || sequence) return null;
+    const extent = primaryAvifExtent(bytes);
+    return extent ? { mime: 'image/avif', ...extent } : null;
   }
 
   // BMP (require DIB header)
@@ -402,7 +415,7 @@ export function validateRasterBytes(
   const header = inspectRasterHeader(bytes);
   if (!header) return undefined;
 
-  if (options.requireDimensions && (header.width === undefined || header.height === undefined) && header.mime !== 'image/avif') {
+  if (header.width === undefined || header.height === undefined) {
     return undefined;
   }
 

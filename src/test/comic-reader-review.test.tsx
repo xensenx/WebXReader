@@ -128,6 +128,29 @@ describe('comic review regressions', () => {
     expect(ref.current!.getCurrentPage()).toBe(2);
   });
 
+  it('caps simultaneous decoded comic pages before creating their Blob URLs', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/AwMDEwMDAAMYAAQMAA4d/nOIAAAAASUVORK5CYII=', 'base64');
+    const zip = new JSZip();
+    for (let page = 1; page <= 5; page++) zip.file(`${page}.png`, png);
+    const createObjectURL = vi.fn(() => 'blob:http://localhost:3000/page');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    const ref = React.createRef<CbzReaderHandle>();
+    const { unmount } = render(<CbzReader ref={ref} fileData={await zip.generateAsync({ type: 'arraybuffer' })}
+      readingMode="vertical" maxActiveDecodedBytes={16} onProgressUpdate={vi.fn()} />);
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    act(() => ref.current!.goToPage(5));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+  });
+
   it('delegates spread jumps and retains the child page when switching to scroll', async () => {
     const zip = new JSZip();
     for (let i = 1; i <= 8; i++) zip.file(`${i}.jpg`, 'image');

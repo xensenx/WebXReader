@@ -181,7 +181,7 @@ describe('Reader chapter HTML security', () => {
         .bg-1 { background-image: url('https://attacker.com/track.png'); }
         .bg-2 { background-image: url("http://attacker.com/leak.jpg"); }
         .bg-3 { background-image: url(//attacker.com/proto.png); }
-        .bg-safe-data { background-image: url(data:image/png;base64,iVBORw0KGgo=); }
+        .bg-safe-data { background-image: url(${raster}); }
         .bg-safe-blob { background-image: url('blob:http://localhost:5173/123'); }
       `;
       const sanitized = sanitizeBookCss(maliciousCss);
@@ -189,7 +189,7 @@ describe('Reader chapter HTML security', () => {
       expect(sanitized).not.toContain('https://attacker.com');
       expect(sanitized).not.toContain('http://attacker.com');
       expect(sanitized).not.toContain('//attacker.com');
-      expect(sanitized).toContain('data:image/png;base64,iVBORw0KGgo=');
+      expect(sanitized).toContain(raster);
       expect(sanitized).not.toContain('blob:http://localhost:5173/123');
     });
 

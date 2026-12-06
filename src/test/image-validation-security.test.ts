@@ -29,7 +29,7 @@ const VALID_PNG = Uint8Array.from(
 );
 
 function buildPngHeader(width: number, height: number, bitDepth = 8, colorType = 6): Uint8Array {
-  const bytes = new Uint8Array(29);
+  const bytes = new Uint8Array(33);
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
   const view = new DataView(bytes.buffer);
   view.setUint32(8, 13, false); // IHDR length
@@ -86,7 +86,7 @@ function buildBmp(width: number, height: number): Uint8Array {
   return bytes;
 }
 
-function buildMinimalAvif(width: number, height: number): Uint8Array {
+function buildMinimalAvif(width: number, height: number, decoy?: { width: number; height: number }): Uint8Array {
   const ftyp = Uint8Array.from([
     0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, // ftyp
     0x61, 0x76, 0x69, 0x66, // avif
@@ -100,20 +100,37 @@ function buildMinimalAvif(width: number, height: number): Uint8Array {
   iv.setUint32(12, width, false);
   iv.setUint32(16, height, false);
 
-  const ipco = new Uint8Array(8 + ispe.length);
+  const firstIspe = decoy ? new Uint8Array(ispe) : undefined;
+  if (firstIspe && decoy) {
+    const firstView = new DataView(firstIspe.buffer);
+    firstView.setUint32(12, decoy.width, false);
+    firstView.setUint32(16, decoy.height, false);
+  }
+  const ipco = new Uint8Array(8 + ispe.length + (firstIspe?.length ?? 0));
   new DataView(ipco.buffer).setUint32(0, ipco.length, false);
   ipco.set(new TextEncoder().encode('ipco'), 4);
-  ipco.set(ispe, 8);
+  if (firstIspe) ipco.set(firstIspe, 8);
+  ipco.set(ispe, 8 + (firstIspe?.length ?? 0));
 
   const iprp = new Uint8Array(8 + ipco.length);
   new DataView(iprp.buffer).setUint32(0, iprp.length, false);
   iprp.set(new TextEncoder().encode('iprp'), 4);
   iprp.set(ipco, 8);
 
-  const meta = new Uint8Array(12 + iprp.length);
+  const pitm = Uint8Array.from([0, 0, 0, 14, 0x70, 0x69, 0x74, 0x6d, 0, 0, 0, 0, 0, 1]);
+  const ipma = Uint8Array.from([0, 0, 0, 17, 0x69, 0x70, 0x6d, 0x61, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1]);
+  // The ipma box includes one primary-item association with property index 1.
+  new DataView(ipma.buffer).setUint32(0, ipma.length, false);
+  if (decoy) ipma[ipma.length - 1] = 2;
+  const iprpWithAssociation = new Uint8Array(iprp.length + ipma.length);
+  iprpWithAssociation.set(iprp);
+  iprpWithAssociation.set(ipma, iprp.length);
+  new DataView(iprpWithAssociation.buffer).setUint32(0, iprpWithAssociation.length, false);
+  const meta = new Uint8Array(12 + pitm.length + iprpWithAssociation.length);
   new DataView(meta.buffer).setUint32(0, meta.length, false);
   meta.set(new TextEncoder().encode('meta'), 4);
-  meta.set(iprp, 12);
+  meta.set(pitm, 12);
+  meta.set(iprpWithAssociation, 12 + pitm.length);
 
   const out = new Uint8Array(ftyp.length + meta.length);
   out.set(ftyp, 0);
@@ -145,6 +162,18 @@ describe('Batch 03C: Shared image validation policy', () => {
       width: 800,
       height: 600,
     });
+    expect(inspectRasterHeader(buildMinimalAvif(800, 600, { width: 20_000, height: 20_000 }))).toEqual({
+      mime: 'image/avif', width: 800, height: 600,
+    });
+    const malformedAvif = buildMinimalAvif(800, 600);
+    new DataView(malformedAvif.buffer).setUint32(20, malformedAvif.length + 1, false);
+    expect(validateRasterBytes(malformedAvif)).toBeUndefined();
+    const unassociatedAvif = buildMinimalAvif(800, 600);
+    unassociatedAvif[unassociatedAvif.length - 1] = 0;
+    expect(validateRasterBytes(unassociatedAvif)).toBeUndefined();
+    const sequenceAvif = buildMinimalAvif(800, 600);
+    sequenceAvif.set(new TextEncoder().encode('avis'), 8);
+    expect(validateRasterBytes(sequenceAvif)).toBeUndefined();
   });
 
   it('rejects malformed signatures, header bombs, pixel overflows, and multi-frame bombs', () => {

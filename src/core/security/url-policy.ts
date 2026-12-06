@@ -1,4 +1,4 @@
-import { IMAGE_LIMITS, inspectRasterHeader, validateImageDimensionValues } from '../parsing/embedded-raster';
+import { IMAGE_LIMITS, validateRasterBytes } from '../parsing/embedded-raster';
 
 export type OwnsImageUrl = (url: string) => boolean;
 
@@ -95,7 +95,7 @@ export function rasterDataUrl(
   input: string,
   options?: { maxDimension?: number; maxPixels?: number; maxBytes?: number },
 ): string | undefined {
-  const match = /^data:(image\/(?:png|jpeg|gif|webp|bmp|avif));base64,/i.exec(input);
+  const match = /^data:(image\/(?:png|jpe?g|gif|webp|bmp|avif));base64,/i.exec(input);
   if (!match) return undefined;
   const payloadStart = match[0].length;
   const payloadLength = input.length - payloadStart;
@@ -110,26 +110,17 @@ export function rasterDataUrl(
   const maxBytes = options?.maxBytes ?? IMAGE_LIMITS.maxEmbeddedBytes;
   if (Math.floor((payloadLength * 3) / 4) > maxBytes) return undefined;
   try {
-    const encodedSlice =
-      payloadLength <= 128
-        ? input.slice(payloadStart)
-        : input.slice(payloadStart, payloadStart + 128);
-    const prefix = atob(encodedSlice);
-    const bytes = Uint8Array.from(prefix, (character) => character.charCodeAt(0));
-    const header = inspectRasterHeader(bytes);
-    if (!header || header.mime !== match[1].toLowerCase()) return undefined;
-    if (header.width !== undefined && header.height !== undefined) {
-      if (
-        !validateImageDimensionValues(
-          header.width,
-          header.height,
-          options?.maxDimension ?? IMAGE_LIMITS.maxDimension,
-          options?.maxPixels ?? IMAGE_LIMITS.maxPixels,
-        )
-      ) {
-        return undefined;
-      }
-    }
+    // The encoded size is bounded above; inspect the complete structure so a
+    // late JPEG SOF or animation frame cannot evade validation.
+    const decoded = atob(input.slice(payloadStart));
+    const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+    const header = validateRasterBytes(bytes, {
+      maxBytes,
+      maxDimension: options?.maxDimension ?? IMAGE_LIMITS.maxDimension,
+      maxPixels: options?.maxPixels ?? IMAGE_LIMITS.maxPixels,
+    });
+    const declaredMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    if (!header || header.mime !== declaredMime) return undefined;
     return input;
   } catch {
     return undefined;

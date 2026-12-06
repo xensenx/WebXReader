@@ -281,7 +281,6 @@ function decodeValidatedFb2Image(
     maxBytes: limits.maxBytes,
     maxDimension: limits.maxDimension,
     maxPixels: limits.maxPixels,
-    requireDimensions: true,
   });
   if (!header) return undefined;
   if (normalizedDeclared && normalizedDeclared !== header.mime && normalizedDeclared !== 'image/x-png') {

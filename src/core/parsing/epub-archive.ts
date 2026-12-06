@@ -31,6 +31,7 @@ const EPUB_MIME_TYPES: Record<string, string> = {
   gif: 'image/gif',
   webp: 'image/webp',
   avif: 'image/avif',
+  bmp: 'image/bmp',
   woff: 'font/woff',
   woff2: 'font/woff2',
   ttf: 'font/ttf',

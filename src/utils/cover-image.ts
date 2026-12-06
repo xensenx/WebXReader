@@ -58,8 +58,7 @@ async function optimizeImage(blob: Blob): Promise<Omit<CoverImageResult, 'isRemo
     }
     decodeBlob = new Blob([safeSvg], { type: 'image/svg+xml' });
   } else {
-    const headerSlice = new Uint8Array(await blob.slice(0, 65536).arrayBuffer());
-    const header = validateRasterBytes(headerSlice, {
+    const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
       maxBytes: MAX_COVER_FILE_SIZE,
       maxDimension: COVER_LIMITS.maxDimension,
       maxPixels: MAX_COVER_PIXELS,

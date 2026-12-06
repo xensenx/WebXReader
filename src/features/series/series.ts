@@ -1,4 +1,7 @@
 import type { BookSeries, ReadingStatus } from '../../types/book';
+import { getStoredBookCover } from '../../assets/covers/default-book-cover';
+import { COVER_LIMITS } from '../../core/parsing/embedded-raster';
+import { rasterDataUrl } from '../../core/security/url-policy';
 
 export interface SeriesBookProgress {
   readingStatus: ReadingStatus;
@@ -17,6 +20,18 @@ export function getSeriesPath(seriesId: string): string {
 const DANGEROUS_SERIES_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SERIES_ID_LENGTH = 256;
 const MAX_SERIES_BOOKS = 1000;
+
+/** Covers are local, validated data URLs; invalid optional artwork is omitted. */
+export function validSeriesCover(value: unknown): string | undefined {
+  const cover = typeof value === 'string' ? value.trim() : '';
+  if (!cover || cover.length > 8 * 1024 * 1024 || getStoredBookCover(cover) !== cover) return undefined;
+  if (cover.startsWith('data:image/svg+xml;base64,')) return cover;
+  return rasterDataUrl(cover, {
+    maxBytes: COVER_LIMITS.maxUploadBytes,
+    maxDimension: COVER_LIMITS.maxDimension,
+    maxPixels: COVER_LIMITS.maxPixels,
+  });
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -40,11 +55,8 @@ function getSeriesMetadata(input: Record<string, unknown>) {
     const tags = [...new Set(text.split(',').map((tag) => tag.trim()).filter(Boolean))].slice(0, 100);
     if (tags.length) metadata.tags = tags;
   }
-  const trimmedCover = typeof rawCover === 'string' ? rawCover.trim() : '';
-  if (trimmedCover && trimmedCover.length <= 8 * 1024 * 1024 &&
-      /^data:image\/(?:webp|png|jpeg);base64,[a-z0-9+/]+={0,2}$/i.test(trimmedCover)) {
-    metadata.coverImage = trimmedCover;
-  }
+  const cover = validSeriesCover(rawCover);
+  if (cover) metadata.coverImage = cover;
   return metadata;
 }
 
