@@ -3,7 +3,7 @@
  * Provides functions to export/restore backups and download original book files.
  */
 
-import { exportBackupStream, restoreBackup, getBook, getStoredBookContent } from '../../core/storage/database';
+import { backupExportMissingContentCount, exportBackupStream, restoreBackup, getBook, getStoredBookContent, listBooks, type BackupRestoreResult } from '../../core/storage/database';
 import { MAX_JSON_BACKUP_BYTES } from '../../core/storage/storage-limits';
 import type { BackupData } from '../../types/book';
 import { getFormatMimeType } from '../../formats';
@@ -25,10 +25,11 @@ function downloadBlob(blob: Blob, filename: string): void {
 /**
  * Exports entire library metadata, bookmarks, annotations, progress and settings to a JSON file.
  */
-export async function downloadLibraryBackup(): Promise<void> {
-  const stream = await exportBackupStream();
+export async function downloadLibraryBackup(mode: 'full' | 'metadata-only' = 'full'): Promise<{ missingContent: number }> {
+  const missingContent = mode === 'metadata-only' ? (await listBooks()).length : await backupExportMissingContentCount();
+  const stream = await exportBackupStream(mode);
   const dateStr = new Date().toISOString().split('T')[0];
-  const filename = `webxreader-backup-${dateStr}.json`;
+  const filename = `webxreader-${mode === 'metadata-only' ? 'reading-data' : 'backup'}-${dateStr}.json`;
   const savePicker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{ createWritable: () => Promise<WritableStream<Uint8Array>> }> }).showSaveFilePicker;
   if (savePicker) {
     const handle = await savePicker.call(window, { suggestedName: filename });
@@ -36,12 +37,13 @@ export async function downloadLibraryBackup(): Promise<void> {
   } else {
     downloadBlob(await new Response(stream, { headers: { 'content-type': 'application/json' } }).blob(), filename);
   }
+  return { missingContent };
 }
 
 /**
  * Restores a library from a JSON backup file.
  */
-export async function restoreLibraryBackup(file: File): Promise<{ booksRestored: number; errors: string[] }> {
+export async function restoreLibraryBackup(file: File): Promise<BackupRestoreResult> {
   if (file.size > MAX_JSON_BACKUP_BYTES) throw new Error('Backup exceeds the 100 MB limit.');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

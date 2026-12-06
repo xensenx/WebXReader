@@ -23,7 +23,7 @@ import {
   saveSeries,
   saveSettings,
 } from '../core/storage/database';
-import { BACKUP_LIMITS } from '../core/storage/backup-validation';
+import { BACKUP_LIMITS, assertBackupJsonSize } from '../core/storage/backup-validation';
 import { restoreLibraryBackup } from '../features/export/backup-service';
 import { DEFAULT_SETTINGS, type BackupData, type Book, type Chapter } from '../types/book';
 
@@ -102,6 +102,13 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
     vi.restoreAllMocks();
     await clearDatabase();
     await clearSettings();
+  });
+
+  it('counts serialized UTF-8 bytes including JSON escapes', () => {
+    const json = JSON.stringify({ title: '雪', note: '\n' });
+    const bytes = new TextEncoder().encode(json).byteLength;
+    expect(() => assertBackupJsonSize(json, bytes)).not.toThrow();
+    expect(() => assertBackupJsonSize(json, bytes - 1)).toThrow(/JSON limit/);
   });
 
   it('rejects malformed envelopes and unsupported or future backup versions', async () => {
@@ -434,6 +441,7 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
     }));
 
     expect(result.booksRestored).toBe(3);
+    expect(result.invalidOptionalMetadata).toBeGreaterThan(0);
     expect((await getBook('remote-cover'))?.coverImage).toBeUndefined();
     expect((await getBook('remote-cover'))?.originalCoverImage).toBeUndefined();
     expect((await getBook('bad-svg-cover'))?.coverImage).toBeUndefined();
@@ -578,6 +586,8 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
     }));
 
     expect(result.booksRestored).toBe(1);
+    expect(result.duplicateBooks).toBe(1);
+    expect(result.conflictingRecords).toBe(1);
     const restoredBook = await getBook('dup-book');
     expect(restoredBook?.title).toBe('First Copy');
     expect(restoredBook?.userRating).toBeNull();
@@ -626,6 +636,73 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
     const books = await listBooks();
     expect(books.map((b) => b.id)).toEqual(['existing-book']);
     expect((await getSettings())?.libraryName).toBe('Untouched Library');
+  });
+
+  it('preserves existing globally keyed notes when incoming identifiers collide', async () => {
+    await addBook(createBook({ id: 'local', contentHash: 'local-hash' }));
+    const localBookmark = {
+      id: 'shared-bookmark', bookId: 'local', chapterId: 'one', position: 0.2,
+      selectedText: 'local quote', label: 'local', createdAt: 1,
+    };
+    const localAnnotation = {
+      id: 'shared-annotation', bookId: 'local', chapterId: 'one', startOffset: 0,
+      endOffset: 4, selectedText: 'local', note: 'keep me', highlightColor: 'yellow' as const,
+      contextBefore: '', contextAfter: '', createdAt: 1, updatedAt: 1,
+    };
+    await saveBookmark(localBookmark);
+    await saveAnnotation(localAnnotation);
+    const result = await restoreBackup(createValidEnvelope({
+      books: [createBook({ id: 'incoming', contentHash: 'incoming-hash' })],
+      contents: [{ bookId: 'incoming', format: 'epub', originalFileBase64: 'UEsDBA==' }],
+      bookmarks: [{ ...localBookmark, bookId: 'incoming', label: 'incoming' }],
+      annotations: [{ ...localAnnotation, bookId: 'incoming', note: 'incoming' }],
+    }));
+    expect(result.booksRestored).toBe(1);
+    expect(result.conflictingRecords).toBe(2);
+    expect(result.bookmarksRestored).toBe(0);
+    expect(result.annotationsRestored).toBe(0);
+    expect(await listBookmarks('local')).toEqual([localBookmark]);
+    expect(await listAnnotations('local')).toEqual([localAnnotation]);
+    expect(await listBookmarks('incoming')).toEqual([]);
+    expect(await listAnnotations('incoming')).toEqual([]);
+  });
+
+  it('reports a contentless version 2 book as metadata only', async () => {
+    const result = await restoreBackup(createValidEnvelope({
+      books: [createBook({ id: 'metadata', contentHash: 'metadata-hash' })],
+      contents: [],
+    }));
+    expect(result.booksRestored).toBe(1);
+    expect(result.missingContent).toBe(1);
+    expect(result.errors).toContain('Backup does not contain content for "Backup Validation Book"');
+    expect(await getBook('metadata')).toBeDefined();
+    expect(await getBookContent('metadata')).toBeUndefined();
+  });
+
+  it('reports partial success when preferences cannot be persisted after the library commits', async () => {
+    const request = indexedDB.open('webxreader', 3);
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const prototype = Object.getPrototypeOf(db) as IDBDatabase;
+    const originalTransaction = prototype.transaction;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    vi.spyOn(prototype, 'transaction').mockImplementation(function (this: IDBDatabase, storeNames, mode, options) {
+      if (storeNames === 'settings' && mode === 'readwrite') throw new Error('quota');
+      return originalTransaction.call(this, storeNames, mode, options);
+    });
+    try {
+      const result = await restoreBackup(createValidEnvelope({
+        books: [createBook({ id: 'committed', contentHash: 'committed-hash' })],
+        contents: [{ bookId: 'committed', format: 'epub', originalFileBase64: 'UEsDBA==' }],
+      }));
+      expect(result.booksRestored).toBe(1);
+      expect(result.preferencesFailed).toBe(true);
+      expect(await getBook('committed')).toBeDefined();
+    } finally {
+      db.close();
+    }
   });
 
   it('rolls back cleanly on library limit failure without mutating existing books or settings, then allows a smaller restore', async () => {

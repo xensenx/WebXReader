@@ -39,11 +39,11 @@ import { MAX_JSON_BACKUP_BYTES, normalizeStorageLimit } from './storage-limits';
 export const BACKUP_LIMITS = {
   maxJsonBytes: MAX_JSON_BACKUP_BYTES,
   maxDecodedBytes: MAX_JSON_BACKUP_BYTES,
-  maxBooks: 1000,
-  maxContents: 1000,
-  maxProgress: 1000,
-  maxBookSettings: 1000,
-  maxSeries: 1000,
+  maxBooks: 10_000,
+  maxContents: 10_000,
+  maxProgress: 10_000,
+  maxBookSettings: 10_000,
+  maxSeries: 10_000,
   maxBookmarks: 100_000,
   maxAnnotations: 100_000,
   maxTocDepth: 32,
@@ -61,6 +61,51 @@ export const BACKUP_LIMITS = {
   maxIdentifiersPerBook: 50,
   maxCoverBytes: COVER_LIMITS.maxUploadBytes,
 } as const;
+
+/** The JSON file ceiling applies to UTF-8 bytes, including base64 and escaping. */
+export function assertBackupJsonSize(json: string, maxBytes = BACKUP_LIMITS.maxJsonBytes): void {
+  let bytes = 0;
+  for (let index = 0; index < json.length; index++) {
+    const code = json.charCodeAt(index);
+    if (code < 0x80) bytes++;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < json.length &&
+      json.charCodeAt(index + 1) >= 0xdc00 && json.charCodeAt(index + 1) <= 0xdfff) {
+      bytes += 4;
+      index++;
+    } else bytes += 3;
+    if (bytes > maxBytes) throw new Error('Backup exceeds the 100 MB JSON limit. Export books individually.');
+  }
+}
+
+export function assertBackupRecordCounts(backup: BackupData): void {
+  validateBackupEnvelope(backup);
+}
+
+/** Preflight exported content without decoding the original document again. */
+export function validateExportContentStructure(
+  candidate: unknown,
+  chapterCountState: { count: number; maxTotal: number },
+): void {
+  if (!isPlainObject(candidate)) throw new Error('Invalid content payload in backup');
+  const bookId = readOwn(candidate, 'bookId');
+  const format = readOwn(candidate, 'format');
+  const rawText = readOwn(candidate, 'rawText');
+  const chapters = readOwn(candidate, 'chapters');
+  const base64 = readOwn(candidate, 'originalFileBase64');
+  if (typeof bookId !== 'string' || !bookId || bookId.length > BACKUP_LIMITS.maxIdLength ||
+    !isBookFormat(format) || (rawText !== undefined && typeof rawText !== 'string') ||
+    (base64 !== undefined && (typeof base64 !== 'string' || base64.length % 4 !== 0 || !/^[a-z\d+/]*={0,2}$/i.test(base64)))) {
+    throw new Error('Invalid content payload in backup');
+  }
+  if (chapters !== undefined) {
+    const checked = validateChapterTree(chapters, {
+      format, maxNodes: BACKUP_LIMITS.maxChaptersPerBook, countState: chapterCountState,
+    });
+    if (checked.status === 'malformed') throw new Error('Invalid content payload in backup');
+    if (checked.status === 'limit-exceeded') throw new Error(checked.reason);
+  }
+}
 
 export const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -496,6 +541,7 @@ export function validateBackupEnvelope(value: unknown): BackupData {
     throw new Error('Invalid or unsupported backup format');
   }
   const version = readOwn(value, 'version');
+  const contentMode = readOwn(value, 'contentMode');
   const exportedAt = readOwn(value, 'exportedAt');
   const appVersion = readOwn(value, 'appVersion');
   const books = readOwn(value, 'books');
@@ -509,6 +555,7 @@ export function validateBackupEnvelope(value: unknown): BackupData {
 
   if (
     (version !== 1 && version !== 2) ||
+    (contentMode !== undefined && contentMode !== 'complete' && contentMode !== 'partial' && contentMode !== 'metadata-only') ||
     !isNonNegativeFinite(exportedAt) ||
     (appVersion !== undefined && (typeof appVersion !== 'string' || appVersion.length > BACKUP_LIMITS.maxAppVersionLength)) ||
     !Array.isArray(books) ||
@@ -537,6 +584,7 @@ export function validateBackupEnvelope(value: unknown): BackupData {
 
   return {
     version,
+    contentMode: contentMode as BackupData['contentMode'],
     exportedAt,
     appVersion: typeof appVersion === 'string' ? appVersion : '1.0.0',
     books: books as Book[],
