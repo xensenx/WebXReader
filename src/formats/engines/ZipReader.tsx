@@ -20,7 +20,16 @@ import {
   lazy,
   Suspense,
 } from 'react';
-import { openBudgetedZip, readZipEntryLimited } from '../../core/parsing/zip-budget';
+import {
+  createArchiveBudget,
+  getZipBudget,
+  openBudgetedZip,
+  readZipEntryLimited,
+  ZIP_LIMITS,
+} from '../../core/parsing/zip-budget';
+import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-raster';
+import { ActiveImageBudget } from '../../core/security/active-image-budget';
+import type { ParserBudget } from '../../core/security/resource-budget';
 import {
   Folder,
   BookOpen,
@@ -43,6 +52,7 @@ import type { EffectiveReaderSettings } from '../../hooks/useReaderSettings';
 import {
   indexValidatedZip,
   formatFileSize,
+  MAX_ZIP_DECOMPRESSED_SIZE,
   type ZipEntryItem,
   type ZipItemKind,
 } from '../../core/parsing/zip-parser';
@@ -197,8 +207,18 @@ export const ArchiveReader = memo(function ArchiveReader({
 
   // Blob URLs for image collection caching and revocation
   const activeBlobUrlsRef = useRef<Map<string, string>>(new Map());
+  const decodedImagesRef = useRef(new ActiveImageBudget<string>());
   const blobGenerationRef = useRef(0);
   const pendingBlobUrlsRef = useRef<Map<string, Promise<string | undefined>>>(new Map());
+  const archiveBudgetRef = useRef<ParserBudget | undefined>(undefined);
+  const retainedSubBytesRef = useRef(0);
+
+  const releaseRetainedSubBytes = () => {
+    if (retainedSubBytesRef.current > 0) {
+      archiveBudgetRef.current?.releaseRetained(retainedSubBytesRef.current);
+      retainedSubBytesRef.current = 0;
+    }
+  };
 
   const revokeActiveBlobUrls = () => {
     blobGenerationRef.current++;
@@ -211,6 +231,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       }
     });
     activeBlobUrlsRef.current.clear();
+    decodedImagesRef.current.clear();
   };
 
   const showToast = (msg: string) => {
@@ -246,6 +267,7 @@ export const ArchiveReader = memo(function ArchiveReader({
         const idx = siblingImages.findIndex((e) => e.path === entry.path);
 
         revokeActiveBlobUrls();
+        releaseRetainedSubBytes();
         setActiveDoc(null);
         const currentIndex = Math.max(0, idx);
         setActiveCollection({ folderPath: folder, images: siblingImages, currentIndex });
@@ -263,8 +285,18 @@ export const ArchiveReader = memo(function ArchiveReader({
         entry.kind === 'cb7'
       ) {
         const buffer = await session.getEntryData(entry.path);
-        if (entry.kind === 'epub') await openBudgetedZip(buffer);
+        const childBudget = archiveBudgetRef.current
+          ? { budget: archiveBudgetRef.current, depth: 1, totalBytes: MAX_ZIP_DECOMPRESSED_SIZE }
+          : undefined;
+        if (entry.kind === 'epub') {
+          await openBudgetedZip(buffer, { ...childBudget, format: 'Nested EPUB' });
+        }
         if (generation !== entryGenerationRef.current) return;
+        releaseRetainedSubBytes();
+        if (archiveBudgetRef.current && buffer.byteLength > 0) {
+          archiveBudgetRef.current.charge('retained', buffer.byteLength);
+          retainedSubBytesRef.current = buffer.byteLength;
+        }
         revokeActiveBlobUrls();
         setActiveCollection(null);
         setActiveDoc({
@@ -297,6 +329,7 @@ export const ArchiveReader = memo(function ArchiveReader({
         }
 
         if (generation !== entryGenerationRef.current) return;
+        releaseRetainedSubBytes();
         revokeActiveBlobUrls();
         setActiveCollection(null);
         setActiveDoc({ entry, generation, chapters, location });
@@ -306,16 +339,23 @@ export const ArchiveReader = memo(function ArchiveReader({
 
       // Complex document formats (DOCX, DOC, FB2, MOBI, AZW3, MHT)
       const buffer = await session.getEntryData(entry.path);
+      const childBudget = archiveBudgetRef.current
+        ? { budget: archiveBudgetRef.current, depth: 1, totalBytes: MAX_ZIP_DECOMPRESSED_SIZE }
+        : undefined;
       let chapters: Chapter[] = [];
 
       if (entry.kind === 'docx') {
-        const parsed = await parseDocx(buffer);
+        const parsed = await parseDocx(buffer, {
+          budgetOptions: childBudget ? { ...childBudget, format: 'Nested DOCX' } : undefined,
+        });
         chapters = parsed.chapters;
       } else if (entry.kind === 'doc') {
         const parsed = await parseDoc(buffer);
         chapters = parsed.chapters;
       } else if (entry.kind === 'fb2') {
-        const parsed = await parseFb2(buffer);
+        const parsed = await parseFb2(buffer, {
+          budgetOptions: childBudget ? { ...childBudget, format: 'Nested FB2' } : undefined,
+        });
         chapters = parsed.chapters;
       } else if (entry.kind === 'mobi') {
         const parsed = await parseMobi(buffer);
@@ -329,6 +369,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       }
 
       if (generation !== entryGenerationRef.current) return;
+      releaseRetainedSubBytes();
       revokeActiveBlobUrls();
       setActiveCollection(null);
       setActiveDoc({ entry, generation, chapters, location });
@@ -351,13 +392,20 @@ export const ArchiveReader = memo(function ArchiveReader({
         let session: GenericArchiveSession;
 
         if (effectiveType === 'rar') {
+          const rarBudget = createArchiveBudget('RAR archive', MAX_ZIP_DECOMPRESSED_SIZE);
           const rarSession = await openRarArchiveSession(fileData, {
             filename: book?.originalFilename || book?.title,
+            budgetOptions: {
+              budget: rarBudget,
+              totalBytes: MAX_ZIP_DECOMPRESSED_SIZE,
+              format: 'RAR archive',
+            },
           });
           if (!isMounted) {
             rarSession.close();
             return;
           }
+          archiveBudgetRef.current = rarBudget;
           session = {
             type: 'rar',
             entries: rarSession.entries,
@@ -371,13 +419,15 @@ export const ArchiveReader = memo(function ArchiveReader({
           const parsedResult = await indexValidatedZip(loadedZip, book?.originalFilename || book?.title, false);
 
           if (!isMounted) return;
+          archiveBudgetRef.current = getZipBudget(loadedZip);
           session = {
             type: 'zip',
             entries: parsedResult.entries,
             getEntryData: async (p) => {
               const fileObj = loadedZip.file(p);
               if (!fileObj) throw new Error(`File "${p}" not found in archive.`);
-              return (await readZipEntryLimited(fileObj)).buffer as ArrayBuffer;
+              const bytes = await readZipEntryLimited(fileObj);
+              return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
             },
             getEntryBlob: async (p, mime) => {
               const fileObj = loadedZip.file(p);
@@ -421,6 +471,8 @@ export const ArchiveReader = memo(function ArchiveReader({
     return () => {
       isMounted = false;
       entryGenerationRef.current++;
+      releaseRetainedSubBytes();
+      archiveBudgetRef.current = undefined;
       sessionRef.current?.close();
       sessionRef.current = null;
       revokeActiveBlobUrls();
@@ -442,6 +494,7 @@ export const ArchiveReader = memo(function ArchiveReader({
 
     imagesInScope.sort((a, b) => naturalCompare(a.path, b.path));
     revokeActiveBlobUrls();
+    releaseRetainedSubBytes();
     setActiveDoc(null);
     setActiveCollection({
       folderPath: folderFilter,
@@ -453,6 +506,7 @@ export const ArchiveReader = memo(function ArchiveReader({
 
   const closeSubReader = () => {
     entryGenerationRef.current++;
+    releaseRetainedSubBytes();
     setLoadingEntry(false);
     setActiveDoc(null);
     setActiveCollection(null);
@@ -519,10 +573,34 @@ export const ArchiveReader = memo(function ArchiveReader({
       const load = (async () => { try {
         const blob = await archiveSession.getEntryBlob(entry.path);
         if (generation !== blobGenerationRef.current) return undefined;
+        if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
+        const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
+          maxBytes: ZIP_LIMITS.entryBytes,
+          maxDimension: IMAGE_LIMITS.maxDimension,
+          maxPixels: IMAGE_LIMITS.maxPixels,
+        });
+        if (!header || (blob.type && blob.type !== header.mime) || generation !== blobGenerationRef.current) return undefined;
+        if (!decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) {
+          if (!activeCollection || activeCollection.images[activeCollection.currentIndex]?.path !== entry.path) return undefined;
+          const distance = (path: string) => {
+            const index = activeCollection.images.findIndex((image) => image.path === path);
+            return index < 0 ? Infinity : Math.abs(index - activeCollection.currentIndex);
+          };
+          const stale = [...activeBlobUrlsRef.current.entries()].sort(([left], [right]) => distance(right) - distance(left));
+          for (const [path, oldUrl] of stale) {
+            if (path === entry.path) continue;
+            URL.revokeObjectURL(oldUrl);
+            activeBlobUrlsRef.current.delete(path);
+            decodedImagesRef.current.release(path);
+            if (decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) break;
+          }
+          if (!decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) return undefined;
+        }
         const url = URL.createObjectURL(blob);
         activeBlobUrlsRef.current.set(entry.path, url);
         return url;
       } catch {
+        if (!activeBlobUrlsRef.current.has(entry.path)) decodedImagesRef.current.release(entry.path);
         return undefined;
       } finally {
         pendingBlobUrlsRef.current.delete(entry.path);
@@ -530,7 +608,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       pendingBlobUrlsRef.current.set(entry.path, load);
       return load;
     },
-    [archiveSession]
+    [archiveSession, activeCollection]
   );
 
   useEffect(() => {
@@ -542,6 +620,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       if (!visiblePaths.has(path)) {
         URL.revokeObjectURL(url);
         activeBlobUrlsRef.current.delete(path);
+        decodedImagesRef.current.release(path);
       }
     }
   }, [activeCollection]);
@@ -646,6 +725,12 @@ export const ArchiveReader = memo(function ArchiveReader({
               onProgressUpdate={(_cfi, fraction) => onProgressUpdate?.(entry.path, fraction, 0)}
               onToggleControls={onToggleControls}
               readerZoom={readerZoom}
+              budgetOptions={archiveBudgetRef.current ? {
+                budget: archiveBudgetRef.current,
+                depth: 1,
+                totalBytes: MAX_ZIP_DECOMPRESSED_SIZE,
+                format: 'Nested EPUB',
+              } : undefined}
             />
           ) : entry.kind === 'djvu' && fileBuffer ? (
             <DjvuReader
@@ -672,6 +757,12 @@ export const ArchiveReader = memo(function ArchiveReader({
               onToggleControls={onToggleControls}
               readerZoom={readerZoom}
               zoomAnchor={zoomAnchor}
+              budgetOptions={archiveBudgetRef.current ? {
+                budget: archiveBudgetRef.current,
+                depth: 1,
+                totalBytes: MAX_ZIP_DECOMPRESSED_SIZE,
+                format: 'Nested Comic Archive',
+              } : undefined}
             />
           ) : chapters && chapters.length > 0 ? (
             readingMode === 'paginated' ? (

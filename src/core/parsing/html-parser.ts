@@ -17,14 +17,13 @@ export interface HtmlParseResult {
  * Extracts the document title from an HTML string.
  */
 function extractTitle(html: string): string | undefined {
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (titleMatch) {
-    // Decode HTML entities in the title
-    const temp = document.createElement('div');
-    temp.innerHTML = titleMatch[1].trim();
-    return temp.textContent || undefined;
-  }
-  return undefined;
+  const titleMatch = /<title(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>([\s\S]*?)<\/title\s*>/i.exec(html);
+  if (!titleMatch) return undefined;
+
+  // Template contents are inert. The title context decodes entities as text.
+  const template = document.createElement('template');
+  template.innerHTML = `<title>${titleMatch[1]}</title>`;
+  return template.content.firstElementChild?.textContent?.trim() || undefined;
 }
 
 /**

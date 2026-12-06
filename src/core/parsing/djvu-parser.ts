@@ -7,6 +7,8 @@
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId } from '../../utils';
 import { ensureDjvuInitialized, WasmDocument, withDjvuPage } from './djvu-init';
+import { validateImageDimensionValues } from './embedded-raster';
+import { getPageRasterScale, releaseCanvas } from '../../formats/engines/page-raster-budget';
 
 export interface DjvuParseResult {
   metadata: Partial<BookMetadata>;
@@ -186,6 +188,7 @@ function extractIffBookmarks(bytes: Uint8Array, totalPages: number): Chapter[] {
  * Extracts a cover image thumbnail from the first page of the DjVu document.
  */
 function extractCoverFromPage1(doc: WasmDocument): string | undefined {
+  let canvas: HTMLCanvasElement | undefined;
   try {
     if (typeof document === 'undefined') return undefined;
 
@@ -196,14 +199,20 @@ function extractCoverFromPage1(doc: WasmDocument): string | undefined {
       const nativeDpi = page0.dpi() || 100;
       const targetWidth = 360;
       const baseWidth = page0.width_at(nativeDpi) || 100;
-      const scale = Math.min(2.0, Math.max(0.2, targetWidth / baseWidth));
-      const targetDpi = Math.max(20, Math.round(nativeDpi * scale));
+      const baseHeight = page0.height_at(nativeDpi) || 100;
+      const preferredScale = Math.min(2.0, Math.max(0.2, targetWidth / Math.max(1, baseWidth)));
+      const boundedScale = getPageRasterScale(baseWidth, baseHeight, preferredScale, 1200, 1_500_000);
+      if (boundedScale <= 0) return undefined;
+      const targetDpi = Math.max(20, Math.round(nativeDpi * boundedScale));
 
-      const pixels = page0.render(targetDpi);
       const width = page0.width_at(targetDpi);
       const height = page0.height_at(targetDpi);
+      if (!validateImageDimensionValues(width, height, 1200, 1_500_000)) return undefined;
 
-      const canvas = document.createElement('canvas');
+      const pixels = page0.render(targetDpi);
+      if (!pixels || pixels.byteLength !== width * height * 4) return undefined;
+
+      canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
@@ -217,6 +226,8 @@ function extractCoverFromPage1(doc: WasmDocument): string | undefined {
   } catch (err) {
     console.warn('Could not extract DjVu cover thumbnail:', err);
     return undefined;
+  } finally {
+    releaseCanvas(canvas);
   }
 }
 

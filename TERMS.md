@@ -271,11 +271,11 @@ Continued use of WebXReader following the effective date of updated terms consti
 
 ## 18. Governing Law and Jurisdiction
 
-These Terms of Use shall be governed by and interpreted in accordance with the applicable laws of India.
+These Terms of Use shall be interpreted and enforced in accordance with applicable law.
 
-Subject to applicable mandatory consumer protection laws and other jurisdictional requirements, disputes arising from these terms or the use of WebXReader shall be subject to the jurisdiction of competent courts in Bengaluru, Karnataka, India.
+Any disputes arising from these Terms or the use of WebXReader shall be subject to the jurisdiction of courts or other competent authorities as determined by applicable law.
 
-Nothing in this section deprives users of mandatory legal protections available to them under applicable law.
+Nothing in these Terms shall restrict, exclude, or otherwise prejudice any mandatory consumer protection rights or legal remedies available to users under applicable law.
 
 ## 19. Severability
 

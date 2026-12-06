@@ -1,3 +1,10 @@
+import { handleReaderLink } from '../../core/security/reader-links';
+import { epubLinkPage, measureEpubFragments } from './epub-navigation';
+import { embeddedImageUrl } from '../../core/security/url-policy';
+import type { EpubImageResources } from './epub-image-resources';
+import { openReaderEpub } from './epub-document-policy';
+import type { ZipBudgetOptions } from '../../core/parsing/zip-budget';
+import { scopeBookCss } from '../../core/security/author-css';
 /**
  * EPUB Double-Sided FlipBook Reader component.
  * Features realistic 3D grab-and-turn page peel effects via page-flip,
@@ -15,7 +22,6 @@ import {
   forwardRef,
 } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
-import ePub from 'epubjs';
 import type { PageFlip } from 'page-flip';
 import { OnDemandPageFlip } from './on-demand-page-flip';
 import 'page-flip/src/Style/stPageFlip.css';
@@ -38,9 +44,6 @@ import {
   getEpubSheetColors,
   buildEpubSearchIndex,
   withoutFragment,
-  isInlineOrNetworkUrl,
-  isExternalNetworkUrl,
-  resolveEpubResource,
   type EpubReaderHandle,
   type EpubZoomAnchor,
   type EpubResourceBook,
@@ -53,25 +56,10 @@ import {
 } from './epub-flipbook-dimensions';
 import {
   sanitizeReaderHtml,
-  sanitizeBookCss,
   escapeHtml,
   escapeAttr,
 } from '../../core/parsing/sanitize-reader-html';
 
-/**
- * Scopes author stylesheet rules to the page content root using CSS @scope.
- *
- * @param cssText - Raw author stylesheet text
- * @param scopeSelector - Target selector to scope styles into
- * @returns Scoped CSS rules text
- */
-export function scopeCss(cssText: string, scopeSelector: string): string {
-  if (!cssText || !cssText.trim()) return '';
-  const normalized = cssText
-    .replace(/(^|[\s,;{}])(html|body)([\s,{])/gi, '$1:scope$3')
-    .replace(/(^|[\s,;{}])(html|body):/gi, '$1:scope:');
-  return `@scope (${scopeSelector}) {\n${normalized}\n}`;
-}
 import styles from './EpubDoubleSidedReader.module.css';
 
 export type { FlipBookDimensions };
@@ -82,6 +70,7 @@ export interface FlipPageInfo {
   sectionHref: string;
   chapterTitle: string;
   columnPageIndex: number;
+  fragments?: ReadonlyMap<string, number>;
   totalSectionPages: number;
   isImageOnly: boolean;
   imageSrc?: string;
@@ -89,6 +78,7 @@ export interface FlipPageInfo {
   cfi: string;
   htmlContent: string;
   authorStyles?: string;
+  styleKey?: string;
 }
 
 interface ParsedSection {
@@ -102,6 +92,7 @@ interface ParsedSection {
   htmlContent: string;
   textContent: string;
   authorStyles?: string;
+  styleKey?: string;
 }
 
 interface EpubDoubleSidedReaderProps {
@@ -116,6 +107,7 @@ interface EpubDoubleSidedReaderProps {
   zoomAnchor?: EpubZoomAnchor;
   onZoomGesture?: (deltaY: number, point?: { x: number; y: number }) => void;
   onZoomTo?: (zoom: number, point?: { x: number; y: number }) => void;
+  budgetOptions?: ZipBudgetOptions;
 }
 
 export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSidedReaderProps>(
@@ -132,6 +124,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
       zoomAnchor: _zoomAnchor,
       onZoomGesture,
       onZoomTo,
+      budgetOptions,
     },
     ref
   ) {
@@ -162,6 +155,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
     const isMouseDownRef = useRef(false);
     const hasDraggedRef = useRef(false);
 
+    const imageResourcesRef = useRef<EpubImageResources | null>(null);
     const bookRef = useRef<EpubResourceBook | null>(null);
     const parsedSectionsRef = useRef<ParsedSection[]>([]);
     const pageFlipRef = useRef<PageFlip | null>(null);
@@ -183,6 +177,8 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
 
     const onProgressUpdateRef = useRef(onProgressUpdate);
     onProgressUpdateRef.current = onProgressUpdate;
+    const budgetOptionsRef = useRef(budgetOptions);
+    budgetOptionsRef.current = budgetOptions;
 
     const epubSearchIndexRef = useRef<Promise<EpubSearchSectionIndex[]> | null>(null);
     const themeCssRef = useRef<string>('');
@@ -208,17 +204,21 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
         const isLeftPage = !dimensions.isPortrait && pageIndex % 2 === 0;
 
         if (pageInfo.isImageOnly) {
-          const safeImageSrc = pageInfo.imageSrc ? escapeAttr(pageInfo.imageSrc) : '';
+          const imageSrc = !pageInfo.imageHtml && pageInfo.imageSrc
+            ? embeddedImageUrl(pageInfo.imageSrc, imageResourcesRef.current?.ownsImageUrl)
+            : undefined;
           const safeTitle = pageInfo.chapterTitle ? escapeAttr(pageInfo.chapterTitle) : '';
-          const safeContent = safeImageSrc
-            ? `<img src="${safeImageSrc}" class="${styles.fullImage}" alt="${safeTitle}" />`
+          const safeContent = imageSrc
+            ? `<img src="${escapeAttr(imageSrc)}" class="${styles.fullImage}" alt="${safeTitle}" />`
             : sanitizeReaderHtml(pageInfo.imageHtml || pageInfo.htmlContent || '', {
+                epub: true,
                 allowImages: true,
                 allowSvg: true,
+                ownsImageUrl: imageResourcesRef.current?.ownsImageUrl,
               });
 
           pageEl.innerHTML = `
-            <div class="${styles.imageWrapper}">
+            <div class="${styles.imageWrapper}" data-epub-style="${escapeAttr(pageInfo.styleKey || '')}">
               ${safeContent}
             </div>
             ${
@@ -227,6 +227,11 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
                 : `<div class="${styles.spineShadowRight}"></div><div class="${styles.pageEdgeRight}"></div>`
             }
           `;
+          if (pageInfo.authorStyles) {
+            const style = document.createElement('style');
+            style.textContent = pageInfo.authorStyles;
+            pageEl.prepend(style);
+          }
           return;
         }
 
@@ -245,8 +250,10 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
           : `<div class="${styles.spineShadowRight}"></div><div class="${styles.pageEdgeRight}"></div>`;
 
         const sanitizedContent = sanitizeReaderHtml(pageInfo.htmlContent, {
+          epub: true,
           allowImages: true,
           allowSvg: true,
+          ownsImageUrl: imageResourcesRef.current?.ownsImageUrl,
         });
 
         // Build the page body markup (without author/theme styles — those are
@@ -264,6 +271,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
           >
             <div
               class="${styles.columnSlider}"
+              data-epub-style="${escapeAttr(pageInfo.styleKey || '')}"
               style="
                 height: ${dimensions.printableH}px;
                 column-width: ${dimensions.printableW}px;
@@ -289,9 +297,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
         }
         if (pageInfo.authorStyles) {
           const authorStyle = document.createElement('style');
-          authorStyle.textContent = sanitizeBookCss(
-            scopeCss(pageInfo.authorStyles, `.${styles.columnSlider}`),
-          );
+          authorStyle.textContent = pageInfo.authorStyles;
           pageEl.prepend(authorStyle);
         }
       },
@@ -404,15 +410,21 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
               imageSrc: sec.imageSrc,
               imageHtml: sec.imageHtml,
               cfi: sec.cfi,
-              htmlContent: sec.imageHtml || (sec.imageSrc ? `<img src="${sec.imageSrc}" class="${styles.fullImage}" alt="" />` : sec.htmlContent),
+              htmlContent: sec.imageHtml || sec.htmlContent,
               authorStyles: sec.authorStyles,
+              styleKey: sec.styleKey,
             });
           } else {
             let sectionPagesCount = 1;
+            let fragments: ReadonlyMap<string, number> | undefined;
             try {
+              if (sec.styleKey) measureContainer.setAttribute('data-epub-style', sec.styleKey);
+              else measureContainer.removeAttribute('data-epub-style');
               const sanitizedSecContent = sanitizeReaderHtml(sec.htmlContent, {
+                epub: true,
                 allowImages: true,
                 allowSvg: true,
+                ownsImageUrl: imageResourcesRef.current?.ownsImageUrl,
               });
 
               // Clear and rebuild measurement container safely via DOM API
@@ -424,9 +436,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
 
               if (sec.authorStyles) {
                 const authorStyleEl = document.createElement('style');
-                authorStyleEl.textContent = sanitizeBookCss(
-                  scopeCss(sec.authorStyles, `.${styles.measureRoot}`),
-                );
+                authorStyleEl.textContent = sec.authorStyles;
                 measureContainer.appendChild(authorStyleEl);
               }
 
@@ -442,6 +452,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
               } else {
                 sectionPagesCount = Math.max(1, Math.ceil(sec.textContent.length / 900));
               }
+              fragments = measureEpubFragments(measureContainer, dimensions.printableW, sectionPagesCount);
             } catch {
               sectionPagesCount = Math.max(1, Math.ceil(sec.textContent.length / 900));
             }
@@ -453,11 +464,13 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
                 sectionHref: sec.href,
                 chapterTitle: sec.title,
                 columnPageIndex: colIdx,
+                fragments,
                 totalSectionPages: sectionPagesCount,
                 isImageOnly: false,
                 cfi: sec.cfi,
                 htmlContent: sec.htmlContent,
                 authorStyles: sec.authorStyles,
+                styleKey: sec.styleKey,
               });
             }
           }
@@ -737,8 +750,13 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
 
           let book = bookRef.current;
           if (!book) {
-            book = ePub(fileData);
+            const opened = openReaderEpub(
+              fileData,
+              budgetOptionsRef.current ? { budgetOptions: budgetOptionsRef.current } : undefined,
+            );
+            book = opened.book;
             bookRef.current = book;
+            imageResourcesRef.current = opened.imageResources;
           }
           await book.ready;
 
@@ -794,9 +812,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
               const svgImgEl = doc.querySelector('image') || doc.getElementsByTagName('image')[0];
               const svgEl = doc.querySelector('svg') || doc.getElementsByTagName('svg')[0];
 
-              let imageSrc = '';
-              if (imgEl) imageSrc = imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '';
-              else if (svgImgEl) imageSrc = svgImgEl.getAttribute('href') || svgImgEl.getAttribute('xlink:href') || '';
+              const imageSrc = imgEl?.getAttribute('src') || undefined;
 
               const textContent = body.textContent?.trim() || '';
               let isImageOnly = Boolean(imgEl || svgImgEl || svgEl) && textContent.length < 60;
@@ -814,98 +830,18 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
                 }
               }
 
-              // Resolve image URL
-              if (imageSrc) {
-                if (isExternalNetworkUrl(imageSrc)) {
-                  // Discard external network tracking images (F04)
-                  imageSrc = '';
-                } else if (!isInlineOrNetworkUrl(imageSrc)) {
-                  try {
-                    const resolved = await resolveEpubResource(book, imageSrc, {
-                      document: doc,
-                      sectionIndex: section.index,
-                    });
-                    if (resolved) imageSrc = resolved;
-                  } catch {
-                    // ignore
-                  }
-                }
-              }
-
-              let imageHtml = '';
-              if (isImageOnly) {
-                if (svgEl) {
-                  // Resolve any svg image href inside SVG
-                  const innerSvgImgs = [
-                    ...Array.from(svgEl.getElementsByTagName('image')),
-                    ...Array.from(svgEl.getElementsByTagName('img')),
-                  ];
-                  for (const sImg of innerSvgImgs) {
-                    const h = sImg.getAttribute('href') || sImg.getAttribute('xlink:href') || sImg.getAttribute('src');
-                    if (h) {
-                      if (isExternalNetworkUrl(h)) {
-                        sImg.removeAttribute('href');
-                        sImg.removeAttribute('xlink:href');
-                        sImg.removeAttribute('src');
-                      } else if (!isInlineOrNetworkUrl(h)) {
-                        try {
-                          const r = await resolveEpubResource(book, h, { document: doc, sectionIndex: section.index });
-                          if (r) {
-                            sImg.setAttribute('href', r);
-                            sImg.setAttribute('xlink:href', r);
-                            sImg.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', r);
-                            sImg.setAttributeNS('http://www.w3.org/1999/xlink', 'href', r);
-                            if (!imageSrc) imageSrc = r;
-                          }
-                        } catch {}
-                      }
-                    }
-                  }
-                  imageHtml = svgEl.outerHTML;
-                } else if (imageSrc) {
-                  imageHtml = `<img src="${imageSrc}" class="${styles.fullImage}" alt="" />`;
-                }
-              } else {
-                // Resolve images within chapter body
-                const bodyImgs = [
-                  ...Array.from(body.getElementsByTagName('img')),
-                  ...Array.from(body.getElementsByTagName('image')),
-                ];
-                for (const bImg of bodyImgs) {
-                  const src = bImg.getAttribute('src') || bImg.getAttribute('href') || bImg.getAttribute('xlink:href');
-                  if (src) {
-                    if (isExternalNetworkUrl(src)) {
-                      bImg.removeAttribute('src');
-                      bImg.removeAttribute('href');
-                      bImg.removeAttribute('xlink:href');
-                    } else if (!isInlineOrNetworkUrl(src)) {
-                      try {
-                        const r = await resolveEpubResource(book, src, { document: doc, sectionIndex: section.index });
-                        if (r) {
-                          if (bImg.tagName.toLowerCase() === 'image') {
-                            bImg.setAttribute('href', r);
-                            bImg.setAttribute('xlink:href', r);
-                          } else {
-                            bImg.setAttribute('src', r);
-                          }
-                        }
-                      } catch {}
-                    }
-                  }
-                }
-              }
-
               parsedList.push({
                 index: section.index,
                 href: section.href,
                 title: chapterTitle,
                 cfi: sectionCfi,
                 isImageOnly,
-                imageSrc: imageSrc || undefined,
-                imageHtml,
+                imageSrc,
+                imageHtml: isImageOnly ? svgEl?.outerHTML : undefined,
                 htmlContent: body.innerHTML,
                 textContent,
-                authorStyles,
+                authorStyles: scopeBookCss(authorStyles, body.getAttribute('data-epub-style') ?? ''),
+                styleKey: body.getAttribute('data-epub-style') ?? undefined,
               });
             } catch (err) {
               console.warn('Failed to parse spine section:', section.href, err);
@@ -1559,25 +1495,13 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
                 focusSide('center', 1);
               }
             }}
+            onAuxClick={(event) => handleReaderLink(event)}
             onClick={(e) => {
               if (hasDraggedRef.current) return;
-              const target = e.target as HTMLElement;
-              const anchor = target.closest('a');
-              if (anchor) {
-                const href = anchor.getAttribute('href');
-                if (href) {
-                  e.preventDefault();
-                  const targetPath = withoutFragment(href).trim();
-                  if (targetPath) {
-                    const targetPage = pagesRef.current.findIndex((p) =>
-                      withoutFragment(p.sectionHref).includes(targetPath) ||
-                      targetPath.includes(withoutFragment(p.sectionHref))
-                    );
-                    if (targetPage >= 0) turnToPage(targetPage);
-                  }
-                }
-                return;
-              }
+              if (handleReaderLink(e, (href) => {
+                const targetPage = epubLinkPage(pagesRef.current, Number((e.target as Element).closest('[data-page-index]')?.getAttribute('data-page-index') ?? -1), href);
+                if (targetPage >= 0) turnToPage(targetPage);
+              })) return;
 
               // Click near the center spine zone (40% - 60% horizontally) toggles controls
               if (bookContainerRef.current && onToggleControls) {

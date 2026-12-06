@@ -10,8 +10,8 @@ import { generateId } from '../../utils';
 import { sanitizeBookChapter } from './sanitize-reader-html';
 import { detectRasterMimeType, embeddedRasterUrl } from './embedded-raster';
 import { inlineKindleImages } from './kindle-images';
-import { decompressPalmDocLZ77 } from './mobi-parser';
-import { HuffReader } from './huffcdic';
+import { KINDLE_LIMITS, ParserBudget, ParserResourceError, type ParserLimits } from '../security/resource-budget';
+import { chargeKindleMarkup, decodeKindleText, readKindleRecords } from './kindle-records';
 
 /** Result of parsing an AZW3 / KF8 document */
 export interface Azw3ParseResult {
@@ -27,50 +27,7 @@ export interface Azw3ParseOptions {
   autoDetectChapters?: boolean;
   /** Fallback encoding if not specified in KF8 header. Defaults to 'utf-8'. */
   defaultEncoding?: string;
-}
-
-/** Internal PDB record metadata */
-interface PdbRecord {
-  offset: number;
-  attributes: number;
-  uniqueId: number;
-}
-
-/**
- * Strips trailing metadata entries from a MOBI/KF8 record block based on extraRecordDataFlags.
- */
-function getTrailingBytesSize(data: Uint8Array, extraRecordDataFlags: number): number {
-  let num = 0;
-  const size = data.length;
-  let flags = extraRecordDataFlags >> 1;
-
-  while (flags > 0) {
-    if (flags & 1) {
-      let bitpos = 0;
-      let result = 0;
-      let psize = size - num;
-      while (psize > 0) {
-        const v = data[psize - 1];
-        result |= (v & 0x7f) << bitpos;
-        bitpos += 7;
-        psize -= 1;
-        if ((v & 0x80) !== 0 || bitpos >= 28 || psize === 0) {
-          break;
-        }
-      }
-      num += result;
-    }
-    flags >>= 1;
-  }
-
-  if (extraRecordDataFlags & 1) {
-    const off = size - num - 1;
-    if (off >= 0) {
-      num += (data[off] & 0x03) + 1;
-    }
-  }
-
-  return num;
+  limits?: Partial<ParserLimits>;
 }
 
 /**
@@ -185,136 +142,6 @@ function isReadableText(raw: Uint8Array): boolean {
   return decoded.length > 0 && printable / decoded.length >= 0.75;
 }
 
-/**
- * Attempts to decompress a series of PDB text records into rawML bytes.
- * Returns null if decompression fails or if compression is unsupported.
- */
-
-/**
- * Resolves HuffReader instance for HUFF/CDIC-compressed books (compression 17480).
- */
-function findHuffReader(
-  headerRecIndex: number,
-  huffOffsetCand: number,
-  huffCountCand: number,
-  getRecord: (idx: number) => Uint8Array | null,
-  numTotalRecords: number
-): HuffReader | null {
-  let huffRecord: Uint8Array | null = null;
-  const cdicRecords: Uint8Array[] = [];
-
-  // Candidate 1: headerRecIndex + huffOffsetCand
-  if (huffOffsetCand > 0 && headerRecIndex + huffOffsetCand < numTotalRecords) {
-    const cand = getRecord(headerRecIndex + huffOffsetCand);
-    if (cand && cand.length >= 8 && cand[0] === 0x48 && cand[1] === 0x55 && cand[2] === 0x46 && cand[3] === 0x46) {
-      huffRecord = cand;
-      const count = huffCountCand > 0 ? huffCountCand : 32;
-      for (let j = 1; j < count && headerRecIndex + huffOffsetCand + j < numTotalRecords; j++) {
-        const cdicCand = getRecord(headerRecIndex + huffOffsetCand + j);
-        if (cdicCand && cdicCand.length >= 8 && cdicCand[0] === 0x43 && cdicCand[1] === 0x44 && cdicCand[2] === 0x49 && cdicCand[3] === 0x43) {
-          cdicRecords.push(cdicCand);
-        } else {
-          break;
-        }
-      }
-    }
-  }
-
-  // Candidate 2: huffOffsetCand absolute
-  if (!huffRecord && huffOffsetCand > 0 && huffOffsetCand < numTotalRecords) {
-    const cand = getRecord(huffOffsetCand);
-    if (cand && cand.length >= 8 && cand[0] === 0x48 && cand[1] === 0x55 && cand[2] === 0x46 && cand[3] === 0x46) {
-      huffRecord = cand;
-      const count = huffCountCand > 0 ? huffCountCand : 32;
-      for (let j = 1; j < count && huffOffsetCand + j < numTotalRecords; j++) {
-        const cdicCand = getRecord(huffOffsetCand + j);
-        if (cdicCand && cdicCand.length >= 8 && cdicCand[0] === 0x43 && cdicCand[1] === 0x44 && cdicCand[2] === 0x49 && cdicCand[3] === 0x43) {
-          cdicRecords.push(cdicCand);
-        } else {
-          break;
-        }
-      }
-    }
-  }
-
-  // Candidate 3: Scan all records in PDB for 'HUFF'
-  if (!huffRecord) {
-    for (let i = 0; i < numTotalRecords; i++) {
-      const rec = getRecord(i);
-      if (rec && rec.length >= 8 && rec[0] === 0x48 && rec[1] === 0x55 && rec[2] === 0x46 && rec[3] === 0x46) {
-        huffRecord = rec;
-        for (let j = i + 1; j < numTotalRecords; j++) {
-          const cdicRec = getRecord(j);
-          if (cdicRec && cdicRec.length >= 8 && cdicRec[0] === 0x43 && cdicRec[1] === 0x44 && cdicRec[2] === 0x49 && cdicRec[3] === 0x43) {
-            cdicRecords.push(cdicRec);
-          } else {
-            break;
-          }
-        }
-        break;
-      }
-    }
-  }
-
-  if (huffRecord && cdicRecords.length > 0) {
-    try {
-      return new HuffReader(huffRecord, cdicRecords);
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
-function tryDecompressRecords(
-  startIndex: number,
-  recordCount: number,
-  compression: number,
-  extraRecordDataFlags: number,
-  getRecord: (idx: number) => Uint8Array | null,
-  numTotalRecords: number,
-  huffReader?: HuffReader | null
-): Uint8Array | null {
-  const decompressedChunks: Uint8Array[] = [];
-  const maxRecords = Math.min(recordCount, numTotalRecords - startIndex - 1);
-  if (maxRecords <= 0) return null;
-
-  for (let r = 1; r <= maxRecords; r++) {
-    const rec = getRecord(startIndex + r);
-    if (!rec) break;
-
-    const trailingSize = getTrailingBytesSize(rec, extraRecordDataFlags);
-    const contentPayload = trailingSize > 0 && trailingSize < rec.length
-      ? rec.subarray(0, rec.length - trailingSize)
-      : rec;
-
-    try {
-      if (compression === 2) {
-        decompressedChunks.push(decompressPalmDocLZ77(contentPayload));
-      } else if (compression === 1) {
-        decompressedChunks.push(contentPayload);
-      } else if (compression === 17480 && huffReader) {
-        decompressedChunks.push(huffReader.unpack(contentPayload));
-      } else {
-        return null;
-      }
-    } catch {
-      return null; // Corrupted or encrypted block
-    }
-  }
-
-  if (decompressedChunks.length === 0) return null;
-  const totalLength = decompressedChunks.reduce((acc, c) => acc + c.length, 0);
-  const result = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of decompressedChunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
-}
-
 interface ParsedExth {
   author?: string;
   publisher?: string;
@@ -331,7 +158,7 @@ interface ParsedExth {
 /**
  * Parses EXTH extended metadata section from a record block.
  */
-function parseExthHeader(record: Uint8Array, mobiHeaderLength: number): ParsedExth {
+function parseExthHeader(record: Uint8Array, mobiHeaderLength: number, budget: ParserBudget): ParsedExth {
   const exth: ParsedExth = {};
   const exthOffset = 16 + mobiHeaderLength;
 
@@ -353,6 +180,7 @@ function parseExthHeader(record: Uint8Array, mobiHeaderLength: number): ParsedEx
   const exthEnd = Math.min(exthOffset + exthLength, record.length);
 
   for (let i = 0; i < exthRecordCount && pos + 8 <= exthEnd; i++) {
+    budget.charge('operations', 1);
     const recordType = view.getUint32(pos, false);
     const recordLength = view.getUint32(pos + 4, false);
     if (recordLength < 8 || pos + recordLength > exthEnd) break;
@@ -360,6 +188,7 @@ function parseExthHeader(record: Uint8Array, mobiHeaderLength: number): ParsedEx
     const recordData = record.subarray(pos + 8, pos + recordLength);
     pos += recordLength;
 
+    budget.charge('allocations', recordData.length * 2);
     const strVal = new TextDecoder('utf-8').decode(recordData).trim();
 
     switch (recordType) {
@@ -416,11 +245,9 @@ export async function parseAzw3(
   options: Azw3ParseOptions = {}
 ): Promise<Azw3ParseResult> {
   const bytes = new Uint8Array(buffer);
-  const view = new DataView(buffer);
-
-  if (bytes.length < 78) {
-    throw new Error('Not a valid AZW3/KF8 file: file size is smaller than PDB header (78 bytes).');
-  }
+  const budget = new ParserBudget('AZW3', KINDLE_LIMITS, options.limits);
+  const records = readKindleRecords(bytes, 'azw3', budget);
+  const { count: numRecords, read: getRecordData } = records;
 
   // 1. Read PDB Header
   let pdbName = '';
@@ -429,38 +256,6 @@ export async function parseAzw3(
     pdbName += String.fromCharCode(bytes[i]);
   }
   pdbName = pdbName.trim();
-
-  const numRecords = view.getUint16(76, false);
-  if (numRecords === 0) {
-    throw new Error('Invalid AZW3/KF8 file: database contains zero records.');
-  }
-
-  if (bytes.length < 78 + numRecords * 8) {
-    throw new Error('Truncated AZW3/KF8 file: record list header exceeds file bounds.');
-  }
-
-  // 2. Read Record Offsets
-  const recordsMeta: PdbRecord[] = [];
-  for (let i = 0; i < numRecords; i++) {
-    const offset = view.getUint32(78 + i * 8, false);
-    const attributes = view.getUint8(78 + i * 8 + 4);
-    const uniqueId =
-      (view.getUint8(78 + i * 8 + 5) << 16) |
-      (view.getUint8(78 + i * 8 + 6) << 8) |
-      view.getUint8(78 + i * 8 + 7);
-
-    recordsMeta.push({ offset, attributes, uniqueId });
-  }
-
-  function getRecordData(index: number): Uint8Array | null {
-    if (index < 0 || index >= numRecords) return null;
-    const start = recordsMeta[index].offset;
-    const end = index + 1 < numRecords ? recordsMeta[index + 1].offset : bytes.length;
-    if (start > bytes.length || end > bytes.length || start >= end) {
-      return null;
-    }
-    return bytes.subarray(start, end);
-  }
 
   const record0 = getRecordData(0);
   if (!record0 || record0.length < 16) {
@@ -484,7 +279,7 @@ export async function parseAzw3(
       const mobiHeaderLen = dv0.getUint32(20, false);
       const exthFlags = record0.length >= 16 + 116 ? dv0.getUint32(16 + 112, false) : 0;
       if (exthFlags & 0x40) {
-        primaryExth = parseExthHeader(record0, mobiHeaderLen);
+        primaryExth = parseExthHeader(record0, mobiHeaderLen, budget);
         const bOffset = primaryExth.kf8BoundaryOffset;
         if (bOffset !== undefined && bOffset > 0 && bOffset < numRecords) {
           const bRec = getRecordData(bOffset);
@@ -574,6 +369,7 @@ export async function parseAzw3(
       const fullNameOffset = kf8View.getUint32(16 + 68, false);
       const fullNameLength = kf8View.getUint32(16 + 72, false);
       if (fullNameOffset + fullNameLength <= kf8Rec0.length) {
+        budget.charge('allocations', fullNameLength * 2);
         const titleBytes = kf8Rec0.subarray(fullNameOffset, fullNameOffset + fullNameLength);
         try {
           mobiFullName = new TextDecoder(textEncoding === 1252 ? 'windows-1252' : 'utf-8').decode(titleBytes).trim();
@@ -637,35 +433,20 @@ export async function parseAzw3(
 
   // Parse KF8 EXTH block
   const kf8Exth = (exthFlags & 0x40 && mobiHeaderLength > 0)
-    ? parseExthHeader(kf8Rec0, mobiHeaderLength)
+    ? parseExthHeader(kf8Rec0, mobiHeaderLength, budget)
     : {};
 
   // Merge EXTH (prefer KF8 EXTH over Record 0 fallback EXTH)
   const exth: ParsedExth = { ...primaryExth, ...kf8Exth };
 
-  // Locate HUFF/CDIC reader if compression is 17480 (HUFF/CDIC)
-  let huffOffsetCandidate = 0;
-  let huffCountCandidate = 0;
-  if (kf8Rec0.length >= 120) {
-    huffOffsetCandidate = kf8View.getUint32(112, false);
-    huffCountCandidate = kf8View.getUint32(116, false);
+  let rawMl: Uint8Array | null = null;
+  let decodeError: unknown;
+  try {
+    rawMl = decodeKindleText(records, kf8RecordIndex, textRecordCount, compression, extraRecordDataFlags, budget);
+  } catch (error) {
+    if (error instanceof ParserResourceError) throw error;
+    decodeError = error;
   }
-
-  let huffReader: HuffReader | null = null;
-  if (compression === 17480) {
-    huffReader = findHuffReader(kf8RecordIndex, huffOffsetCandidate, huffCountCandidate, getRecordData, numRecords);
-  }
-
-  // 5. Decompress Text Records (rawML)
-  let rawMl = tryDecompressRecords(
-    kf8RecordIndex,
-    textRecordCount,
-    compression,
-    extraRecordDataFlags,
-    getRecordData,
-    numRecords,
-    huffReader
-  );
 
   let usedFallbackMobi7 = false;
 
@@ -681,7 +462,9 @@ export async function parseAzw3(
         m7ExtraFlags = dv0.getUint16(0xF2, false);
       }
     }
-    const m7Raw = tryDecompressRecords(0, m7Count, m7Comp, m7ExtraFlags, getRecordData, numRecords);
+    const boundary = getRecordData(kf8RecordIndex - 1);
+    const end = boundary && isBoundaryRecord(boundary) ? kf8RecordIndex - 1 : kf8RecordIndex;
+    const m7Raw = decodeKindleText(records, 0, m7Count, m7Comp, m7ExtraFlags, budget, end);
     if (m7Raw && isReadableText(m7Raw)) {
       rawMl = m7Raw;
       usedFallbackMobi7 = true;
@@ -699,6 +482,7 @@ export async function parseAzw3(
     if (compression !== 1 && compression !== 2 && compression !== 17480) {
       throw new Error(`Unsupported AZW3 compression type (${compression}). WebXReader supports standard PalmDOC LZ77, HUFF/CDIC, and uncompressed KF8 books.`);
     }
+    if (decodeError instanceof Error) throw decodeError;
     throw new Error('Failed to decompress AZW3 file: the book appears corrupted or contains unsupported records.');
   }
 
@@ -731,6 +515,7 @@ export async function parseAzw3(
 
   // 7. Decode XHTML String
   let decodedXhtml = '';
+  budget.charge('allocations', xhtmlBytes.length * 2);
   const encodingToUse = options.defaultEncoding || (textEncoding === 1252 ? 'windows-1252' : 'utf-8');
 
   try {
@@ -758,8 +543,9 @@ export async function parseAzw3(
       }
     }
 
-    coverImage = embeddedRasterUrl(getRecordData(coverRecordIdx))
-      ?? embeddedRasterUrl(getRecordData(firstImageIndex));
+    const reserveCover = (chars: number) => budget.charge('allocations', chars * 4);
+    coverImage = embeddedRasterUrl(getRecordData(coverRecordIdx), reserveCover)
+      ?? embeddedRasterUrl(getRecordData(firstImageIndex), reserveCover);
   }
 
   // 9. Process and Split Chapters
@@ -767,6 +553,7 @@ export async function parseAzw3(
   let chapters: Chapter[] = [];
 
   // Normalize page break indicators in KF8 HTML
+  chargeKindleMarkup(decodedXhtml, budget);
   let normalizedHtml = decodedXhtml
     .replace(/<div[^>]*style=["'][^"']*page-break-(?:before|after)\s*:\s*always[^"']*["'][^>]*>\s*<\/div>/gi, '<!--azw3-pagebreak-->')
     .replace(/<mbp:pagebreak\s*\/?>/gi, '<!--azw3-pagebreak-->')
@@ -791,9 +578,9 @@ export async function parseAzw3(
     normalizedHtml = inlineKindleImages(normalizedHtml, 0, (index) => {
       if (index < legacyCount) return getRecordData(legacyStart + index);
       return kf8Start > kf8RecordIndex ? getRecordData(kf8Start + index - legacyCount) : null;
-    });
+    }, budget);
   } else {
-    normalizedHtml = inlineKindleImages(normalizedHtml, firstImageIndex, getRecordData);
+    normalizedHtml = inlineKindleImages(normalizedHtml, firstImageIndex, getRecordData, budget);
   }
 
   if (autoDetectChapters) {

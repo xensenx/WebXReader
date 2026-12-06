@@ -49,7 +49,16 @@ Each origin has separate IndexedDB data and browser caches. The same user visiti
 
 ## Security and response headers
 
-The repository declares security headers in [netlify.toml](../netlify.toml), [vercel.json](../vercel.json) and [firebase.json](../firebase.json). These configurations are not automatically shared with Cloudflare Pages or Hugging Face. Compare live response headers for each origin before assuming identical CSP, framing protection, caching or permissions behavior.
+| Host | Content Security Policy and framing |
+| --- | --- |
+| Netlify | Serves the response headers from `dist/_headers`. |
+| Cloudflare Pages | Serves the same `dist/_headers` rules for static assets. |
+| Vercel | Configures equivalent response headers in `vercel.json`. |
+| Firebase Hosting | Configures equivalent response headers in `firebase.json`. |
+| Hugging Face Static Spaces | Uses the built HTML's meta CSP fallback. The fallback allows the Space to be embedded. |
+| Generic static hosting | Uses the same meta fallback, plus any compatible HTTP policies configured by the operator. |
+
+Vite copies `public/_headers` into the build output and derives the early meta CSP from the same policy. The meta element applies document resource restrictions. Framing protection and the additional security headers require HTTP delivery. Vite's development server omits the meta policy for HMR. After deployment, check the actual HTTP responses, the embedded Space and document import and offline behavior in a fresh browser session.
 
 ## Deployment ownership
 

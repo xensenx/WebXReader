@@ -125,6 +125,17 @@ export class OnDemandPageFlip extends PageFlip {
   refreshCanvasCopy(source: HTMLCanvasElement) {
     const target = this.canvasSheets.get(source)?.getTemporaryCopy()?.getElement().querySelector('canvas');
     if (!target || (target.width && target.height)) return;
+    if (
+      !Number.isSafeInteger(source.width) ||
+      !Number.isSafeInteger(source.height) ||
+      source.width <= 0 ||
+      source.height <= 0 ||
+      source.width > 4096 ||
+      source.height > 4096 ||
+      source.width * source.height > 8_000_000
+    ) {
+      return;
+    }
     target.width = source.width;
     target.height = source.height;
     target.getContext('2d')?.drawImage(source, 0, 0);
@@ -161,7 +172,14 @@ export class OnDemandPageFlip extends PageFlip {
         copyOwners.add(sheet);
         // cloneNode copies the element and size, but drops the canvas bitmap.
         const target = copy.getElement().querySelector('canvas');
-        if (source?.width && source.height && target) {
+        if (
+          source?.width &&
+          source.height &&
+          source.width <= 4096 &&
+          source.height <= 4096 &&
+          source.width * source.height <= 8_000_000 &&
+          target
+        ) {
           target.getContext('2d')?.drawImage(source, 0, 0);
         }
         return copy;

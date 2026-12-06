@@ -144,10 +144,18 @@ export const ComicDoubleSidedReader = forwardRef<CbzReaderHandle, ComicDoubleSid
 
         try {
           const url = await loadUrl(pageNum - 1);
+          if (!url && imageRequestsRef.current.get(pageNum) === request) {
+            loadedPagesRef.current.delete(pageNum);
+            imageRequestsRef.current.delete(pageNum);
+          }
           if (pageFlipMountRef.current === mount && imageRequestsRef.current.get(pageNum) === request && loadedPagesRef.current.has(pageNum) && url && img.src !== url) {
             img.src = url;
           }
         } catch (err) {
+          if (imageRequestsRef.current.get(pageNum) === request) {
+            loadedPagesRef.current.delete(pageNum);
+            imageRequestsRef.current.delete(pageNum);
+          }
           console.error(`Failed to load comic page ${pageNum} image:`, err);
         }
       },
@@ -160,13 +168,13 @@ export const ComicDoubleSidedReader = forwardRef<CbzReaderHandle, ComicDoubleSid
      */
     const renderNearbyPages = useCallback(
       (activePageNum: number) => {
-        const start = Math.max(1, activePageNum - 6);
-        const end = Math.min(totalPages, activePageNum + 7);
+        const start = Math.max(1, activePageNum - 3);
+        const end = Math.min(totalPages, activePageNum + 3);
         const mount = pageFlipMountRef.current;
 
-        // Clear distant images beyond ±8 pages to release GPU memory
+        // Keep DOM images in the same window as the parent Blob URL budget.
         loadedPagesRef.current.forEach((p) => {
-          if (p >= start - 2 && p <= end + 2) return;
+          if (p >= start && p <= end) return;
           const distantImg = mount?.querySelector<HTMLImageElement>(`[data-comic-page-img="${p}"]`);
           if (distantImg) {
             distantImg.removeAttribute('src');
@@ -175,9 +183,15 @@ export const ComicDoubleSidedReader = forwardRef<CbzReaderHandle, ComicDoubleSid
           imageRequestsRef.current.delete(p);
         });
 
-        for (let p = start; p <= end; p++) {
-          void renderPageImage(p);
-        }
+        const priority = [activePageNum, activePageNum + 1, activePageNum - 1]
+          .filter((page) => page >= start && page <= end);
+        void (async () => {
+          for (const page of priority) await renderPageImage(page);
+          if (Math.abs(currentPageIndexRef.current + 1 - activePageNum) > 3) return;
+          for (let page = start; page <= end; page++) {
+            if (!priority.includes(page)) void renderPageImage(page);
+          }
+        })();
       },
       [renderPageImage, totalPages]
     );

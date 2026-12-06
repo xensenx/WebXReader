@@ -4,12 +4,11 @@
  * chapters, extracts metadata, covers, tables, poems, and footnotes.
  */
 
-import { openBudgetedZip, readZipEntryLimited } from './zip-budget';
+import { openBudgetedZip, readZipEntryLimited, type ZipBudgetOptions } from './zip-budget';
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId, escapeHtml } from '../../utils';
 import { escapeAttr, sanitizeBookChapter } from './sanitize-reader-html';
-import { detectRasterMimeType } from './embedded-raster';
-import { ZIP_LIMITS } from './zip-budget';
+import { COVER_LIMITS, IMAGE_LIMITS, validateRasterBytes } from './embedded-raster';
 
 /** Result of parsing an FB2 document */
 export interface Fb2ParseResult {
@@ -27,6 +26,8 @@ export interface Fb2ParseOptions {
   includeNotes?: boolean;
   /** Fallback encoding if not specified in XML declaration. Defaults to 'utf-8'. */
   defaultEncoding?: string;
+  /** Optional parent archive budget options for nested .fb2.zip archives. */
+  budgetOptions?: ZipBudgetOptions;
 }
 
 /**
@@ -36,6 +37,7 @@ async function extractXmlString(
   input: string | ArrayBuffer,
   defaultEncoding = 'utf-8',
   depth = 0,
+  budgetOptions?: ZipBudgetOptions,
 ): Promise<string> {
   if (typeof input === 'string') {
     return input;
@@ -52,7 +54,10 @@ async function extractXmlString(
     bytes[3] === 0x04
   ) {
     if (depth >= 2) throw new Error('FB2 archive nesting limit exceeded.');
-    const zip = await openBudgetedZip(input);
+    const zip = await openBudgetedZip(input, {
+      ...budgetOptions,
+      depth: (budgetOptions?.depth ?? 0) + depth,
+    });
     // Find the first .fb2 or .xml file in the archive
     let fb2File = Object.values(zip.files).find(
       (f) => !f.dir && (f.name.toLowerCase().endsWith('.fb2') || f.name.toLowerCase().endsWith('.xml'))
@@ -65,7 +70,11 @@ async function extractXmlString(
       throw new Error('Invalid FB2 archive: no files found inside ZIP');
     }
     const unzippedBuffer = await readZipEntryLimited(fb2File);
-    return extractXmlString(unzippedBuffer.buffer as ArrayBuffer, defaultEncoding, depth + 1);
+    const slice = unzippedBuffer.buffer.slice(
+      unzippedBuffer.byteOffset,
+      unzippedBuffer.byteOffset + unzippedBuffer.byteLength,
+    ) as ArrayBuffer;
+    return extractXmlString(slice, defaultEncoding, depth + 1, budgetOptions);
   }
 
   // Detect encoding from initial XML declaration
@@ -222,21 +231,70 @@ function extractMetadata(doc: Document): {
     );
 
     if (matchingBinary) {
-      const contentType = matchingBinary.getAttribute('content-type') || 'image/jpeg';
-      const base64Data = matchingBinary.textContent?.replace(/\s+/g, '') || '';
-      if (base64Data) {
-        coverImage = `data:${contentType};base64,${base64Data}`;
-      }
+      coverImage = decodeValidatedFb2Image(matchingBinary, {
+        maxBytes: COVER_LIMITS.maxArchiveBytes,
+        maxDimension: COVER_LIMITS.maxDimension,
+        maxPixels: COVER_LIMITS.maxPixels,
+      })?.dataUrl;
     }
   }
 
   return { metadata, coverImage };
 }
 
+function decodeValidatedFb2Image(
+  element: Element,
+  limits: { maxBytes: number; maxDimension: number; maxPixels: number },
+): { dataUrl: string; encodedLength: number } | undefined {
+  const declaredMime = element.getAttribute('content-type')?.split(';')[0].trim().toLowerCase();
+  if (declaredMime && !declaredMime.startsWith('image/')) return undefined;
+  const normalizedDeclared = declaredMime === 'image/jpg' ? 'image/jpeg' : declaredMime;
+
+  const rawText = element.textContent ?? '';
+  const maxEncodedLen = Math.ceil(limits.maxBytes / 3) * 4;
+  // Reject wildly oversized raw text before stripping whitespace cleanly.
+  if (rawText.length > maxEncodedLen * 2) return undefined;
+
+  const cleanB64 = rawText.replace(/\s+/g, '');
+  if (
+    !cleanB64 ||
+    cleanB64.length > maxEncodedLen ||
+    cleanB64.length % 4 === 1 ||
+    (cleanB64.endsWith('=') && cleanB64.length % 4 !== 0) ||
+    !/^[a-z\d+/]+={0,2}$/i.test(cleanB64)
+  ) {
+    return undefined;
+  }
+
+  let decoded: Uint8Array;
+  try {
+    const bin = atob(cleanB64);
+    decoded = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      decoded[i] = bin.charCodeAt(i);
+    }
+  } catch {
+    return undefined;
+  }
+
+  const header = validateRasterBytes(decoded, {
+    maxBytes: limits.maxBytes,
+    maxDimension: limits.maxDimension,
+    maxPixels: limits.maxPixels,
+  });
+  if (!header) return undefined;
+  if (normalizedDeclared && normalizedDeclared !== header.mime && normalizedDeclared !== 'image/x-png') {
+    return undefined;
+  }
+
+  const dataUrl = `data:${header.mime};base64,${cleanB64}`;
+  return { dataUrl, encodedLength: dataUrl.length };
+}
+
 function createFb2Renderer(doc: Document) {
   const binaries = new Map(Array.from(doc.getElementsByTagNameNS('*', 'binary'), (element) => [element.id, element]));
   const images = new Map<string, string | undefined>();
-  let remaining = 24 * 1024 * 1024;
+  let remaining = IMAGE_LIMITS.cumulativeEmbeddedBytes;
 
   /**
    * Converts inline elements of an FB2 node to HTML.
@@ -260,18 +318,15 @@ function createFb2Renderer(doc: Document) {
         if (!href?.startsWith('#')) return '';
         const id = href.slice(1);
         if (!images.has(id)) {
-          const data = binaries.get(id)?.textContent?.replace(/\s/g, '');
-          let url: string | undefined;
-          if (data && data.length <= Math.ceil(ZIP_LIMITS.coverBytes / 3) * 4 && /^[a-z\d+/]+={0,2}$/i.test(data)) {
-            try {
-              const header = Uint8Array.from(atob(data.slice(0, 48)), (byte) => byte.charCodeAt(0));
-              const mime = detectRasterMimeType(header);
-              if (mime) url = `data:${mime};base64,${data}`;
-            } catch {
-              // Invalid base64 image.
-            }
-          }
-          images.set(id, url);
+          const binaryEl = binaries.get(id);
+          const validated = binaryEl
+            ? decodeValidatedFb2Image(binaryEl, {
+                maxBytes: Math.min(IMAGE_LIMITS.maxEmbeddedBytes, remaining),
+                maxDimension: IMAGE_LIMITS.maxDimension,
+                maxPixels: IMAGE_LIMITS.maxPixels,
+              })
+            : undefined;
+          images.set(id, validated?.dataUrl);
         }
         const url = images.get(id);
         if (!url || url.length > remaining) return '';
@@ -440,9 +495,9 @@ export async function parseFb2(
   input: string | ArrayBuffer,
   options: Fb2ParseOptions = {}
 ): Promise<Fb2ParseResult> {
-  const { autoDetectChapters = true, includeNotes = true, defaultEncoding = 'utf-8' } = options;
+  const { autoDetectChapters = true, includeNotes = true, defaultEncoding = 'utf-8', budgetOptions } = options;
 
-  const xmlString = await extractXmlString(input, defaultEncoding);
+  const xmlString = await extractXmlString(input, defaultEncoding, 0, budgetOptions);
   const doc = parseXmlDocument(xmlString);
   const renderBlockContent = createFb2Renderer(doc);
 

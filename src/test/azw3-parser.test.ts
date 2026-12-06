@@ -4,9 +4,23 @@ import * as path from 'path';
 import { parseAzw3 } from '../core/parsing/azw3-parser';
 
 import { SAMPLE_JPEG } from './comic-test-helpers';
+import { createKindleFixture } from './kindle-test-helpers';
 
 describe('AZW3 & Kindle Format 8 (KF8) Parser', () => {
   const fixturePath = path.resolve(__dirname, '../../fixtures/sample-novel.azw3');
+
+  it('enforces the cumulative PalmDOC output limit across KF8 records', async () => {
+    const fixture = createKindleFixture([Uint8Array.of(65, 0x80, 0x0a), Uint8Array.of(66, 0x80, 0x0a)], 2, true);
+    await expect(parseAzw3(fixture, { limits: { output: 12 } })).resolves.toMatchObject({ rawText: 'AAAAAABBBBBB' });
+    await expect(parseAzw3(fixture, { limits: { output: 11 } })).rejects.toThrow(/decoded output/);
+  });
+
+  it('rejects a descending KF8 record boundary before reading text', async () => {
+    const fixture = createKindleFixture([Uint8Array.of(65), Uint8Array.of(66)], 1, true);
+    const view = new DataView(fixture);
+    view.setUint32(94, view.getUint32(86) - 1);
+    await expect(parseAzw3(fixture)).rejects.toThrow(/record offset or ordering/);
+  });
 
   describe('Standalone AZW3 Parsing from Fixture', () => {
     it('successfully parses fixtures/sample-novel.azw3 with complete metadata, cover, and chapters', async () => {

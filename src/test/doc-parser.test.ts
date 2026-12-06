@@ -9,6 +9,8 @@ function createTestDoc({
   invalidMagic = false,
   omitWordDocument = false,
   omitTable = false,
+  repeat = 1,
+  editPieceTable,
 }: {
   text?: string;
   isUnicode?: boolean;
@@ -16,6 +18,8 @@ function createTestDoc({
   invalidMagic?: boolean;
   omitWordDocument?: boolean;
   omitTable?: boolean;
+  repeat?: number;
+  editPieceTable?: (stream: Buffer, table: Buffer) => void;
 } = {}): ArrayBuffer {
   const cfb = CFB.utils.cfb_new();
 
@@ -47,23 +51,19 @@ function createTestDoc({
 
     // CLX Record in 1Table stream
     const fcClx = 0;
-    // 1 piece: cb = (1 * 4) + 4 + (1 * 8) = 16 bytes
-    const clxBuf = Buffer.alloc(1 + 4 + 16);
+    const tableSize = repeat * 12 + 4;
+    const clxBuf = Buffer.alloc(5 + tableSize);
     clxBuf.writeUInt8(0x02, 0); // clxt = 0x02 (Plcfpcd)
-    clxBuf.writeUInt32LE(16, 1); // cb = 16
-
-    // CPs: CP0 = 0, CP1 = text.length
-    clxBuf.writeUInt32LE(0, 5);
-    clxBuf.writeUInt32LE(text.length, 9);
-
-    // PCD: 8 bytes
-    clxBuf.writeUInt16LE(0, 13); // reserved
-    clxBuf.writeUInt32LE(compressedFc, 15); // fc
-    clxBuf.writeUInt16LE(0, 19); // prm
+    clxBuf.writeUInt32LE(tableSize, 1);
+    for (let piece = 0; piece < repeat; piece++) {
+      clxBuf.writeUInt32LE(text.length * (piece + 1), 9 + piece * 4);
+      clxBuf.writeUInt32LE(compressedFc, 11 + repeat * 4 + piece * 8);
+    }
 
     // FIB table locations
     wordDoc.writeUInt32LE(fcClx, 0x01a2);
     wordDoc.writeUInt32LE(clxBuf.length, 0x01a6);
+    editPieceTable?.(wordDoc, clxBuf);
 
     CFB.utils.cfb_add(cfb, '/WordDocument', wordDoc);
 
@@ -77,6 +77,42 @@ function createTestDoc({
 }
 
 describe('DOC Parser', () => {
+  it('preserves mixed ANSI and Unicode pieces and ignores the reserved FcCompressed bit', async () => {
+    const doc = createTestDoc({ text: 'Test', repeat: 2, editPieceTable: (stream, table) => {
+      const ansi = table.readUInt32LE(19);
+      table.writeUInt32LE(ansi + 0x80000000, 19);
+      table.writeUInt32LE(0x0280, 27);
+      stream.write('字漢語文', 0x0280, 'utf16le');
+    } });
+    await expect(parseDoc(doc)).resolves.toMatchObject({ rawText: 'Test字漢語文' });
+  });
+
+  it('permits repeated source ranges while charging each decoded occurrence', async () => {
+    const doc = createTestDoc({ text: 'Test ', repeat: 3 });
+    await expect(parseDoc(doc, { limits: { output: 30 } })).resolves.toMatchObject({ rawText: 'Test Test Test' });
+    await expect(parseDoc(doc, { limits: { output: 29 } })).rejects.toThrow(/decoded output/);
+  });
+
+  it.each([0x40000001, 0x3fffffff, 0xffffffff])('rejects invalid piece text offset %s', async (offset) => {
+    const doc = createTestDoc({ editPieceTable: (_stream, table) => table.writeUInt32LE(offset, 15) });
+    await expect(parseDoc(doc)).rejects.toThrow(/piece text offset or length/);
+  });
+
+  it.each([0, 0xffffffff])('rejects invalid character position %s', async (end) => {
+    const doc = createTestDoc({ editPieceTable: (_stream, table) => table.writeUInt32LE(end, 9) });
+    await expect(parseDoc(doc)).rejects.toThrow(/character positions/);
+  });
+
+  it('rejects a piece table whose declared size does not match its descriptors', async () => {
+    const doc = createTestDoc({ editPieceTable: (_stream, table) => table.writeUInt32LE(17, 1) });
+    await expect(parseDoc(doc)).rejects.toThrow(/piece descriptor/);
+  });
+
+  it('rejects an invalid directory sector before loading compound streams', async () => {
+    const doc = createTestDoc();
+    new DataView(doc).setUint32(48, 100, true);
+    await expect(parseDoc(doc)).rejects.toThrow(/OLE2 directory or sector chain/);
+  });
   it('parses basic ANSI text from Word 97-2004 binary format', async () => {
     const docData = createTestDoc({
       text: 'First line of the story.\rSecond line with more details.\r',

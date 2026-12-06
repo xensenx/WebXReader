@@ -1,8 +1,12 @@
 /** Helpers for validating, resizing, and importing book cover images. */
 
-export const MAX_COVER_FILE_SIZE = 20 * 1024 * 1024;
-const MAX_COVER_EDGE = 1200;
-const MAX_COVER_PIXELS = 40_000_000;
+import { COVER_LIMITS, validateImageDimensionValues, validateRasterBytes } from '../core/parsing/embedded-raster';
+import { sanitizeSvgMarkup } from '../core/parsing/sanitize-reader-html';
+import { computeSafeCanvasSize, releaseCanvas } from '../formats/engines/page-raster-budget';
+
+export const MAX_COVER_FILE_SIZE = COVER_LIMITS.maxUploadBytes;
+const MAX_COVER_EDGE = COVER_LIMITS.thumbnailEdge;
+const MAX_COVER_PIXELS = COVER_LIMITS.maxPixels;
 
 export interface CoverImageResult {
   data: string;
@@ -12,11 +16,8 @@ export interface CoverImageResult {
 }
 
 function validateImageDimensions(width: number, height: number): void {
-  if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height)) {
-    throw new Error('This file does not contain a readable image.');
-  }
-  if (width * height > MAX_COVER_PIXELS) {
-    throw new Error('This image is too large to process safely. Choose a smaller image.');
+  if (!validateImageDimensionValues(width, height, COVER_LIMITS.maxDimension, MAX_COVER_PIXELS)) {
+    throw new Error('This image is too large or malformed to process safely. Choose a smaller image.');
   }
 }
 
@@ -33,11 +34,42 @@ async function readImageDimensions(src: string): Promise<{ width: number; height
 }
 
 async function optimizeImage(blob: Blob): Promise<Omit<CoverImageResult, 'isRemote'>> {
+  if (blob.size <= 0) {
+    throw new Error('This file does not contain a readable image.');
+  }
   if (blob.size > MAX_COVER_FILE_SIZE) {
     throw new Error('Choose an image smaller than 20 MB.');
   }
-  if (blob.type && !blob.type.startsWith('image/')) {
+  const declaredType = blob.type?.split(';')[0].trim().toLowerCase() ?? '';
+  const normalizedDeclared = declaredType === 'image/jpg' ? 'image/jpeg' : declaredType;
+  if (normalizedDeclared && !normalizedDeclared.startsWith('image/')) {
     throw new Error('Choose a supported image file.');
+  }
+
+  let decodeBlob: Blob = blob;
+  if (normalizedDeclared === 'image/svg+xml') {
+    const safeSvg = sanitizeSvgMarkup(await blob.text(), {
+      maxBytes: MAX_COVER_FILE_SIZE,
+      maxDimension: COVER_LIMITS.maxDimension,
+      maxPixels: MAX_COVER_PIXELS,
+    });
+    if (!safeSvg) {
+      throw new Error('This SVG cover contains unsupported or oversized content.');
+    }
+    decodeBlob = new Blob([safeSvg], { type: 'image/svg+xml' });
+  } else {
+    const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
+      maxBytes: MAX_COVER_FILE_SIZE,
+      maxDimension: COVER_LIMITS.maxDimension,
+      maxPixels: MAX_COVER_PIXELS,
+    });
+    if (!header) {
+      throw new Error('This file is corrupted, oversized, or not a supported image format.');
+    }
+    if (normalizedDeclared && normalizedDeclared !== 'image/*' && normalizedDeclared !== header.mime) {
+      throw new Error('The image content does not match its declared file type.');
+    }
+    decodeBlob = normalizedDeclared ? blob : new Blob([blob], { type: header.mime });
   }
 
   let source: CanvasImageSource;
@@ -46,13 +78,13 @@ async function optimizeImage(blob: Blob): Promise<Omit<CoverImageResult, 'isRemo
   let releaseSource: () => void = () => {};
 
   if (typeof createImageBitmap === 'function') {
-    const bitmap = await createImageBitmap(blob);
+    const bitmap = await createImageBitmap(decodeBlob);
     source = bitmap;
     width = bitmap.width;
     height = bitmap.height;
     releaseSource = () => bitmap.close();
   } else {
-    const objectUrl = URL.createObjectURL(blob);
+    const objectUrl = URL.createObjectURL(decodeBlob);
     const image = new Image();
     try {
       await new Promise<void>((resolve, reject) => {
@@ -70,20 +102,23 @@ async function optimizeImage(blob: Blob): Promise<Omit<CoverImageResult, 'isRemo
     releaseSource = () => URL.revokeObjectURL(objectUrl);
   }
 
+  let canvas: HTMLCanvasElement | undefined;
   try {
     validateImageDimensions(width, height);
-    const scale = Math.min(1, MAX_COVER_EDGE / Math.max(width, height));
-    const outputWidth = Math.max(1, Math.round(width * scale));
-    const outputHeight = Math.max(1, Math.round(height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = outputWidth;
-    canvas.height = outputHeight;
+    const targetSize = computeSafeCanvasSize(width, height, MAX_COVER_EDGE, MAX_COVER_EDGE * MAX_COVER_EDGE);
+    if (!targetSize) {
+      throw new Error('This image is too large to process safely. Choose a smaller image.');
+    }
+    canvas = document.createElement('canvas');
+    canvas.width = targetSize.width;
+    canvas.height = targetSize.height;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Could not prepare this image for the library.');
-    context.drawImage(source, 0, 0, outputWidth, outputHeight);
+    context.drawImage(source, 0, 0, targetSize.width, targetSize.height);
     const data = canvas.toDataURL('image/webp', 0.86);
     return { data, width, height };
   } finally {
+    releaseCanvas(canvas);
     releaseSource();
   }
 }

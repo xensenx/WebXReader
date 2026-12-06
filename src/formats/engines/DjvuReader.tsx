@@ -20,6 +20,8 @@ import {
 import { AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { createDjvuRenderSession, type DjvuRenderSession } from './djvu-render-session';
 import { DEFAULT_DJVU_PAGE_SIZE, getDjvuRasterDpi, type DjvuPageSize } from './djvu-render-protocol';
+import { releaseCanvas } from './page-raster-budget';
+import { validateImageDimensionValues } from '../../core/parsing/embedded-raster';
 import type { ReaderSearchResult } from '../../components/reader/search-types';
 import type { PdfZoomAnchor } from './PdfReader';
 import { findLeadingPage } from './visible-page';
@@ -115,6 +117,12 @@ const DjvuPageView = memo(function DjvuPageView({
       session.render(pageNumber, dpi, abort.signal, visible).then((raster) => {
         const canvas = canvasRef.current;
         if (abort.signal.aborted || !canvas) return;
+        if (
+          !validateImageDimensionValues(raster.width, raster.height, 3200, 3_000_000) ||
+          raster.pixels.byteLength !== raster.width * raster.height * 4
+        ) {
+          throw new Error('This DjVu page exceeds the render size limit.');
+        }
         canvas.width = raster.width;
         canvas.height = raster.height;
         const context = canvas.getContext('2d', { alpha: false });
@@ -129,6 +137,7 @@ const DjvuPageView = memo(function DjvuPageView({
     return () => {
       clearTimeout(timer);
       abort.abort();
+      releaseCanvas(canvasRef.current);
     };
   }, [dpi, pageNumber, paginated, session, shouldRender, size, viewportRef, viewportSize.width]);
 

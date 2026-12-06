@@ -9,7 +9,9 @@ import { generateId } from '../../utils';
 import { escapeHtml, sanitizeBookChapter } from './sanitize-reader-html';
 import { embeddedRasterUrl } from './embedded-raster';
 import { inlineKindleImages } from './kindle-images';
-import { HuffReader } from './huffcdic';
+import { KINDLE_LIMITS, ParserBudget, ParserResourceError, type ParserLimits } from '../security/resource-budget';
+import { chargeKindleMarkup, decodeKindleText, readKindleRecords } from './kindle-records';
+export { decompressPalmDocLZ77 } from './kindle-records';
 
 /** Result of parsing a MOBI document */
 export interface MobiParseResult {
@@ -25,101 +27,7 @@ export interface MobiParseOptions {
   autoDetectChapters?: boolean;
   /** Fallback encoding if not specified in MOBI header. Defaults to 'utf-8'. */
   defaultEncoding?: string;
-}
-
-/** Internal PDB record entry */
-interface PdbRecord {
-  offset: number;
-  attributes: number;
-  uniqueId: number;
-}
-
-/**
- * Calculates the byte size of trailing metadata entries appended to a MOBI text record.
- * Based on Calibre and libmobi specification.
- */
-function getTrailingBytesSize(data: Uint8Array, extraRecordDataFlags: number): number {
-  let num = 0;
-  const size = data.length;
-  let flags = extraRecordDataFlags >> 1;
-
-  while (flags > 0) {
-    if (flags & 1) {
-      let bitpos = 0;
-      let result = 0;
-      let psize = size - num;
-      while (psize > 0) {
-        const v = data[psize - 1];
-        result |= (v & 0x7f) << bitpos;
-        bitpos += 7;
-        psize -= 1;
-        if ((v & 0x80) !== 0 || bitpos >= 28 || psize === 0) {
-          break;
-        }
-      }
-      num += result;
-    }
-    flags >>= 1;
-  }
-
-  // Bit 0 specifies multibyte character trailing bytes
-  if (extraRecordDataFlags & 1) {
-    const off = size - num - 1;
-    if (off >= 0) {
-      num += (data[off] & 0x03) + 1;
-    }
-  }
-
-  return num;
-}
-
-/**
- * Decompresses a PalmDOC LZ77 compressed byte buffer.
- *
- * Byte tokens:
- * - 0x00: Literal 0x00
- * - 0x01..0x08: Copy next N bytes literally
- * - 0x09..0x7F: Single literal byte
- * - 0x80..0xBF: 2-byte token ((b1 << 8) | b2) & 0x3FFF -> 11-bit distance, 3-bit length (+3)
- * - 0xC0..0xFF: Space (0x20) followed by (b ^ 0x80)
- */
-export function decompressPalmDocLZ77(src: Uint8Array): Uint8Array {
-  const dst: number[] = [];
-  let i = 0;
-  const len = src.length;
-
-  while (i < len) {
-    const control = src[i++];
-
-    if (control === 0x00) {
-      dst.push(0);
-    } else if (control >= 0x01 && control <= 0x08) {
-      const count = control;
-      for (let k = 0; k < count && i < len; k++) {
-        dst.push(src[i++]);
-      }
-    } else if (control >= 0x09 && control <= 0x7f) {
-      dst.push(control);
-    } else if (control >= 0x80 && control <= 0xbf) {
-      if (i >= len) break;
-      const b2 = src[i++];
-      const compound = ((control << 8) | b2) & 0x3fff;
-      const distance = compound >> 3;
-      const count = (compound & 0x07) + 3;
-      if (distance > 0 && distance <= dst.length) {
-        const start = dst.length - distance;
-        for (let k = 0; k < count; k++) {
-          dst.push(dst[start + k]);
-        }
-      }
-    } else {
-      // 0xC0..0xFF: Type C Space + (control ^ 0x80)
-      dst.push(0x20);
-      dst.push(control ^ 0x80);
-    }
-  }
-
-  return new Uint8Array(dst);
+  limits?: Partial<ParserLimits>;
 }
 
 /**
@@ -177,94 +85,14 @@ function extractTitleFromSectionHtml(html: string, fallbackTitle: string): strin
  * @param buffer ArrayBuffer of the MOBI/PalmDOC file.
  * @param options MOBI parse configuration options.
  */
-
-/**
- * Resolves HuffReader instance for HUFF/CDIC-compressed books (compression 17480).
- */
-function findHuffReader(
-  headerRecIndex: number,
-  huffOffsetCand: number,
-  huffCountCand: number,
-  getRecord: (idx: number) => Uint8Array | null,
-  numTotalRecords: number
-): HuffReader | null {
-  let huffRecord: Uint8Array | null = null;
-  const cdicRecords: Uint8Array[] = [];
-
-  // Candidate 1: headerRecIndex + huffOffsetCand
-  if (huffOffsetCand > 0 && headerRecIndex + huffOffsetCand < numTotalRecords) {
-    const cand = getRecord(headerRecIndex + huffOffsetCand);
-    if (cand && cand.length >= 8 && cand[0] === 0x48 && cand[1] === 0x55 && cand[2] === 0x46 && cand[3] === 0x46) {
-      huffRecord = cand;
-      const count = huffCountCand > 0 ? huffCountCand : 32;
-      for (let j = 1; j < count && headerRecIndex + huffOffsetCand + j < numTotalRecords; j++) {
-        const cdicCand = getRecord(headerRecIndex + huffOffsetCand + j);
-        if (cdicCand && cdicCand.length >= 8 && cdicCand[0] === 0x43 && cdicCand[1] === 0x44 && cdicCand[2] === 0x49 && cdicCand[3] === 0x43) {
-          cdicRecords.push(cdicCand);
-        } else {
-          break;
-        }
-      }
-    }
-  }
-
-  // Candidate 2: huffOffsetCand absolute
-  if (!huffRecord && huffOffsetCand > 0 && huffOffsetCand < numTotalRecords) {
-    const cand = getRecord(huffOffsetCand);
-    if (cand && cand.length >= 8 && cand[0] === 0x48 && cand[1] === 0x55 && cand[2] === 0x46 && cand[3] === 0x46) {
-      huffRecord = cand;
-      const count = huffCountCand > 0 ? huffCountCand : 32;
-      for (let j = 1; j < count && huffOffsetCand + j < numTotalRecords; j++) {
-        const cdicCand = getRecord(huffOffsetCand + j);
-        if (cdicCand && cdicCand.length >= 8 && cdicCand[0] === 0x43 && cdicCand[1] === 0x44 && cdicCand[2] === 0x49 && cdicCand[3] === 0x43) {
-          cdicRecords.push(cdicCand);
-        } else {
-          break;
-        }
-      }
-    }
-  }
-
-  // Candidate 3: Scan all records in PDB for 'HUFF'
-  if (!huffRecord) {
-    for (let i = 0; i < numTotalRecords; i++) {
-      const rec = getRecord(i);
-      if (rec && rec.length >= 8 && rec[0] === 0x48 && rec[1] === 0x55 && rec[2] === 0x46 && rec[3] === 0x46) {
-        huffRecord = rec;
-        for (let j = i + 1; j < numTotalRecords; j++) {
-          const cdicRec = getRecord(j);
-          if (cdicRec && cdicRec.length >= 8 && cdicRec[0] === 0x43 && cdicRec[1] === 0x44 && cdicRec[2] === 0x49 && cdicRec[3] === 0x43) {
-            cdicRecords.push(cdicRec);
-          } else {
-            break;
-          }
-        }
-        break;
-      }
-    }
-  }
-
-  if (huffRecord && cdicRecords.length > 0) {
-    try {
-      return new HuffReader(huffRecord, cdicRecords);
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
 export async function parseMobi(
   buffer: ArrayBuffer,
   options: MobiParseOptions = {}
 ): Promise<MobiParseResult> {
   const bytes = new Uint8Array(buffer);
-  const view = new DataView(buffer);
-
-  if (bytes.length < 78) {
-    throw new Error('Not a valid MOBI file: file size is smaller than PDB header (78 bytes).');
-  }
+  const budget = new ParserBudget('MOBI', KINDLE_LIMITS, options.limits);
+  const records = readKindleRecords(bytes, 'mobi', budget);
+  const { count: numRecords, read: getRecordData } = records;
 
   // 1. Read PDB Header
   let pdbName = '';
@@ -274,40 +102,6 @@ export async function parseMobi(
   }
   pdbName = pdbName.trim();
 
-  const numRecords = view.getUint16(76, false);
-  if (numRecords === 0) {
-    throw new Error('Invalid MOBI/PDB file: database contains zero records.');
-  }
-
-  if (bytes.length < 78 + numRecords * 8) {
-    throw new Error('Truncated MOBI/PDB file: record list header exceeds file bounds.');
-  }
-
-  // 2. Read PDB Record Offsets
-  const recordsMeta: PdbRecord[] = [];
-  for (let i = 0; i < numRecords; i++) {
-    const offset = view.getUint32(78 + i * 8, false);
-    const attributes = view.getUint8(78 + i * 8 + 4);
-    const uniqueId =
-      (view.getUint8(78 + i * 8 + 5) << 16) |
-      (view.getUint8(78 + i * 8 + 6) << 8) |
-      view.getUint8(78 + i * 8 + 7);
-
-    recordsMeta.push({ offset, attributes, uniqueId });
-  }
-
-  // Helper to slice a record
-  function getRecordData(index: number): Uint8Array | null {
-    if (index < 0 || index >= numRecords) return null;
-    const start = recordsMeta[index].offset;
-    const end = index + 1 < numRecords ? recordsMeta[index + 1].offset : bytes.length;
-    if (start > bytes.length || end > bytes.length || start >= end) {
-      return null;
-    }
-    return bytes.subarray(start, end);
-  }
-
-  // 3. Inspect Record 0 (Control Record)
   const record0 = getRecordData(0);
   if (!record0 || record0.length < 16) {
     throw new Error('Invalid MOBI/PalmDOC file: Record 0 is missing or corrupted.');
@@ -348,6 +142,7 @@ export async function parseMobi(
       const fullNameOffset = rec0View.getUint32(16 + 68, false);
       const fullNameLength = rec0View.getUint32(16 + 72, false);
       if (fullNameOffset + fullNameLength <= record0.length) {
+        budget.charge('allocations', fullNameLength * 2);
         const titleBytes = record0.subarray(fullNameOffset, fullNameOffset + fullNameLength);
         try {
           mobiFullName = new TextDecoder(textEncoding === 1252 ? 'windows-1252' : 'utf-8').decode(titleBytes).trim();
@@ -403,6 +198,7 @@ export async function parseMobi(
       const exthEnd = Math.min(exthOffset + exthLength, record0.length);
 
       for (let i = 0; i < exthRecordCount && pos + 8 <= exthEnd; i++) {
+        budget.charge('operations', 1);
         const recordType = rec0View.getUint32(pos, false);
         const recordLength = rec0View.getUint32(pos + 4, false);
         if (recordLength < 8 || pos + recordLength > exthEnd) break;
@@ -410,6 +206,7 @@ export async function parseMobi(
         const recordData = record0.subarray(pos + 8, pos + recordLength);
         pos += recordLength;
 
+        budget.charge('allocations', recordData.length * 2);
         const strVal = new TextDecoder('utf-8').decode(recordData).trim();
 
         switch (recordType) {
@@ -449,48 +246,17 @@ export async function parseMobi(
   }
 
   // 6. Decompress Text Records (Records 1 to textRecordCount)
-  let huffOffsetCandidate = 0;
-  let huffCountCandidate = 0;
-  if (record0.length >= 120) {
-    huffOffsetCandidate = rec0View.getUint32(112, false);
-    huffCountCandidate = rec0View.getUint32(116, false);
-  }
-  const huffReader = compression === 17480 ? findHuffReader(0, huffOffsetCandidate, huffCountCandidate, getRecordData, numRecords) : null;
-  const decompressedChunks: Uint8Array[] = [];
-  const maxTextRecords = Math.min(textRecordCount, numRecords - 1);
-
-  for (let r = 1; r <= maxTextRecords; r++) {
-    const rec = getRecordData(r);
-    if (!rec) break;
-
-    const trailingSize = getTrailingBytesSize(rec, extraRecordDataFlags);
-    const contentPayload = trailingSize > 0 && trailingSize < rec.length
-      ? rec.subarray(0, rec.length - trailingSize)
-      : rec;
-
-    if (compression === 2) {
-      decompressedChunks.push(decompressPalmDocLZ77(contentPayload));
-    } else if (compression === 1) {
-      decompressedChunks.push(contentPayload);
-    } else if (compression === 17480 && huffReader) {
-      decompressedChunks.push(huffReader.unpack(contentPayload));
-    } else {
-      decompressedChunks.push(contentPayload);
-    }
-  }
-
-  // Concatenate decompressed chunks
-  const totalLength = decompressedChunks.reduce((acc, c) => acc + c.length, 0);
-  const fullBytes = new Uint8Array(totalLength);
-  let chunkOffset = 0;
-  for (const chunk of decompressedChunks) {
-    fullBytes.set(chunk, chunkOffset);
-    chunkOffset += chunk.length;
+  let fullBytes: Uint8Array | null;
+  try {
+    fullBytes = decodeKindleText(records, 0, textRecordCount, compression, extraRecordDataFlags, budget);
+  } catch (error) {
+    if (error instanceof ParserResourceError || !isDrmFlagged) throw error;
+    fullBytes = null;
   }
 
   // Verify decompressed content
   let hasValidContent = false;
-  if (decompressedChunks.length > 0 && fullBytes.length > 0) {
+  if (fullBytes?.length) {
     const sample = fullBytes.subarray(0, Math.min(fullBytes.length, 2048));
     let sampleText = '';
     try {
@@ -510,7 +276,7 @@ export async function parseMobi(
     }
   }
 
-  if (!hasValidContent) {
+  if (!fullBytes || !hasValidContent) {
     if (isDrmFlagged) {
       throw new Error(
         'This MOBI book is protected with DRM encryption and cannot be read directly. ' +
@@ -525,6 +291,7 @@ export async function parseMobi(
 
   // 7. Decode HTML/Text Content
   let decodedText = '';
+  budget.charge('allocations', fullBytes.length * 2);
   const encodingToUse = options.defaultEncoding || (textEncoding === 1252 ? 'windows-1252' : 'utf-8');
 
   try {
@@ -539,6 +306,11 @@ export async function parseMobi(
 
   // If pure PalmDOC (plain text without HTML tags), wrap paragraphs in <p> tags
   if (!isMobi && !/<[a-z][\s\S]*>/i.test(decodedText)) {
+    budget.charge('allocations', decodedText.length * 4);
+    for (const _ of decodedText.matchAll(/[&<>\n]/g)) {
+      budget.charge('operations', 1);
+      budget.charge('allocations', 64);
+    }
     decodedText = decodedText
       .split(/\r?\n\r?\n+/)
       .map((para) => `<p>${escapeHtml(para).replace(/\r?\n/g, '<br/>')}</p>`)
@@ -553,8 +325,9 @@ export async function parseMobi(
       ? firstImageIndex + exth.coverOffset
       : firstImageIndex;
 
-    coverImage = embeddedRasterUrl(getRecordData(coverRecordIdx))
-      ?? embeddedRasterUrl(getRecordData(firstImageIndex));
+    const reserveCover = (chars: number) => budget.charge('allocations', chars * 4);
+    coverImage = embeddedRasterUrl(getRecordData(coverRecordIdx), reserveCover)
+      ?? embeddedRasterUrl(getRecordData(firstImageIndex), reserveCover);
   }
 
   // 9. Process and Split Chapters
@@ -562,6 +335,7 @@ export async function parseMobi(
   let chapters: Chapter[] = [];
 
   // Normalize MOBI pagebreaks into standard marker
+  chargeKindleMarkup(decodedText, budget);
   let normalizedHtml = decodedText.replace(/<mbp:pagebreak\s*\/?>/gi, '<!--mobi-pagebreak-->');
 
   // Strip non-book / idx / guide tags
@@ -569,7 +343,7 @@ export async function parseMobi(
     .replace(/<guide[\s\S]*?<\/guide>/gi, '')
     .replace(/<idx:entry[\s\S]*?<\/idx:entry>/gi, '');
 
-  normalizedHtml = inlineKindleImages(normalizedHtml, firstImageIndex, getRecordData);
+  normalizedHtml = inlineKindleImages(normalizedHtml, firstImageIndex, getRecordData, budget);
 
   if (autoDetectChapters) {
     let rawSections: string[] = [];

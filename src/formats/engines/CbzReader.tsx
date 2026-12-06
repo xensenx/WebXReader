@@ -25,8 +25,11 @@ import {
   type CSSProperties,
 } from 'react';
 import JSZip from 'jszip';
-import { openBudgetedZip, readZipEntryLimited } from '../../core/parsing/zip-budget';
+import { openBudgetedZip, readZipEntryLimited, ZIP_LIMITS } from '../../core/parsing/zip-budget';
+import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-raster';
+import { ActiveImageBudget } from '../../core/security/active-image-budget';
 import { COMIC_ARCHIVE_TOTAL_BYTES } from '../../core/parsing/archive-size-limits';
+import type { ParserBudget } from '../../core/security/resource-budget';
 import { AlertCircle } from 'lucide-react';
 import {
   naturalCompare,
@@ -80,6 +83,14 @@ export interface CbzReaderProps {
   zoomAnchor?: CbzZoomAnchor;
   onZoomGesture?: (deltaY: number, point?: { x: number; y: number }) => void;
   invertColors?: boolean;
+  /** Optional lower ceiling for constrained readers and boundary tests. */
+  maxActiveDecodedBytes?: number;
+  budgetOptions?: {
+    budget?: ParserBudget;
+    depth?: number;
+    totalBytes?: number;
+    format?: string;
+  };
 }
 
 interface PageSize {
@@ -303,6 +314,8 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
     zoomAnchor,
     onZoomGesture,
     invertColors = false,
+    maxActiveDecodedBytes,
+    budgetOptions,
   },
   ref
 ) {
@@ -328,6 +341,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
   const previewTransformRef = useRef<ComicZoomPreviewTransform | null>(null);
   const lastZoomAnchorRef = useRef<CbzZoomAnchor | undefined>(undefined);
   const blobUrlsRef = useRef<Map<number, string>>(new Map());
+  const decodedImagesRef = useRef(new ActiveImageBudget<number>(maxActiveDecodedBytes));
   const pendingPagesRef = useRef<Map<number, Promise<string | undefined>>>(new Map());
   const archiveGenerationRef = useRef(0);
   const onProgressUpdateRef = useRef(onProgressUpdate);
@@ -376,6 +390,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
   // Cleanup all blob URLs on unmount
   useEffect(() => {
     const urls = blobUrlsRef.current;
+    const decodedImages = decodedImagesRef.current;
     return () => {
       urls.forEach((url) => {
         try {
@@ -383,6 +398,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         } catch {}
       });
       urls.clear();
+      decodedImages.clear();
       archiveGenerationRef.current++;
       pendingPagesRef.current.clear();
       if (scrollFrameRef.current !== null) {
@@ -408,10 +424,30 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
       const load = (async () => { try {
         const blob = await pageLoaderRef.current(pageIndex);
         if (!blob || generation !== archiveGenerationRef.current) return undefined;
+        if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
+        const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
+          maxBytes: ZIP_LIMITS.entryBytes,
+          maxDimension: IMAGE_LIMITS.maxDimension,
+          maxPixels: IMAGE_LIMITS.maxPixels,
+        });
+        if (!header || (blob.type && blob.type !== header.mime) || generation !== archiveGenerationRef.current) return undefined;
+        if (!decodedImagesRef.current.reserve(pageIndex, header.width!, header.height!)) {
+          // A new spread may request its image before React runs navigation
+          // cleanup. Evict only pages outside the currently visible window.
+          if (Math.abs(pageIndex + 1 - currentPageRef.current) > 3) return undefined;
+          for (const [index, oldUrl] of blobUrlsRef.current) {
+            if (Math.abs(index + 1 - currentPageRef.current) <= 3) continue;
+            URL.revokeObjectURL(oldUrl);
+            blobUrlsRef.current.delete(index);
+            decodedImagesRef.current.release(index);
+          }
+          if (!decodedImagesRef.current.reserve(pageIndex, header.width!, header.height!)) return undefined;
+        }
         const url = URL.createObjectURL(blob);
         blobUrlsRef.current.set(pageIndex, url);
         return url;
       } catch (err) {
+        if (!blobUrlsRef.current.has(pageIndex)) decodedImagesRef.current.release(pageIndex);
         console.error(`Failed to load comic page ${pageIndex + 1}:`, err);
         return undefined;
       } finally {
@@ -430,6 +466,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
     pendingPagesRef.current.clear();
     blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     blobUrlsRef.current.clear();
+    decodedImagesRef.current.clear();
     setLoading(true);
     setError(null);
     hasRestoredInitialRef.current = false;
@@ -453,7 +490,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         const formatType = format || (detected !== 'unknown' ? detected : 'cbz');
 
         if (formatType === 'cbr' || formatType === 'cb7') {
-          const session = await openComicArchiveSession(fileData, formatType);
+          const session = await openComicArchiveSession(fileData, formatType, budgetOptions);
           if (!active) {
             session.close();
             return;
@@ -462,7 +499,12 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
           pageLoaderRef.current = (idx) => session.getPageBlob(idx);
           finishLoad(session.pageNames.length);
         } else {
-          const zip = await openBudgetedZip(fileData, COMIC_ARCHIVE_TOTAL_BYTES);
+          const zip = await openBudgetedZip(fileData, {
+            totalBytes: budgetOptions?.totalBytes ?? COMIC_ARCHIVE_TOTAL_BYTES,
+            budget: budgetOptions?.budget,
+            depth: budgetOptions?.depth ?? 0,
+            format: budgetOptions?.format ?? 'Comic ZIP',
+          });
           const images: { path: string; entry: JSZip.JSZipObject }[] = [];
 
           zip.forEach((path, entry) => {
@@ -502,13 +544,14 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         sessionRef.current = null;
       }
     };
-  }, [fileData, format]);
+  }, [fileData, format, budgetOptions]);
 
   useEffect(() => {
     for (const [index, url] of blobUrlsRef.current) {
       if (Math.abs(index + 1 - currentPage) > 3) {
         URL.revokeObjectURL(url);
         blobUrlsRef.current.delete(index);
+        decodedImagesRef.current.release(index);
       }
     }
   }, [currentPage]);

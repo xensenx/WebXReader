@@ -654,7 +654,8 @@ export function ReaderView() {
         pdfReaderRef.current.goToPage(page);
       }
     } else {
-      const targetEl = document.getElementById(`chapter-${chapterId}`);
+      const targetEl = Array.from(readerStageRef.current?.querySelectorAll<HTMLElement>('section[data-chapter-id]') ?? [])
+        .find((section) => section.dataset.chapterId === chapterId);
       if (targetEl) navigateToReaderElement(targetEl);
     }
   };

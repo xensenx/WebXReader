@@ -89,7 +89,9 @@ describe('Backup and Export Service', () => {
     });
     await addBook(book);
 
-    await downloadLibraryBackup();
+    const result = await downloadLibraryBackup();
+
+    expect(result.missingContent).toBe(1);
 
     expect(createdElements.length).toBe(1);
     expect(clickedLinks.length).toBe(1);
@@ -104,6 +106,24 @@ describe('Backup and Export Service', () => {
     expect(backup.books).toHaveLength(1);
     expect(backup.contents[0].rawText).toBe('sample text');
     expect(backup.version).toBe(2);
+    expect(backup.contentMode).toBe('complete');
+  });
+
+  it('exports reading data explicitly without document content', async () => {
+    await addBook(createMockBook());
+    await saveBookContent({ bookId: 'test-book-id', format: 'txt', rawText: 'private text' });
+    const json = await new Response(await exportBackupStream('metadata-only')).text();
+    const backup = JSON.parse(json);
+    expect(backup.contentMode).toBe('metadata-only');
+    expect(backup.books).toHaveLength(1);
+    expect(backup.contents).toEqual([]);
+    await clearDatabase();
+    const result = await restoreLibraryBackup(new File([json], 'reading-data.json'));
+    expect(result.booksRestored).toBe(1);
+    expect(result.metadataOnlyBooks).toBe(1);
+    expect(result.missingContent).toBe(0);
+    expect((await getBook('test-book-id'))?.fileSize).toBe(0);
+    expect(await getBookContent('test-book-id')).toBeUndefined();
   });
 
   it('restores library backup from valid JSON File', async () => {

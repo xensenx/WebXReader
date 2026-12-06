@@ -169,11 +169,10 @@ describe('DOCX Parser', () => {
   });
 
   it('extracts embedded cover images from word/media', async () => {
-    // 8-byte minimal PNG header + IHDR chunk dummy
-    const dummyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const validPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/AwMDEwMDAAMYAAQMAA4d/nOIAAAAASUVORK5CYII=', 'base64');
     const docxData = await createDocxZip({
       images: {
-        'cover.png': dummyPng,
+        'cover.png': validPng,
       },
     });
 
