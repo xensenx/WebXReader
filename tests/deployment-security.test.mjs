@@ -25,7 +25,7 @@ test('uses the same response security headers on all four header-capable mirrors
 });
 
 test('retains only the matching JSON-LD hash and loads registration as a module', () => {
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script(?:\s+[^>]*)?>/gi)];
   const inline = scripts.filter(([, , body]) => body.trim());
   assert.equal(inline.length, 1);
   assert.match(inline[0][1], /type="application\/ld\+json"/);
