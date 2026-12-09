@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseFb2 } from '../../core/parsing/fb2-parser';
 import type { Chapter } from '../../types/book';
 
 export const fb2Format: FormatDefinition = {
@@ -26,6 +25,7 @@ export const fb2Format: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseFb2 } = await import('../../core/parsing/fb2-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const { chapters, metadata, rawText, coverImage } = await parseFb2(buffer, {
       autoDetectChapters: context.autoDetectChapters ?? true,

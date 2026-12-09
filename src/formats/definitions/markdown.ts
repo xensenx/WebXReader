@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsText } from '../../utils';
-import { parseMarkdown } from '../../core/parsing/markdown-parser';
 import type { Chapter } from '../../types/book';
 
 export const markdownFormat: FormatDefinition = {
@@ -22,6 +21,7 @@ export const markdownFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseMarkdown } = await import('../../core/parsing/markdown-parser');
     const text = await readFileAsText(file, context.textEncoding);
     const { chapters, metadata } = parseMarkdown(text);
 

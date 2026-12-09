@@ -1,14 +1,10 @@
 /**
  * Schema, resource-budget, and sanitization boundary for untrusted JSON backups
- * and persisted user/book preference records.
+ * and persisted per-book preference records.
  */
 
 import { getStoredBookCover } from '../../assets/covers/default-book-cover';
-import { normalizeLibraryName } from '../../features/library/library-name';
-import { getFormat } from '../../formats/registry';
 import {
-  APP_THEME_OPTIONS,
-  DEFAULT_SETTINGS,
   type Annotation,
   type BackupBookContent,
   type BackupData,
@@ -20,47 +16,21 @@ import {
   type Chapter,
   type ComicFitMode,
   type ComicReadingDirection,
-  type FormatSettings,
   type HighlightColor,
-  type LibraryLayout,
   type ReaderSheetColor,
   type ReadingMode,
   type ReadingProgress,
   type ReadingStatus,
-  type SortDirection,
-  type SortField,
   type UserSettings,
 } from '../../types/book';
 import { COVER_LIMITS } from '../parsing/embedded-raster';
 import { normalizeReaderTypography } from '../security/reader-typography';
 import { documentLink, rasterDataUrl } from '../security/url-policy';
-import { MAX_JSON_BACKUP_BYTES, normalizeStorageLimit } from './storage-limits';
+import { BACKUP_LIMITS } from './backup-limits';
+import { COMIC_DIRECTIONS, COMIC_FIT_MODES, READING_MODES, SHEET_COLORS } from './preferences-validation';
+import { DANGEROUS_OBJECT_KEYS, isBookFormat, isNonNegativeFinite, isPlainObject, readOwn } from './record-validation';
 
-export const BACKUP_LIMITS = {
-  maxJsonBytes: MAX_JSON_BACKUP_BYTES,
-  maxDecodedBytes: MAX_JSON_BACKUP_BYTES,
-  maxBooks: 10_000,
-  maxContents: 10_000,
-  maxProgress: 10_000,
-  maxBookSettings: 10_000,
-  maxSeries: 10_000,
-  maxBookmarks: 100_000,
-  maxAnnotations: 100_000,
-  maxTocDepth: 32,
-  maxTocNodesPerBook: 5_000,
-  maxChaptersPerBook: 5_000,
-  maxTotalChapters: 100_000,
-  maxAppVersionLength: 64,
-  maxIdLength: 256,
-  maxTitleLength: 2048,
-  maxShortFieldLength: 1024,
-  maxDescriptionLength: 100_000,
-  maxNoteLength: 100_000,
-  maxTagLength: 128,
-  maxTagsPerBook: 100,
-  maxIdentifiersPerBook: 50,
-  maxCoverBytes: COVER_LIMITS.maxUploadBytes,
-} as const;
+export { BACKUP_LIMITS } from './backup-limits';
 
 /** The JSON file ceiling applies to UTF-8 bytes, including base64 and escaping. */
 export function assertBackupJsonSize(json: string, maxBytes = BACKUP_LIMITS.maxJsonBytes): void {
@@ -107,39 +77,10 @@ export function validateExportContentStructure(
   }
 }
 
-export const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 const READING_STATUSES = new Set<ReadingStatus>(['unread', 'reading', 'completed']);
-const READING_MODES = new Set<ReadingMode>(['scroll', 'paginated', 'vertical', 'horizontal']);
-const SHEET_COLORS = new Set<ReaderSheetColor>(['paper', 'archive', 'dark']);
-const LIBRARY_LAYOUTS = new Set<LibraryLayout>(['grid', 'list']);
-const SORT_FIELDS = new Set<SortField>(['custom', 'title', 'author', 'importedAt', 'lastOpenedAt', 'progress']);
-const SORT_DIRECTIONS = new Set<SortDirection>(['asc', 'desc']);
 const HIGHLIGHT_COLORS = new Set<HighlightColor>(['yellow', 'green', 'blue', 'pink', 'orange']);
-const COMIC_DIRECTIONS = new Set<ComicReadingDirection>(['ltr', 'rtl']);
-const COMIC_FIT_MODES = new Set<ComicFitMode>(['contain', 'width', 'height']);
-const APP_THEMES = new Set<string>(APP_THEME_OPTIONS.map(({ value }) => value));
 
 type SanitizeBookChapter = typeof import('../parsing/sanitize-reader-html').sanitizeBookChapter;
-
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-export function readOwn<T = unknown>(obj: Record<string, unknown>, key: string): T | undefined {
-  if (DANGEROUS_OBJECT_KEYS.has(key) || !Object.hasOwn(obj, key)) return undefined;
-  return obj[key] as T;
-}
-
-export function isBookFormat(value: unknown): value is BookFormat {
-  return typeof value === 'string' && !DANGEROUS_OBJECT_KEYS.has(value) && Boolean(getFormat(value as BookFormat));
-}
-
-function isNonNegativeFinite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
 
 function normalizeStringField(value: unknown, maxLength: number, fallback = ''): string {
   if (typeof value !== 'string') return fallback;
@@ -325,215 +266,6 @@ function validateChapterTree(
   if (walked === 'malformed') return { status: 'malformed' };
   if (!Array.isArray(walked)) return { status: 'limit-exceeded', reason: walked.limitError };
   return { status: 'ok', chapters: walked, count: localCount };
-}
-
-function normalizeFormatSettings(raw: unknown): Partial<Record<BookFormat, FormatSettings>> {
-  if (!isPlainObject(raw)) return {};
-  const result: Partial<Record<BookFormat, FormatSettings>> = {};
-  for (const formatKey of Object.keys(raw)) {
-    if (!isBookFormat(formatKey)) continue;
-    const rawPrefs = raw[formatKey];
-    if (!isPlainObject(rawPrefs)) continue;
-
-    const picked: FormatSettings = {};
-    const fontFamily = readOwn(rawPrefs, 'fontFamily');
-    const fontSize = readOwn(rawPrefs, 'fontSize');
-    const lineHeight = readOwn(rawPrefs, 'lineHeight');
-    const paragraphSpacing = readOwn(rawPrefs, 'paragraphSpacing');
-    const letterSpacing = readOwn(rawPrefs, 'letterSpacing');
-    const textAlign = readOwn(rawPrefs, 'textAlign');
-    const textIndent = readOwn(rawPrefs, 'textIndent');
-    const maxContentWidth = readOwn(rawPrefs, 'maxContentWidth');
-    const contentMargin = readOwn(rawPrefs, 'contentMargin');
-    const readingMode = readOwn(rawPrefs, 'readingMode');
-    const comicDirection = readOwn(rawPrefs, 'comicReadingDirection');
-    const comicFit = readOwn(rawPrefs, 'comicFitMode');
-    const rtfPreserveAlignment = readOwn(rawPrefs, 'rtfPreserveAlignment');
-    const sheetColor = readOwn(rawPrefs, 'readerSheetColor');
-    const expandContent = readOwn(rawPrefs, 'expandContent');
-    const invertColors = readOwn(rawPrefs, 'invertColors');
-
-    if (fontFamily !== undefined) picked.fontFamily = fontFamily as string;
-    if (fontSize !== undefined) picked.fontSize = fontSize as number;
-    if (lineHeight !== undefined) picked.lineHeight = lineHeight as number;
-    if (paragraphSpacing !== undefined) picked.paragraphSpacing = paragraphSpacing as number;
-    if (letterSpacing !== undefined) picked.letterSpacing = letterSpacing as number;
-    if (textAlign !== undefined) picked.textAlign = textAlign as FormatSettings['textAlign'];
-    if (textIndent !== undefined) picked.textIndent = textIndent as number;
-    if (maxContentWidth !== undefined) picked.maxContentWidth = maxContentWidth as number;
-    if (contentMargin !== undefined) picked.contentMargin = contentMargin as number;
-    if (typeof readingMode === 'string' && READING_MODES.has(readingMode as ReadingMode)) {
-      picked.readingMode = readingMode as ReadingMode;
-    }
-    if (typeof comicDirection === 'string' && COMIC_DIRECTIONS.has(comicDirection as ComicReadingDirection)) {
-      picked.comicReadingDirection = comicDirection as ComicReadingDirection;
-    }
-    if (typeof comicFit === 'string' && COMIC_FIT_MODES.has(comicFit as ComicFitMode)) {
-      picked.comicFitMode = comicFit as ComicFitMode;
-    }
-    if (typeof rtfPreserveAlignment === 'boolean') picked.rtfPreserveAlignment = rtfPreserveAlignment;
-    if (typeof sheetColor === 'string' && SHEET_COLORS.has(sheetColor as ReaderSheetColor)) {
-      picked.readerSheetColor = sheetColor as ReaderSheetColor;
-    }
-    if (typeof expandContent === 'boolean') picked.expandContent = expandContent;
-    if (typeof invertColors === 'boolean') picked.invertColors = invertColors;
-
-    result[formatKey] = normalizeReaderTypography(picked);
-  }
-  return result;
-}
-
-export function normalizeSafeUserSettings(input: unknown): UserSettings {
-  const raw = isPlainObject(input) ? input : {};
-  const rawTheme = readOwn(raw, 'theme');
-  const mappedTheme = rawTheme === 'light' ? 'dark' : rawTheme;
-  const theme = typeof mappedTheme === 'string' && APP_THEMES.has(mappedTheme)
-    ? (mappedTheme as UserSettings['theme'])
-    : DEFAULT_SETTINGS.theme;
-
-  const typography = normalizeReaderTypography(
-    {
-      fontFamily: readOwn(raw, 'fontFamily') as string | undefined,
-      fontSize: readOwn(raw, 'fontSize') as number | undefined,
-      lineHeight: readOwn(raw, 'lineHeight') as number | undefined,
-      paragraphSpacing: readOwn(raw, 'paragraphSpacing') as number | undefined,
-      letterSpacing: readOwn(raw, 'letterSpacing') as number | undefined,
-      wordSpacing: readOwn(raw, 'wordSpacing') as number | undefined,
-      textAlign: readOwn(raw, 'textAlign') as UserSettings['textAlign'] | undefined,
-      textIndent: readOwn(raw, 'textIndent') as number | undefined,
-      maxContentWidth: readOwn(raw, 'maxContentWidth') as number | undefined,
-      contentMargin: readOwn(raw, 'contentMargin') as number | undefined,
-    },
-    true,
-  );
-
-  const rawGridCols = readOwn(raw, 'libraryGridColumns');
-  const libraryGridColumns: UserSettings['libraryGridColumns'] =
-    rawGridCols === 5 || rawGridCols === 6 ? rawGridCols : 4;
-
-  const rawMode = readOwn(raw, 'defaultReadingMode');
-  const defaultReadingMode =
-    typeof rawMode === 'string' && READING_MODES.has(rawMode as ReadingMode)
-      ? (rawMode as ReadingMode)
-      : DEFAULT_SETTINGS.defaultReadingMode;
-
-  const rawSheet = readOwn(raw, 'readerSheetColor');
-  const readerSheetColor =
-    typeof rawSheet === 'string' && SHEET_COLORS.has(rawSheet as ReaderSheetColor)
-      ? (rawSheet as ReaderSheetColor)
-      : DEFAULT_SETTINGS.readerSheetColor;
-
-  const rawLayout = readOwn(raw, 'libraryLayout');
-  const libraryLayout =
-    typeof rawLayout === 'string' && LIBRARY_LAYOUTS.has(rawLayout as LibraryLayout)
-      ? (rawLayout as LibraryLayout)
-      : DEFAULT_SETTINGS.libraryLayout;
-
-  const rawSortField = readOwn(raw, 'librarySortField');
-  const librarySortField =
-    typeof rawSortField === 'string' && SORT_FIELDS.has(rawSortField as SortField)
-      ? (rawSortField as SortField)
-      : DEFAULT_SETTINGS.librarySortField;
-
-  const rawSortDir = readOwn(raw, 'librarySortDirection');
-  const librarySortDirection =
-    typeof rawSortDir === 'string' && SORT_DIRECTIONS.has(rawSortDir as SortDirection)
-      ? (rawSortDir as SortDirection)
-      : DEFAULT_SETTINGS.librarySortDirection;
-
-  const rawCustomOrder = readOwn(raw, 'customBookOrder');
-  const customBookOrder: string[] = [];
-  if (Array.isArray(rawCustomOrder)) {
-    const seenOrderIds = new Set<string>();
-    for (const id of rawCustomOrder) {
-      if (typeof id !== 'string' || !id || id.length > BACKUP_LIMITS.maxIdLength || seenOrderIds.has(id)) continue;
-      seenOrderIds.add(id);
-      customBookOrder.push(id);
-      if (customBookOrder.length >= BACKUP_LIMITS.maxBooks) break;
-    }
-  }
-
-  const rawWarningMb = readOwn(raw, 'importSizeWarningMB');
-  const importSizeWarningMB =
-    typeof rawWarningMb === 'number' && Number.isFinite(rawWarningMb) && rawWarningMb >= 1 && rawWarningMb <= 10240
-      ? rawWarningMb
-      : DEFAULT_SETTINGS.importSizeWarningMB;
-
-  const rawUpdatedAt = readOwn(raw, 'updatedAt');
-  const updatedAt = isNonNegativeFinite(rawUpdatedAt) ? rawUpdatedAt : Date.now();
-
-  const settings: UserSettings = {
-    id: 'global',
-    theme,
-    defaultReadingMode,
-    fontFamily: typography.fontFamily ?? DEFAULT_SETTINGS.fontFamily,
-    fontSize: typography.fontSize ?? DEFAULT_SETTINGS.fontSize,
-    lineHeight: typography.lineHeight ?? DEFAULT_SETTINGS.lineHeight,
-    paragraphSpacing: typography.paragraphSpacing ?? DEFAULT_SETTINGS.paragraphSpacing,
-    letterSpacing: typography.letterSpacing ?? DEFAULT_SETTINGS.letterSpacing,
-    wordSpacing: typography.wordSpacing ?? DEFAULT_SETTINGS.wordSpacing,
-    textAlign: typography.textAlign ?? DEFAULT_SETTINGS.textAlign,
-    textIndent: typography.textIndent ?? DEFAULT_SETTINGS.textIndent,
-    maxContentWidth: typography.maxContentWidth ?? DEFAULT_SETTINGS.maxContentWidth,
-    contentMargin: typography.contentMargin ?? DEFAULT_SETTINGS.contentMargin,
-    readerSheetColor,
-    expandContent:
-      typeof readOwn(raw, 'expandContent') === 'boolean'
-        ? Boolean(readOwn(raw, 'expandContent'))
-        : DEFAULT_SETTINGS.expandContent,
-    formatSettings: normalizeFormatSettings(readOwn(raw, 'formatSettings')),
-    libraryName: normalizeLibraryName(readOwn(raw, 'libraryName')),
-    libraryLayout,
-    libraryGridColumns,
-    librarySortField,
-    librarySortDirection,
-    customBookOrder,
-    autoDetectChapters:
-      typeof readOwn(raw, 'autoDetectChapters') === 'boolean'
-        ? Boolean(readOwn(raw, 'autoDetectChapters'))
-        : DEFAULT_SETTINGS.autoDetectChapters,
-    autoDetectChaptersRtf:
-      typeof readOwn(raw, 'autoDetectChaptersRtf') === 'boolean'
-        ? Boolean(readOwn(raw, 'autoDetectChaptersRtf'))
-        : DEFAULT_SETTINGS.autoDetectChaptersRtf,
-    autoDetectChaptersMobi:
-      typeof readOwn(raw, 'autoDetectChaptersMobi') === 'boolean'
-        ? Boolean(readOwn(raw, 'autoDetectChaptersMobi'))
-        : DEFAULT_SETTINGS.autoDetectChaptersMobi,
-    autoDetectChaptersAzw3:
-      typeof readOwn(raw, 'autoDetectChaptersAzw3') === 'boolean'
-        ? Boolean(readOwn(raw, 'autoDetectChaptersAzw3'))
-        : DEFAULT_SETTINGS.autoDetectChaptersAzw3,
-    autoDetectChaptersDocx:
-      typeof readOwn(raw, 'autoDetectChaptersDocx') === 'boolean'
-        ? Boolean(readOwn(raw, 'autoDetectChaptersDocx'))
-        : DEFAULT_SETTINGS.autoDetectChaptersDocx,
-    autoDetectChaptersDoc:
-      typeof readOwn(raw, 'autoDetectChaptersDoc') === 'boolean'
-        ? Boolean(readOwn(raw, 'autoDetectChaptersDoc'))
-        : DEFAULT_SETTINGS.autoDetectChaptersDoc,
-    fb2IncludeNotes:
-      typeof readOwn(raw, 'fb2IncludeNotes') === 'boolean'
-        ? Boolean(readOwn(raw, 'fb2IncludeNotes'))
-        : DEFAULT_SETTINGS.fb2IncludeNotes,
-    importSizeWarningMB,
-    importFileLimitBytes: normalizeStorageLimit(readOwn(raw, 'importFileLimitBytes')),
-    librarySizeLimitBytes: normalizeStorageLimit(readOwn(raw, 'librarySizeLimitBytes')),
-    invertColors:
-      typeof readOwn(raw, 'invertColors') === 'boolean'
-        ? Boolean(readOwn(raw, 'invertColors'))
-        : DEFAULT_SETTINGS.invertColors,
-    updatedAt,
-  };
-
-  const sidebarExpanded = readOwn(raw, 'sidebarExpanded');
-  if (typeof sidebarExpanded === 'boolean') settings.sidebarExpanded = sidebarExpanded;
-  const continueReadingRetracted = readOwn(raw, 'continueReadingRetracted');
-  if (typeof continueReadingRetracted === 'boolean') {
-    settings.continueReadingRetracted = continueReadingRetracted;
-  }
-
-  return settings;
 }
 
 export function validateBackupEnvelope(value: unknown): BackupData {

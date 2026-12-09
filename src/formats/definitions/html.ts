@@ -4,8 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { decodeHtmlDocument } from '../../core/parsing/html-encoding';
-import { parseHtml } from '../../core/parsing/html-parser';
 import type { Chapter } from '../../types/book';
 
 export const htmlFormat: FormatDefinition = {
@@ -23,6 +21,8 @@ export const htmlFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { decodeHtmlDocument } = await import('../../core/parsing/html-encoding');
+    const { parseHtml } = await import('../../core/parsing/html-parser');
     const text = decodeHtmlDocument(await readFileAsArrayBuffer(file), context.textEncoding);
     const { chapters, metadata } = parseHtml(text);
 

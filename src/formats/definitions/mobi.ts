@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseMobi } from '../../core/parsing/mobi-parser';
 import type { Chapter } from '../../types/book';
 
 export const mobiFormat: FormatDefinition = {
@@ -26,6 +25,7 @@ export const mobiFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseMobi } = await import('../../core/parsing/mobi-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const { chapters, metadata, rawText, coverImage } = await parseMobi(buffer, {
       autoDetectChapters: context.autoDetectChapters ?? true,

@@ -6,9 +6,12 @@ import {
   validSize,
   type ParserLimits,
 } from '../security/resource-budget';
-import { ARCHIVE_TOTAL_BYTES } from './archive-size-limits';
+import { ARCHIVE_TOTAL_BYTES, ZIP_LIMITS } from './archive-size-limits';
+import { bytesToBase64 } from './base64';
 
-const MEGABYTE = 1024 * 1024;
+export { ZIP_LIMITS } from './archive-size-limits';
+export { bytesToBase64 } from './base64';
+
 const ZIP_EOCD_SIGNATURE = 0x06054b50;
 const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
 const ZIP64_EOCD_SIGNATURE = 0x06064b50;
@@ -23,14 +26,6 @@ const UNIX_DIRECTORY = 0o040000;
 const UNIX_SYMLINK = 0o120000;
 const MAX_UINT32 = 0xffffffff;
 const MAX_UINT16 = 0xffff;
-
-export const ZIP_LIMITS = {
-  entries: 2000,
-  depth: 32,
-  entryBytes: 50 * MEGABYTE,
-  totalBytes: ARCHIVE_TOTAL_BYTES,
-  coverBytes: 5 * MEGABYTE,
-};
 
 export const ARCHIVE_PARSER_LIMITS: ParserLimits = {
   output: ARCHIVE_TOTAL_BYTES,
@@ -1008,12 +1003,4 @@ export async function openBudgetedZip(
   const preflight = preflightZipCentralDirectory(bytes, totalLimitOrOptions);
   const zip = await JSZip.loadAsync(bytes);
   return validateZipArchive(zip, totalLimitOrOptions, preflight);
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  const parts: string[] = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  }
-  return btoa(parts.join(''));
 }

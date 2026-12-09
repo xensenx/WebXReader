@@ -7,7 +7,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseImage } from '../../core/parsing/image-parser';
 
 export const jpegFormat: FormatDefinition = {
   id: 'jpeg',
@@ -31,6 +30,7 @@ export const jpegFormat: FormatDefinition = {
     customTypography: false,
   },
   async parse(file: File, _context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseImage } = await import('../../core/parsing/image-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const parsed = await parseImage(buffer, { filename: file.name, expectedFormat: 'jpeg' });
 

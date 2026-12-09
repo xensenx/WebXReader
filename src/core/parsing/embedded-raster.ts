@@ -1,5 +1,6 @@
 ﻿import { ParserBudget, ParserResourceError } from '../security/resource-budget';
-import { bytesToBase64, ZIP_LIMITS } from './zip-budget';
+import { ZIP_LIMITS } from './archive-size-limits';
+import { bytesToBase64 } from './base64';
 import { primaryAvifExtent } from './avif-metadata';
 
 const MEGABYTE = 1024 * 1024;

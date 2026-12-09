@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseCbr } from '../../core/parsing/cbr-parser';
 
 export const cbrFormat: FormatDefinition = {
   id: 'cbr',
@@ -31,6 +30,7 @@ export const cbrFormat: FormatDefinition = {
     customTypography: false,
   },
   async parse(file: File): Promise<FormatParsedData> {
+    const { parseCbr } = await import('../../core/parsing/cbr-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
     const { metadata, tableOfContents, coverImage, readingDirection } = await parseCbr(arrayBuffer);
 

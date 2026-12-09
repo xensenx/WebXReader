@@ -1,4 +1,5 @@
 import { IMAGE_LIMITS, validateRasterBytes } from '../parsing/embedded-raster';
+import { base64ToBytes } from '../parsing/base64';
 
 export type OwnsImageUrl = (url: string) => boolean;
 
@@ -112,8 +113,7 @@ export function rasterDataUrl(
   try {
     // The encoded size is bounded above; inspect the complete structure so a
     // late JPEG SOF or animation frame cannot evade validation.
-    const decoded = atob(input.slice(payloadStart));
-    const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+    const bytes = base64ToBytes(input.slice(payloadStart));
     const header = validateRasterBytes(bytes, {
       maxBytes,
       maxDimension: options?.maxDimension ?? IMAGE_LIMITS.maxDimension,

@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parsePdf } from '../../core/parsing/pdf-parser';
 
 export const pdfFormat: FormatDefinition = {
   id: 'pdf',
@@ -23,6 +22,7 @@ export const pdfFormat: FormatDefinition = {
     customTypography: false,
   },
   async parse(file: File): Promise<FormatParsedData> {
+    const { parsePdf } = await import('../../core/parsing/pdf-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
     const { metadata, tableOfContents, coverImage } = await parsePdf(arrayBuffer);
 

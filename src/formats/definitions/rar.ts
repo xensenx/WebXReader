@@ -8,7 +8,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseRar } from '../../core/parsing/rar-parser';
 
 export const rarFormat: FormatDefinition = {
   id: 'rar',
@@ -32,6 +31,7 @@ export const rarFormat: FormatDefinition = {
     fitMode: true,
   },
   async parse(file: File, _context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseRar } = await import('../../core/parsing/rar-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const parsed = await parseRar(buffer, { filename: file.name });
 

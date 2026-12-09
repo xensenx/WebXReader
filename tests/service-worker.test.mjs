@@ -116,7 +116,7 @@ test('hashed JS bundles reach the shell handler while development modules bypass
   assert.equal(handled.length, 2);
 });
 
-test('caches the deferred workspace and its styles without prefetching optional reader engines', async () => {
+test('caches the workspace, import parsers and backup validation without prefetching optional reader engines', async () => {
   const sw = worker();
   sw.context.fetch = async (url) => {
     if (url === scope + 'index.html') return new Response('<script src="assets/index-Ab12_cd3.js"></script>');
@@ -131,11 +131,14 @@ test('caches the deferred workspace and its styles without prefetching optional 
         imports: ['src/app/WorkspaceRoutes.tsx'],
       },
       'src/formats/engines/EpubReader.tsx': { file: 'assets/EpubReader-0112ccab.js' },
+      'src/core/parsing/epub-parser.ts': { file: 'assets/epub-parser-55caca21.js', imports: ['_common'] },
+      'src/core/storage/backup-validation.ts': { file: 'assets/backup-validation-453ab981.js' },
     });
   };
   const assets = Array.from(await sw.run('discoverShellAssets()'));
   for (const path of ['webxreader.svg', 'assets/index-Ab12_cd3.js', 'assets/WorkspaceRoutes-077fdb13.js',
-    'assets/WorkspaceRoutes-2476acde.css', 'assets/common-45ab21ef.js']) assert.ok(assets.includes(scope + path));
+    'assets/WorkspaceRoutes-2476acde.css', 'assets/common-45ab21ef.js',
+    'assets/epub-parser-55caca21.js', 'assets/backup-validation-453ab981.js']) assert.ok(assets.includes(scope + path));
   assert.ok(!assets.some((url) => url.includes('EpubReader') || url.includes('outside.test')));
 });
 

@@ -18,22 +18,9 @@ import type {
   BackupData,
   BackupBookContent,
 } from '../../types/book';
-import {
-  normalizeSafeUserSettings,
-  validateAndSanitizeBookContents,
-  validateBackupEnvelope,
-  validateRestoredAnnotation,
-  validateRestoredBook,
-  validateRestoredBookSettings,
-  validateRestoredBookmark,
-  validateRestoredProgress,
-  BACKUP_LIMITS,
-  assertBackupJsonSize,
-  assertBackupRecordCounts,
-  validateExportContentStructure,
-  isPlainObject,
-  readOwn,
-} from './backup-validation';
+import { BACKUP_LIMITS } from './backup-limits';
+import { normalizeSafeUserSettings } from './preferences-validation';
+import { isPlainObject, readOwn } from './record-validation';
 import { BROWSER_QUOTA_ERROR, isStorageQuotaError, libraryLimitError, normalizeStorageLimit } from './storage-limits';
 
 const DB_NAME = 'webxreader';
@@ -740,25 +727,27 @@ function hasUsableContent(content: {
   ));
 }
 
-function validateExportChild(key: string, value: unknown): void {
-  const valid = key === 'progress' ? validateRestoredProgress(value)
-    : key === 'bookmarks' ? validateRestoredBookmark(value)
-      : key === 'annotations' ? validateRestoredAnnotation(value)
-        : key === 'bookSettings' ? validateRestoredBookSettings(value) : true;
+type BackupValidation = typeof import('./backup-validation');
+
+function validateExportChild(validation: BackupValidation, key: string, value: unknown): void {
+  const valid = key === 'progress' ? validation.validateRestoredProgress(value)
+    : key === 'bookmarks' ? validation.validateRestoredBookmark(value)
+      : key === 'annotations' ? validation.validateRestoredAnnotation(value)
+        : key === 'bookSettings' ? validation.validateRestoredBookSettings(value) : true;
   if (!valid) throw new Error('Stored reading data cannot be backed up safely.');
 }
 
-function classifyExport(backup: BackupData): void {
+function classifyExport(validation: BackupValidation, backup: BackupData): void {
   const tocState = { count: 0, maxTotal: BACKUP_LIMITS.maxTotalChapters };
   for (const book of backup.books) {
-    if (!validateRestoredBook(book, tocState)) throw new Error('Stored book metadata cannot be backed up safely.');
+    if (!validation.validateRestoredBook(book, tocState)) throw new Error('Stored book metadata cannot be backed up safely.');
   }
   const chapterState = { count: 0, maxTotal: BACKUP_LIMITS.maxTotalChapters };
-  for (const content of backup.contents ?? []) validateExportContentStructure(content, chapterState);
+  for (const content of backup.contents ?? []) validation.validateExportContentStructure(content, chapterState);
   for (const [key, records] of [
     ['progress', backup.progress], ['bookmarks', backup.bookmarks],
     ['annotations', backup.annotations], ['bookSettings', backup.bookSettings],
-  ] as const) for (const record of records) validateExportChild(key, record);
+  ] as const) for (const record of records) validateExportChild(validation, key, record);
   const contents = new Map(backup.contents?.map((content) => [content.bookId, content]));
   backup.contentMode = backup.books.some(({ id }) => !hasUsableContent(contents.get(id))) ? 'partial' : 'complete';
   const decoded = backup.contents?.reduce((sum, content) => sum + estimateContentBytes(content), 0) ?? 0;
@@ -788,7 +777,7 @@ export async function backupExportMissingContentCount(): Promise<number> {
 }
 
 export async function exportBackup(): Promise<BackupData> {
-  const [db, settings] = await Promise.all([getDb(), getSettings()]);
+  const [db, settings, validation] = await Promise.all([getDb(), getSettings(), import('./backup-validation')]);
   const books = await listBooks();
   if (books.length > BACKUP_LIMITS.maxBooks) throw new Error('Backup contains too many books.');
   
@@ -821,9 +810,9 @@ export async function exportBackup(): Promise<BackupData> {
       if (completed === total) {
         try {
           const backup = results as BackupData;
-          assertBackupRecordCounts(backup);
-          classifyExport(backup);
-          assertBackupJsonSize(JSON.stringify(backup));
+          validation.assertBackupRecordCounts(backup);
+          classifyExport(validation, backup);
+          validation.assertBackupJsonSize(JSON.stringify(backup));
           resolve(backup);
         } catch (error) { reject(error); }
       }
@@ -855,7 +844,9 @@ export async function exportBackup(): Promise<BackupData> {
 
 /** Serialize one IndexedDB record at a time, preserving the version 2 JSON format. */
 export async function exportBackupStream(mode: 'full' | 'metadata-only' = 'full'): Promise<ReadableStream<Uint8Array>> {
-  const [db, settings, books] = await Promise.all([getDb(), getSettings(), listBooks()]);
+  const [db, settings, books, validation] = await Promise.all([
+    getDb(), getSettings(), listBooks(), import('./backup-validation'),
+  ]);
   if (books.length > BACKUP_LIMITS.maxBooks) throw new Error('Backup contains too many books.');
   const contentIds = mode === 'full' ? await listUsableContentIds(db) : new Set<string>();
   const contentMode = mode === 'metadata-only' ? 'metadata-only'
@@ -922,14 +913,14 @@ export async function exportBackupStream(mode: 'full' | 'metadata-only' = 'full'
               return;
             }
             const value = key === 'contents' ? serializeBookContent(cursor.value as StoredBookContent) : cursor.value;
-            if (key === 'books' && !validateRestoredBook(value, tocState)) {
+            if (key === 'books' && !validation.validateRestoredBook(value, tocState)) {
               throw new Error('Stored book metadata cannot be backed up safely.');
             }
-            validateExportChild(key, value);
+            validateExportChild(validation, key, value);
             counts[key] = (counts[key] ?? 0) + 1;
             if (counts[key] > countLimits[key]) throw new Error('Backup contains too many records.');
             if (key === 'contents') {
-              validateExportContentStructure(value, chapterState);
+              validation.validateExportContentStructure(value, chapterState);
               decodedBytes += estimateContentBytes(value as BackupBookContent);
               if (decodedBytes > BACKUP_LIMITS.maxDecodedBytes) throw new Error('Backup content exceeds the 100 MB limit.');
             }
@@ -998,6 +989,11 @@ export interface BackupRestoreResult {
 }
 
 export async function restoreBackup(backup: BackupData): Promise<BackupRestoreResult> {
+  const {
+    assertBackupJsonSize, validateAndSanitizeBookContents, validateBackupEnvelope,
+    validateRestoredAnnotation, validateRestoredBook, validateRestoredBookSettings, validateRestoredBookmark,
+    validateRestoredProgress,
+  } = await import('./backup-validation');
   assertBackupJsonSize(JSON.stringify(backup));
   const validBackup = validateBackupEnvelope(backup);
   const normalizedSettings = validBackup.settings ? normalizeSafeUserSettings(validBackup.settings) : undefined;

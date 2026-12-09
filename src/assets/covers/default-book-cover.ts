@@ -1,6 +1,7 @@
 ﻿import type { Book, BookFormat } from '../../types/book';
 import { MAX_SVG_BYTES, sanitizeSvgMarkup } from '../../core/parsing/sanitize-reader-html';
 import { COVER_LIMITS } from '../../core/parsing/embedded-raster';
+import { base64ToBytes } from '../../core/parsing/base64';
 import { rasterDataUrl } from '../../core/security/url-policy';
 
 const coverFilenames = {
@@ -50,7 +51,7 @@ export function getStoredBookCover(cover?: string | null): string | undefined {
     if (raw.length > Math.ceil(MAX_SVG_BYTES / 3) * 4) return undefined;
     if (!/^[a-z\d+/=\s]+$/i.test(raw)) return undefined;
     try {
-      const bytes = Uint8Array.from(atob(raw.replace(/\s+/g, '')), (c) => c.charCodeAt(0));
+      const bytes = base64ToBytes(raw.replace(/\s+/g, ''));
       const markup = new TextDecoder().decode(bytes);
       const safeSvg = sanitizeSvgMarkup(markup);
       if (!safeSvg) return undefined;
