@@ -14,7 +14,9 @@ import {
   getProgress,
   markBookOpened,
   getBookContent,
+  getBookSettings,
   saveBookContent,
+  saveBookSettings,
   saveBookBundle,
   saveRecoveredEpubCover,
   getCover,
@@ -28,7 +30,7 @@ import {
   clearDatabase,
   clearSettings,
 } from '../core/storage/database';
-import { DEFAULT_SETTINGS, type Book, type ReadingProgress, type Bookmark, type UserSettings } from '../types/book';
+import { DEFAULT_SETTINGS, type Book, type BookSettings, type ReadingProgress, type Bookmark, type UserSettings } from '../types/book';
 
 describe('IndexedDB Storage Operations', () => {
   beforeEach(async () => {
@@ -230,6 +232,40 @@ describe('IndexedDB Storage Operations', () => {
     const settings = await getSettings();
     await saveSettings({ ...DEFAULT_SETTINGS, ...settings, theme });
     expect((await getSettings())?.theme).toBe(theme);
+  });
+
+  it('validates previously persisted global and per-format typography', async () => {
+    const key = 'webxreader.preferences.v1';
+    const previous = localStorage.getItem(key);
+    try {
+      localStorage.setItem(key, JSON.stringify({
+        fontFamily: 'serif; color: red', fontSize: 400, textAlign: 'sideways',
+        formatSettings: { epub: { fontFamily: '"Local Reader", serif', lineHeight: 1.9, textIndent: -1 } },
+      }));
+      const settings = await getSettings();
+      expect(settings).toMatchObject({ fontFamily: DEFAULT_SETTINGS.fontFamily,
+        fontSize: DEFAULT_SETTINGS.fontSize, textAlign: DEFAULT_SETTINGS.textAlign });
+      expect(settings?.formatSettings?.epub).toMatchObject({ fontFamily: '"Local Reader", serif', lineHeight: 1.9 });
+      expect(settings?.formatSettings?.epub?.textIndent).toBeUndefined();
+    } finally {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
+  it('validates custom book typography when saving and restoring overrides', async () => {
+    const settings: BookSettings = {
+      bookId: dummyBook.id, isCustomOverride: true, updatedAt: 1000,
+      fontFamily: 'serif; color: red', fontSize: Number.POSITIVE_INFINITY, textAlign: 'right',
+    };
+    await addBook(dummyBook);
+    await saveBookSettings(settings);
+    expect(await getBookSettings(dummyBook.id)).toMatchObject({ fontFamily: undefined, fontSize: undefined, textAlign: 'right' });
+
+    const backup = await exportBackup();
+    await clearDatabase();
+    await restoreBackup({ ...backup, bookSettings: [{ ...settings, fontFamily: 'Verdana, sans-serif', fontSize: -5 }] });
+    expect(await getBookSettings(dummyBook.id)).toMatchObject({ fontFamily: 'Verdana, sans-serif', fontSize: undefined, textAlign: 'right' });
   });
 
   it('recovers an old EPUB cover without overwriting existing cover choices', async () => {

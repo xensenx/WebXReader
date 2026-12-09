@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseCbz } from '../../core/parsing/cbz-parser';
 
 export const cbzFormat: FormatDefinition = {
   id: 'cbz',
@@ -26,6 +25,7 @@ export const cbzFormat: FormatDefinition = {
     customTypography: false,
   },
   async parse(file: File): Promise<FormatParsedData> {
+    const { parseCbz } = await import('../../core/parsing/cbz-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
     const { metadata, tableOfContents, coverImage, readingDirection } = await parseCbz(arrayBuffer);
 

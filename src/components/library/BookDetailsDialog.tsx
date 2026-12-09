@@ -1,6 +1,6 @@
 /** Book details and metadata editor. */
 
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { AlertTriangle, ImagePlus, Link2, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
@@ -12,7 +12,7 @@ import {
   prepareCoverFile,
   type CoverImageResult,
 } from '../../utils/cover-image';
-import { getStoredBookCover } from '../../assets/covers/default-book-cover';
+import { getDisplayBookCover, getStoredBookCover } from '../../assets/covers/default-book-cover';
 import { BookCoverImage } from './BookCoverImage';
 import styles from './BookDetailsDialog.module.css';
 
@@ -33,7 +33,7 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
   const [author, setAuthor] = useState(book?.author || '');
   const [description, setDescription] = useState(book?.description || '');
   const [tagsInput, setTagsInput] = useState((book?.userTags || []).join(', '));
-  const [coverImage, setCoverImage] = useState(getStoredBookCover(book?.coverImage) ?? '');
+  const [coverImage, setCoverImage] = useState(() => book ? getDisplayBookCover(book) ?? '' : '');
   const [coverUrl, setCoverUrl] = useState('');
   const [coverDimensions, setCoverDimensions] = useState<{ width: number; height: number } | null>(null);
   const [coverNotice, setCoverNotice] = useState('');
@@ -48,7 +48,7 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
     setAuthor(book.author || '');
     setDescription(book.description || '');
     setTagsInput((book.userTags || []).join(', '));
-    setCoverImage(getStoredBookCover(book?.coverImage) ?? '');
+    setCoverImage(getDisplayBookCover(book) ?? '');
     setCoverUrl(/^https?:\/\//i.test(book.coverImage || '') ? book.coverImage || '' : '');
     setCoverDimensions(null);
     setCoverNotice('');
@@ -76,11 +76,16 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
     };
   }, [coverImage]);
 
-  if (!book) return null;
-
-  const originalCoverImage = getStoredBookCover(
-    book.originalCoverImage === undefined ? book.coverImage : book.originalCoverImage
+  const sourceFormat = book?.sourceFormat;
+  const originalCoverImage = book && getDisplayBookCover(
+    book, book.originalCoverImage === undefined ? 'coverImage' : 'originalCoverImage'
   );
+  const previewCover = useMemo(() => sourceFormat === undefined ? undefined : {
+    sourceFormat, coverImage, originalCoverImage,
+  }, [sourceFormat, coverImage, originalCoverImage]);
+
+  if (!book || !previewCover) return null;
+
   const canResetCover = coverImage !== (originalCoverImage ?? '');
   const resetLabel = originalCoverImage ? 'Reset to original' : 'Reset to default';
 
@@ -211,7 +216,7 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
           <div className={styles.coverEditor}>
             <div className={styles.coverBox}>
               <BookCoverImage
-                book={{ sourceFormat: book.sourceFormat, coverImage, originalCoverImage }}
+                book={previewCover}
                 alt={`Cover for ${title || book.title}`}
                 className={styles.coverImg}
                 placeholder={

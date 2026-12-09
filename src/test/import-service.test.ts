@@ -9,6 +9,8 @@ import { getBookCoverSources } from '../assets/covers/default-book-cover';
 import { clearDatabase, clearSettings, listBooks, getBookContent, getCover, saveSettings } from '../core/storage/database';
 import { MEGABYTE } from '../core/storage/storage-limits';
 import { DEFAULT_SETTINGS } from '../types/book';
+import { KINDLE_LIMITS } from '../core/security/resource-budget';
+import { createKindleFixture } from './kindle-test-helpers';
 
 describe('Import Service', () => {
   beforeEach(async () => {
@@ -23,6 +25,24 @@ describe('Import Service', () => {
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(result.error).toContain('Unsupported file type');
+    }
+  });
+
+  it('reports parser budget failures and keeps the previous library intact', async () => {
+    const imported = await importFile(new File(['Existing reading material'], 'existing.txt'));
+    expect(imported.success).toBe(true);
+    const previous = KINDLE_LIMITS.output;
+    const encoder = new TextEncoder();
+    const fixture = createKindleFixture([encoder.encode('First record '), encoder.encode('Second record')]);
+    try {
+      KINDLE_LIMITS.output = 20;
+      const result = await importFile(new File([fixture], 'bounded.mobi'));
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/Failed to parse MOBI file: .*decoded output limit/) });
+      const library = await listBooks();
+      expect(library.map((book) => book.title)).toEqual(['existing']);
+      expect((await getBookContent(library[0].id))?.rawText).toContain('Existing reading material');
+    } finally {
+      KINDLE_LIMITS.output = previous;
     }
   });
 
@@ -234,6 +254,13 @@ describe('Import Service', () => {
 
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toMatch(/may require JavaScript/i);
+  });
+
+  it.each(['', '<title> &nbsp; </title>'])('uses the filename for HTML without a readable title: %s', async (title) => {
+    const html = `<head>${title}</head><body><p>Body</p></body>`;
+    const result = await importFile(new File([html], 'fallback_title-example.html', { type: 'text/html' }));
+
+    expect(result).toMatchObject({ success: true, book: { title: 'fallback title example' } });
   });
 
   it('resolves the Markdown cover without storing the fallback', async () => {

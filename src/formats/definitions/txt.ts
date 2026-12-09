@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsText } from '../../utils';
-import { parseTxt } from '../../core/parsing/txt-parser';
 import type { Chapter } from '../../types/book';
 
 export const txtFormat: FormatDefinition = {
@@ -22,6 +21,7 @@ export const txtFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseTxt } = await import('../../core/parsing/txt-parser');
     const text = await readFileAsText(file, context.textEncoding);
     const { chapters } = parseTxt(text, {
       autoDetect: context.autoDetectChapters ?? true,

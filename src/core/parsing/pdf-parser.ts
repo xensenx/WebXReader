@@ -6,6 +6,7 @@
 import { pdfjsLib } from './pdf-init';
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId } from '../../utils';
+import { computeSafeCanvasSize, getPageRasterScale, releaseCanvas } from '../../formats/engines/page-raster-budget';
 
 export interface PdfParseResult {
   metadata: Partial<BookMetadata>;
@@ -24,17 +25,25 @@ interface OutlineNode {
  * Extracts a thumbnail cover from the first page of the PDF.
  */
 async function extractCoverFromPage1(page: any): Promise<string | undefined> {
+  let canvas: HTMLCanvasElement | undefined;
   try {
     if (typeof document === 'undefined') return undefined;
 
     const viewport = page.getViewport({ scale: 1.0 });
+    if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) || viewport.width <= 0 || viewport.height <= 0) {
+      return undefined;
+    }
     const desiredWidth = 360;
-    const scale = Math.min(2.0, Math.max(0.4, desiredWidth / viewport.width));
+    const preferredScale = Math.min(2.0, Math.max(0.4, desiredWidth / viewport.width));
+    const scale = getPageRasterScale(viewport.width, viewport.height, preferredScale, 1200, 1_500_000);
+    if (scale <= 0) return undefined;
     const thumbViewport = page.getViewport({ scale });
+    const targetSize = computeSafeCanvasSize(thumbViewport.width, thumbViewport.height, 1200, 1_500_000);
+    if (!targetSize) return undefined;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(thumbViewport.width);
-    canvas.height = Math.floor(thumbViewport.height);
+    canvas = document.createElement('canvas');
+    canvas.width = targetSize.width;
+    canvas.height = targetSize.height;
     const context = canvas.getContext('2d');
 
     if (!context) return undefined;
@@ -50,6 +59,8 @@ async function extractCoverFromPage1(page: any): Promise<string | undefined> {
   } catch (err) {
     console.warn('Could not extract PDF cover thumbnail:', err);
     return undefined;
+  } finally {
+    releaseCanvas(canvas);
   }
 }
 

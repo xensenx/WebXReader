@@ -156,10 +156,17 @@ export function SettingsView() {
     }
   };
 
-  const handleBackupExport = async () => {
+  const handleBackupExport = async (mode: 'full' | 'metadata-only' = 'full') => {
     try {
-      await downloadLibraryBackup();
-      setStatusMessage('Backup file downloaded.');
+      const { missingContent, omittedTableOfContents } = await downloadLibraryBackup(mode);
+      const tocNotice = omittedTableOfContents
+        ? ` ${omittedTableOfContents} books were saved without their table of contents because it exceeds the backup limits; the rest of their data is included.`
+        : '';
+      setStatusMessage((mode === 'metadata-only'
+        ? 'Reading-data backup downloaded. It contains no document files; save those separately.'
+        : missingContent
+          ? `Backup downloaded. ${missingContent} books have metadata only because their document content is unavailable.`
+          : 'Complete backup file downloaded.') + tocNotice);
     } catch (err) {
       alert(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -171,14 +178,31 @@ export function SettingsView() {
 
     try {
       const result = await restoreLibraryBackup(file);
-      await workspace?.library.refreshBooks();
-      const restoredSettings = await getSettings();
-      if (restoredSettings) await updateSettings(restoredSettings);
-      setStatusMessage(
-        `Restored ${result.booksRestored} books. ${
-          result.errors.length > 0 ? `(${result.errors.length} skipped)` : ''
-        }`
-      );
+      try {
+        await workspace?.library.refreshBooks();
+      } catch {
+        result.errors.push('Library data was saved but the display could not refresh.');
+      }
+      if (result.preferencesRestored) {
+        try {
+          const restoredSettings = await getSettings();
+          if (restoredSettings) await updateSettings(restoredSettings);
+        } catch {
+          result.errors.push('Preferences were saved but the display could not refresh.');
+        }
+      }
+      setStatusMessage([
+        `Restored ${result.booksRestored} books, ${result.bookmarksRestored} bookmarks, ${result.annotationsRestored} annotations and ${result.seriesRestored} series.`,
+        result.duplicateBooks ? `${result.duplicateBooks} duplicate books skipped.` : '',
+        result.missingContent ? `${result.missingContent} books have metadata only.` : '',
+        result.metadataOnlyBooks ? `${result.metadataOnlyBooks} books were intentionally restored as reading data only.` : '',
+        result.duplicateRecords ? `${result.duplicateRecords} duplicate records preserved.` : '',
+        result.conflictingRecords || result.orphanedRecords || result.invalidRecords
+          ? `${result.conflictingRecords} conflicting, ${result.orphanedRecords} orphaned and ${result.invalidRecords} invalid records skipped.` : '',
+        result.invalidOptionalMetadata ? `${result.invalidOptionalMetadata} unsafe optional images omitted.` : '',
+        result.preferencesFailed ? 'Preferences were not restored.' : result.preferencesRestored ? 'Preferences restored.' : '',
+        result.errors.some((error) => error.includes('display could not refresh')) ? 'Reload to see all changes.' : '',
+      ].filter(Boolean).join(' '));
     } catch (err) {
       alert(`Restore failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -558,17 +582,30 @@ export function SettingsView() {
                 <div className={styles.rowCol}>
                   <span className={styles.rowLabel}>Export Library Backup</span>
                   <span className={styles.rowDesc}>
-                    Save a JSON backup of your books, reading progress, bookmarks, and settings.
-                    The library backup limit is 100 MB. Larger books can be exported individually from the library.
+                    Save a JSON backup of books, available document content, reading data, and settings.
+                    The JSON file limit is 100 MB. Books without stored content are identified as metadata only; larger books can be exported individually.
                   </span>
                 </div>
                 <Button
                   variant="secondary"
                   size="sm"
                   icon={<Download size={15} />}
-                  onClick={handleBackupExport}
+                  onClick={() => handleBackupExport('full')}
                 >
                   Export JSON
+                </Button>
+              </div>
+
+              <div className={styles.row}>
+                <div className={styles.rowCol}>
+                  <span className={styles.rowLabel}>Export Reading Data Only</span>
+                  <span className={styles.rowDesc}>
+                    Save book details, progress, bookmarks, annotations, series, and settings without document files. Use this when the full JSON backup exceeds 100 MB; export source books separately.
+                  </span>
+                </div>
+                <Button variant="secondary" size="sm" icon={<Download size={15} />}
+                  onClick={() => handleBackupExport('metadata-only')}>
+                  Export Reading Data
                 </Button>
               </div>
 

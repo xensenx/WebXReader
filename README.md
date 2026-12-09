@@ -111,6 +111,7 @@ npm run preview
 WebXReader is built around a simple idea: your digital library should be private, fast, and accessible anywhere without needing an account or an internet connection.
 
 ### What's working right now
+
 * **100% Local & Private:** Your books, reading progress, and bookmarks stay directly in your browser. Nothing is ever uploaded to a server, and there are no accounts or tracking.
 * **Works Completely Offline:** Once you open any mirror, you can read your entire library without an internet connection—and even install it on your device like a native app.
 * **20 Formats Out of the Box:** Drop in ebooks, documents, comics, plain text, or archives directly without converting them first.

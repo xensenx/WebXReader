@@ -313,12 +313,30 @@ export function buildTableOfContents(
 /**
  * Extracts a cover image data URL from image bytes or a Blob.
  */
+import { COVER_LIMITS, validateImageDimensionValues, validateRasterBytes } from './embedded-raster';
+import { computeSafeCanvasSize, releaseCanvas } from '../../formats/engines/page-raster-budget';
+
 export async function extractCoverDataUrl(
   source: Blob | Uint8Array,
   mimeType: string = 'image/jpeg'
 ): Promise<string | undefined> {
+  let canvas: HTMLCanvasElement | undefined;
   try {
-    const blob = source instanceof Blob ? source : new Blob([source as any], { type: mimeType });
+    const byteLength = source instanceof Blob ? source.size : source.byteLength;
+    if (byteLength === 0 || byteLength > COVER_LIMITS.maxArchiveBytes) {
+      return undefined;
+    }
+    const headerBytes = source instanceof Uint8Array
+      ? source
+      : new Uint8Array(await source.arrayBuffer());
+    const header = validateRasterBytes(headerBytes, {
+      maxBytes: COVER_LIMITS.maxArchiveBytes,
+      maxDimension: COVER_LIMITS.maxDimension,
+      maxPixels: COVER_LIMITS.maxPixels,
+    });
+    if (!header) return undefined;
+
+    const blob = source instanceof Blob ? source : new Blob([source as any], { type: header.mime || mimeType });
 
     // In modern browsers, createImageBitmap provides fast offscreen decoding
     if (
@@ -330,20 +348,29 @@ export async function extractCoverDataUrl(
       try {
         const bitmap = await createImageBitmap(blob);
         try {
-          const maxDim = 480;
-          const scale = Math.min(1.0, maxDim / Math.max(bitmap.width, bitmap.height));
-          const w = Math.max(1, Math.round(bitmap.width * scale));
-          const h = Math.max(1, Math.round(bitmap.height * scale));
+          if (
+            !validateImageDimensionValues(
+              bitmap.width,
+              bitmap.height,
+              COVER_LIMITS.maxDimension,
+              COVER_LIMITS.maxPixels,
+            )
+          ) {
+            return undefined;
+          }
+          const size = computeSafeCanvasSize(bitmap.width, bitmap.height, 480, 480 * 480);
+          if (!size) return undefined;
 
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
+          canvas = document.createElement('canvas');
+          canvas.width = size.width;
+          canvas.height = size.height;
           const ctx = canvas.getContext('2d');
           if (ctx) {
-            ctx.drawImage(bitmap, 0, 0, w, h);
+            ctx.drawImage(bitmap, 0, 0, size.width, size.height);
             return canvas.toDataURL('image/jpeg', 0.85);
           }
         } finally {
+          releaseCanvas(canvas);
           bitmap.close();
         }
       } catch {
@@ -364,7 +391,7 @@ export async function extractCoverDataUrl(
     // Node.js fallback (Buffer to base64 data URL)
     if (typeof Buffer !== 'undefined') {
       const buffer = source instanceof Uint8Array ? Buffer.from(source) : Buffer.from(await source.arrayBuffer());
-      return `data:${mimeType};base64,${buffer.toString('base64')}`;
+      return `data:${header.mime || mimeType};base64,${buffer.toString('base64')}`;
     }
 
     return undefined;

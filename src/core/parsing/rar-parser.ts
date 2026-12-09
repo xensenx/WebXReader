@@ -21,7 +21,12 @@ import {
 } from './zip-parser';
 import { naturalCompare, shouldIgnoreEntry, getImageMimeType } from './comic-archive';
 import { removeDirRecursive, walkDirectoryWithStats } from './sevenzip-common';
-import { extractSevenZipWithBudget, inspectSevenZipArchive } from './sevenzip-budget';
+import {
+  extractSevenZipWithBudget,
+  inspectSevenZipArchive,
+  type SevenZipBudgetOptions,
+} from './sevenzip-budget';
+import { bytesToBase64, ZIP_LIMITS } from './zip-budget';
 
 export interface RarParseResult {
   metadata: {
@@ -73,7 +78,7 @@ export function validateRarSignature(bytes: Uint8Array): void {
  */
 export async function parseRar(
   buffer: ArrayBuffer | Uint8Array,
-  options: { filename?: string } = {}
+  options: { filename?: string; budgetOptions?: SevenZipBudgetOptions } = {}
 ): Promise<RarParseResult> {
   const byteLength = buffer instanceof ArrayBuffer ? buffer.byteLength : buffer.length;
   if (!buffer || byteLength === 0) {
@@ -97,8 +102,13 @@ export async function parseRar(
   try {
     FS.writeFile(inputFile, bytes);
 
-    inspectSevenZipArchive(sevenZip, inputFile, listing);
-    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-']);
+    const budgetOpts: SevenZipBudgetOptions = {
+      ...options.budgetOptions,
+      totalBytes: options.budgetOptions?.totalBytes ?? MAX_ZIP_DECOMPRESSED_SIZE,
+      format: options.budgetOptions?.format ?? 'RAR archive',
+    };
+    inspectSevenZipArchive(sevenZip, inputFile, listing, budgetOpts);
+    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-'], budgetOpts);
 
     try {
       FS.unlink(inputFile);
@@ -186,23 +196,28 @@ export async function parseRar(
     // Extract cover thumbnail if available
     let coverImage: string | undefined;
     const imageEntries = entries.filter(
-      (e) => !e.isDirectory && e.kind === 'image' && e.uncompressedSize <= 5 * 1024 * 1024
+      (e) => !e.isDirectory && e.kind === 'image' && e.uncompressedSize <= ZIP_LIMITS.coverBytes
     );
 
     if (imageEntries.length > 0) {
-      const explicitCover =
-        imageEntries.find((e) => /(?:^|\/)(?:cover|front|default)\.[a-z0-9]+$/i.test(e.path)) ||
-        imageEntries[0];
+      const explicitCover = imageEntries.find((e) =>
+        /(?:^|\/)(?:cover|front|default)\.[a-z0-9]+$/i.test(e.path)
+      );
+      const candidates = explicitCover
+        ? [explicitCover, ...imageEntries.filter((e) => e !== explicitCover)]
+        : imageEntries;
 
-      const fullCoverPath = pathToFullMap.get(explicitCover.path);
-      if (fullCoverPath) {
+      for (const candidate of candidates.slice(0, 8)) {
+        const fullCoverPath = pathToFullMap.get(candidate.path);
+        if (!fullCoverPath) continue;
         try {
           const coverBytes = FS.readFile(fullCoverPath) as Uint8Array;
-          const mime = getImageMimeType(explicitCover.path);
-          const binary = Array.from(coverBytes, (byte: number) => String.fromCharCode(byte)).join('');
-          coverImage = `data:${mime};base64,${btoa(binary)}`;
+          if (coverBytes.byteLength > ZIP_LIMITS.coverBytes) continue;
+          const mime = getImageMimeType(candidate.path);
+          coverImage = `data:${mime};base64,${bytesToBase64(coverBytes)}`;
+          break;
         } catch {
-          // ignore
+          // Skip unreadable candidate and try fallback
         }
       }
     }
@@ -232,7 +247,7 @@ export async function parseRar(
  */
 export async function openRarArchiveSession(
   buffer: ArrayBuffer | Uint8Array,
-  _options: { filename?: string } = {}
+  options: { filename?: string; budgetOptions?: SevenZipBudgetOptions } = {}
 ): Promise<RarArchiveSession> {
   const byteLength = buffer instanceof ArrayBuffer ? buffer.byteLength : buffer.length;
   if (!buffer || byteLength === 0) {
@@ -255,8 +270,13 @@ export async function openRarArchiveSession(
 
   try {
     FS.writeFile(inputFile, bytes);
-    inspectSevenZipArchive(sevenZip, inputFile, listing);
-    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-']);
+    const budgetOpts: SevenZipBudgetOptions = {
+      ...options.budgetOptions,
+      totalBytes: options.budgetOptions?.totalBytes ?? MAX_ZIP_DECOMPRESSED_SIZE,
+      format: options.budgetOptions?.format ?? 'RAR archive',
+    };
+    inspectSevenZipArchive(sevenZip, inputFile, listing, budgetOpts);
+    extractSevenZipWithBudget(sevenZip, outDir, ['x', inputFile, `-o${outDir}`, '-y', '-p-'], budgetOpts);
   } catch (error) {
     removeDirRecursive(FS, baseDir);
     throw error;

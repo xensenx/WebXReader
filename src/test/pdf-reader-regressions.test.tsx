@@ -2,6 +2,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { pdfjsLib } from '../core/parsing/pdf-init';
+import { parsePdf } from '../core/parsing/pdf-parser';
 import { PdfDoubleSidedReader } from '../formats/engines/PdfDoubleSidedReader';
 import { PdfReader, type PdfReaderHandle } from '../formats/engines/PdfReader';
 import type { PdfDocument } from '../formats/engines/PdfPageView';
@@ -23,6 +24,31 @@ function mockCanvas() {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
   return drawImage;
 }
+
+it('imports PDF metadata and renders the cover through the display API', async () => {
+  mockCanvas();
+  const renderCover = vi.fn(page.render);
+  const destroy = vi.fn();
+  const coverImage = 'data:image/jpeg;base64,AA==';
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(coverImage);
+  vi.mocked(pdfjsLib.getDocument).mockReturnValue({
+    promise: Promise.resolve({
+      numPages: 1,
+      getMetadata: async () => ({ info: { Title: 'Sample PDF' } }),
+      getOutline: async () => null,
+      getPage: async () => ({ ...page, render: renderCover }),
+    }),
+    destroy,
+  } as unknown as ReturnType<typeof pdfjsLib.getDocument>);
+
+  const bytes = Uint8Array.of(37, 80, 68, 70);
+  await expect(parsePdf(bytes.buffer)).resolves.toMatchObject({
+    metadata: { title: 'Sample PDF' }, coverImage, totalPages: 1,
+  });
+  expect(pdfjsLib.getDocument).toHaveBeenLastCalledWith({ data: bytes, useSystemFonts: true });
+  expect(renderCover).toHaveBeenCalledOnce();
+  expect(destroy).toHaveBeenCalledOnce();
+});
 
 it('paints a blank portrait turn copy when its source finishes rendering', async () => {
   vi.stubGlobal('innerWidth', 500);
@@ -112,6 +138,7 @@ it('keeps the reading offset when page heights change and leaves scroll alone ot
     scrollTo: { value: vi.fn() },
   });
   await waitFor(() => expect(container.querySelectorAll('[data-pdf-page]')).toHaveLength(3));
+  expect(pdfjsLib.getDocument).toHaveBeenLastCalledWith({ data: new Uint8Array(32), useSystemFonts: true });
   const sheets = Array.from(container.querySelectorAll<HTMLElement>('[data-pdf-page]'));
   sheets.forEach((sheet, index) => {
     Object.defineProperties(sheet, {

@@ -29,7 +29,6 @@ import {
   type FormatParsedData,
   type FormatDefinition,
 } from '../../formats';
-import { validateAndDetectImageFormat } from '../../core/parsing/image-parser';
 import { getFormatImportLimit } from '../../formats/import-limits';
 import { BROWSER_QUOTA_ERROR, MAX_JSON_BACKUP_BYTES, isStorageQuotaError, libraryLimitError } from '../../core/storage/storage-limits';
 
@@ -141,6 +140,7 @@ export async function importFile(
     if (!formatDef && file.size >= 8) {
       try {
         const header = await readFileAsArrayBuffer(file.slice(0, 32));
+        const { validateAndDetectImageFormat } = await import('../../core/parsing/image-parser');
         formatDef = getFormat(validateAndDetectImageFormat(new Uint8Array(header))) ?? null;
       } catch {
         // Not a recognized binary format

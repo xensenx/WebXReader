@@ -11,6 +11,9 @@ import { invalidateBooksCache } from '../hooks/useBooks';
 import type { Book, ReadingProgress } from '../types/book';
 import * as coverImageTools from '../utils/cover-image';
 
+const validCoverPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/AwMDEwMDAAMYAAQMAA4d/nOIAAAAASUVORK5CYII=';
+const alternateCoverPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
 function book(id: string, title: string, readingStatus: Book['readingStatus'] = 'unread'): Book {
   return {
     id, title, author: 'Example Author', description: '', language: '', publisher: '', publicationDate: '',
@@ -92,7 +95,7 @@ describe('Series', () => {
     await addBook(book('b', 'Book B'));
     const series = await saveSeries({
       id: 's', title: 'Backup Series', bookIds: ['b', 'a'], author: 'Series Author', tags: ['Fantasy'],
-      description: 'Backup synopsis', coverImage: 'data:image/webp;base64,Y292ZXI=',
+      description: 'Backup synopsis', coverImage: validCoverPng,
     });
     const backup = await exportBackup();
     expect(backup.series).toEqual([series]);
@@ -415,8 +418,8 @@ describe('Series', () => {
   });
 
   it('shows compact series cards and uses the first volume cover for the banner until a custom cover is saved', async () => {
-    const firstCover = 'data:image/png;base64,aW5pdGlhbA==';
-    const customCover = 'data:image/webp;base64,Y3VzdG9t';
+    const firstCover = validCoverPng;
+    const customCover = alternateCoverPng;
     await addBook({ ...book('a', 'Book A'), coverImage: firstCover });
     await addBook(book('b', 'Book B'));
     await saveSeries({ id: 's', title: 'A Long Series', bookIds: ['a', 'b'] });

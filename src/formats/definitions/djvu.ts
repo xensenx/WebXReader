@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseDjvu } from '../../core/parsing/djvu-parser';
 
 export const djvuFormat: FormatDefinition = {
   id: 'djvu',
@@ -22,6 +21,7 @@ export const djvuFormat: FormatDefinition = {
     customTypography: false,
   },
   async parse(file: File): Promise<FormatParsedData> {
+    const { parseDjvu } = await import('../../core/parsing/djvu-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
     const { metadata, tableOfContents, coverImage, rawText } = await parseDjvu(arrayBuffer);
 

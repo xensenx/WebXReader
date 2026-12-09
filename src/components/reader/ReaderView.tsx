@@ -22,8 +22,6 @@ import {
 
 import { getBook, getBookContent, markBookOpened, updateBook, saveBookContent, saveRecoveredEpubCover } from '../../core/storage/database';
 import { useAppBack } from '../../app/navigation';
-import { extractEpubCover } from '../../core/parsing/epub-cover';
-import { splitHtmlIntoChapters } from '../../core/parsing/mht-parser';
 import { useReadingProgress } from '../../hooks/useReadingProgress';
 import { useBookmarks } from '../../hooks/useBookmarks';
 import { useReaderSettings } from '../../hooks/useReaderSettings';
@@ -356,7 +354,9 @@ export function ReaderView() {
           const zip = await openBudgetedZip(c.originalFile);
           if (!isMounted) return;
           if (!b.coverImage && b.originalCoverImage === undefined) {
-            void extractEpubCover(zip).then((cover) => saveRecoveredEpubCover(b.id, cover)).catch(() => {});
+            void import('../../core/parsing/epub-cover')
+              .then(({ extractEpubCover }) => extractEpubCover(zip))
+              .then((cover) => saveRecoveredEpubCover(b.id, cover)).catch(() => {});
           }
         }
 
@@ -368,6 +368,8 @@ export function ReaderView() {
             updated = true;
           }
           if (c.chapters && c.chapters.length === 1 && (c.rawText?.length ?? c.chapters[0].content?.length ?? 0) > 25000) {
+            const { splitHtmlIntoChapters } = await import('../../core/parsing/mht-parser');
+            if (!isMounted) return;
             const newChapters = splitHtmlIntoChapters(c.chapters[0].content!, b.title);
             if (newChapters.length > 1) {
               newChapters[0].id = c.chapters[0].id;
@@ -654,7 +656,8 @@ export function ReaderView() {
         pdfReaderRef.current.goToPage(page);
       }
     } else {
-      const targetEl = document.getElementById(`chapter-${chapterId}`);
+      const targetEl = Array.from(readerStageRef.current?.querySelectorAll<HTMLElement>('section[data-chapter-id]') ?? [])
+        .find((section) => section.dataset.chapterId === chapterId);
       if (targetEl) navigateToReaderElement(targetEl);
     }
   };

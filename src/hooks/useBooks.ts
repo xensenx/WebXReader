@@ -5,8 +5,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import type { Book, ReadingStatus } from '../types/book';
-import { listBooks, listProgress, deleteBook, deleteBooks, updateBook, getCover } from '../core/storage/database';
-import { getStoredBookCover } from '../assets/covers/default-book-cover';
+import { listBooks, listProgress, deleteBook, deleteBooks, patchBook, getCover } from '../core/storage/database';
+import { withValidatedStoredBookCover } from '../assets/covers/default-book-cover';
 
 export type LibraryBook = Book & {
   /** Derived from the progress store; never used as the persisted book value. */
@@ -49,12 +49,11 @@ export function useBooks(): UseBooksResult {
           const readingProgress = book.readingStatus === 'completed'
             ? 1
             : progressByBook.get(book.id) ?? 0;
-          const withProgress = { ...book, readingProgress, coverImage: getStoredBookCover(book.coverImage) };
+          const withProgress = withValidatedStoredBookCover({ ...book, readingProgress });
           if (withProgress.coverImage) return withProgress;
           try {
             const coverRec = await getCover(book.id);
-            const coverImage = getStoredBookCover(coverRec?.data);
-            if (coverImage) return { ...withProgress, coverImage };
+            if (coverRec?.data) return withValidatedStoredBookCover(withProgress, coverRec.data);
           } catch {
             // ignore
           }
@@ -102,13 +101,7 @@ export function useBooks(): UseBooksResult {
     try {
       const book = books.find((b) => b.id === id);
       if (!book) return;
-      const { readingProgress: _readingProgress, ...storedBook } = book;
-      const updated: Book = {
-        ...storedBook,
-        favorite: !book.favorite,
-        updatedAt: Date.now(),
-      };
-      await updateBook(updated);
+      await patchBook(id, { favorite: !book.favorite, updatedAt: Date.now() });
       await refreshBooks();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to toggle favorite';
@@ -121,18 +114,12 @@ export function useBooks(): UseBooksResult {
     try {
       const book = books.find((b) => b.id === id);
       if (!book) return;
-      const { readingProgress: _readingProgress, ...storedBook } = book;
-      const updated: Book = {
-        ...storedBook,
-        readingStatus: status,
-        updatedAt: Date.now(),
-      };
       setBooks((currentBooks) => currentBooks.map((currentBook) =>
         currentBook.id === id
           ? { ...currentBook, readingStatus: status, readingProgress: status === 'completed' ? 1 : currentBook.readingProgress }
           : currentBook
       ));
-      await updateBook(updated);
+      await patchBook(id, { readingStatus: status, updatedAt: Date.now() });
       await refreshBooks();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update reading status';
@@ -145,13 +132,7 @@ export function useBooks(): UseBooksResult {
     try {
       const book = books.find((b) => b.id === id);
       if (!book) return;
-      const { readingProgress: _readingProgress, ...storedBook } = book;
-      const updated: Book = {
-        ...storedBook,
-        archived: !book.archived,
-        updatedAt: Date.now(),
-      };
-      await updateBook(updated);
+      await patchBook(id, { archived: !book.archived, updatedAt: Date.now() });
       await refreshBooks();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to toggle archive';

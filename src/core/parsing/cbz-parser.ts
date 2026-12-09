@@ -88,22 +88,33 @@ export async function parseCbz(arrayBuffer: ArrayBuffer): Promise<ComicParseResu
   // 4. Build Table of Contents
   const tableOfContents = buildTableOfContents(pageFileNames, bookmarks);
 
-  // 5. Extract cover image
-  let coverEntry = imageEntries[0].entry;
-  if (
+  // 5. Extract cover image (skip oversized candidates and fall back cleanly)
+  const preferredEntry =
     coverImageIndex !== undefined &&
     coverImageIndex >= 0 &&
     coverImageIndex < imageEntries.length
-  ) {
-    coverEntry = imageEntries[coverImageIndex].entry;
-  }
+      ? imageEntries[coverImageIndex].entry
+      : undefined;
+  const coverCandidates = preferredEntry
+    ? [preferredEntry, ...imageEntries.filter((item) => item.entry !== preferredEntry).map((item) => item.entry)]
+    : imageEntries.map((item) => item.entry);
 
   let coverImage: string | undefined;
-  try {
-    const coverBlob = new Blob([await readZipEntryLimited(coverEntry, ZIP_LIMITS.coverBytes) as BlobPart]);
-    coverImage = await extractCoverDataUrl(coverBlob, getImageMimeType(coverEntry.name));
-  } catch (err) {
-    console.warn('Could not extract CBZ cover:', err);
+  for (const candidate of coverCandidates.slice(0, 8)) {
+    const declaredSize = (candidate as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+    if (typeof declaredSize === 'number' && declaredSize > ZIP_LIMITS.coverBytes) {
+      continue;
+    }
+    try {
+      const coverBlob = new Blob([await readZipEntryLimited(candidate, ZIP_LIMITS.coverBytes) as BlobPart]);
+      coverImage = await extractCoverDataUrl(coverBlob, getImageMimeType(candidate.name));
+      if (coverImage) break;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'ParserResourceError') {
+        throw err;
+      }
+      console.warn('Could not extract CBZ cover:', err);
+    }
   }
 
   return {

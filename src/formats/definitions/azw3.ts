@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseAzw3 } from '../../core/parsing/azw3-parser';
 import type { Chapter } from '../../types/book';
 
 export const azw3Format: FormatDefinition = {
@@ -25,6 +24,7 @@ export const azw3Format: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseAzw3 } = await import('../../core/parsing/azw3-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const { chapters, metadata, rawText, coverImage } = await parseAzw3(buffer, {
       autoDetectChapters: context.autoDetectChapters ?? true,

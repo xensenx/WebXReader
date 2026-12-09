@@ -8,7 +8,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseZip } from '../../core/parsing/zip-parser';
 
 export const zipFormat: FormatDefinition = {
   id: 'zip',
@@ -31,6 +30,7 @@ export const zipFormat: FormatDefinition = {
     fitMode: true,
   },
   async parse(file: File, _context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseZip } = await import('../../core/parsing/zip-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const parsed = await parseZip(buffer, { filename: file.name });
 

@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseDocx } from '../../core/parsing/docx-parser';
 import type { Chapter } from '../../types/book';
 
 export const docxFormat: FormatDefinition = {
@@ -24,6 +23,7 @@ export const docxFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseDocx } = await import('../../core/parsing/docx-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const { chapters, metadata, rawText, coverImage } = await parseDocx(buffer, {
       autoDetectChapters: context.autoDetectChapters ?? true,

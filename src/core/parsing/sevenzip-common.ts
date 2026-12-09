@@ -1,121 +1,244 @@
 /**
- * Shared Emscripten virtual filesystem helpers and types for 7z-wasm and RAR extraction.
+ * Shared Emscripten MEMFS utilities for 7-Zip WebAssembly extractors.
  */
+
+export const MAX_MEMFS_DEPTH = 32;
+export const MAX_MEMFS_ENTRIES = 4000;
+
+const POSIX_TYPE_MASK = 0o170000;
+const POSIX_SYMLINK = 0o120000;
 
 export interface SevenZipStat {
   mode: number;
   size: number;
-  mtime?: number | Date;
+  mtime?: Date;
+  dev?: number;
+  ino?: number;
 }
 
 export interface SevenZipFS {
   readdir: (path: string) => string[];
   stat: (path: string) => SevenZipStat;
+  lstat?: (path: string) => SevenZipStat;
+  isLink?: (mode: number) => boolean;
+  unlink: (path: string) => void;
+  rmdir: (path: string) => void;
   isDir: (mode: number) => boolean;
   isFile: (mode: number) => boolean;
-  mkdir: (path: string) => void;
-  rmdir: (path: string) => void;
-  unlink: (path: string) => void;
-  readFile: (path: string, options?: any) => any;
-  writeFile: (path: string, data: any) => void;
+  analyzePath?: (path: string) => { exists: boolean };
 }
 
 export interface WalkItem {
-  rel: string;
   full: string;
+  rel: string;
   isDir: boolean;
   size: number;
   mtime?: Date;
 }
 
+export interface WalkOptions {
+  maxDepth?: number;
+  maxEntries?: number;
+}
+
+function statNoFollow(FS: SevenZipFS, targetPath: string): SevenZipStat {
+  return typeof FS.lstat === 'function' ? FS.lstat(targetPath) : FS.stat(targetPath);
+}
+
+function isSymlinkMode(FS: SevenZipFS, mode: number): boolean {
+  return (typeof FS.isLink === 'function' && FS.isLink(mode)) || (mode & POSIX_TYPE_MASK) === POSIX_SYMLINK;
+}
+
+function getInodeKey(stat: SevenZipStat): string | null {
+  if (typeof stat.ino === 'number' && Number.isSafeInteger(stat.ino) && stat.ino > 0) {
+    const dev = typeof stat.dev === 'number' ? stat.dev : 0;
+    return `${dev}:${stat.ino}`;
+  }
+  return null;
+}
+
+function isUnsafeSegment(name: string): boolean {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    return true;
+  }
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code === 0 || code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
- * Recursively removes a directory and all its files from Emscripten MEMFS.
+ * Recursively delete a virtual Emscripten MEMFS directory without following symlinks.
  */
-export function removeDirRecursive(FS: SevenZipFS, dir: string): void {
+export function removeDirRecursive(
+  FS: SevenZipFS,
+  dir: string,
+  depth = 0,
+  visited = new Set<string>(),
+): void {
+  if (!dir || depth > MAX_MEMFS_DEPTH + 4) return;
+  let rootStat: SevenZipStat;
   try {
-    const entries = FS.readdir(dir);
-    for (const name of entries) {
-      if (name === '.' || name === '..') continue;
-      const full = `${dir}/${name}`;
-      try {
-        const stat = FS.stat(full);
-        if (FS.isDir(stat.mode)) {
-          removeDirRecursive(FS, full);
-        } else {
-          FS.unlink(full);
-        }
-      } catch {
-        // Ignore individual unlink errors
-      }
+    // Probe with lstat even when analyzePath says false (broken symlinks still exist as links).
+    FS.analyzePath?.(dir);
+    rootStat = statNoFollow(FS, dir);
+  } catch {
+    return;
+  }
+
+  if (isSymlinkMode(FS, rootStat.mode) || !FS.isDir(rootStat.mode)) {
+    try {
+      FS.unlink(dir);
+    } catch {
+      // Ignore cleanup race/ENOENT
     }
+    return;
+  }
+
+  const key = getInodeKey(rootStat);
+  if (key) {
+    if (visited.has(key)) return;
+    visited.add(key);
+  }
+
+  let entries: string[];
+  try {
+    entries = FS.readdir(dir);
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    if (entry === '.' || entry === '..') continue;
+    const fullPath = `${dir}/${entry}`;
+    try {
+      const stat = statNoFollow(FS, fullPath);
+      if (isSymlinkMode(FS, stat.mode)) {
+        FS.unlink(fullPath);
+      } else if (FS.isDir(stat.mode)) {
+        removeDirRecursive(FS, fullPath, depth + 1, visited);
+      } else {
+        FS.unlink(fullPath);
+      }
+    } catch {
+      // Best-effort cleanup of remaining sibling entries
+    }
+  }
+
+  try {
     FS.rmdir(dir);
   } catch {
-    // Ignore directory removal errors
+    // Best-effort cleanup
+  }
+}
+
+interface WalkState {
+  entriesSeen: number;
+  maxDepth: number;
+  maxEntries: number;
+  visitedDirInodes: Set<string>;
+  visitedFileInodes: Set<string>;
+}
+
+function walkRecursive(
+  FS: SevenZipFS,
+  dir: string,
+  prefix: string,
+  depth: number,
+  state: WalkState,
+  results: WalkItem[],
+): void {
+  if (depth > state.maxDepth) {
+    throw new Error(`Extracted archive exceeds maximum directory depth (${state.maxDepth}).`);
+  }
+
+  const dirStat = statNoFollow(FS, dir);
+  if (isSymlinkMode(FS, dirStat.mode)) {
+    throw new Error(`Unsafe symbolic link detected in extracted directory: ${prefix || '/'}`);
+  }
+  if (!FS.isDir(dirStat.mode)) {
+    throw new Error(`Unsafe non-directory entry detected while traversing: ${prefix || '/'}`);
+  }
+
+  const key = getInodeKey(dirStat);
+  if (key) {
+    if (state.visitedDirInodes.has(key)) {
+      throw new Error(`Filesystem cycle detected during archive extraction at: ${prefix || '/'}`);
+    }
+    state.visitedDirInodes.add(key);
+  }
+
+  const items = FS.readdir(dir);
+  for (const item of items) {
+    if (item === '.' || item === '..') continue;
+    if (isUnsafeSegment(item)) {
+      throw new Error(`Unsafe filename detected in extracted archive: ${item}`);
+    }
+    state.entriesSeen += 1;
+    if (state.entriesSeen > state.maxEntries) {
+      throw new Error(`Extracted archive exceeds maximum filesystem entry limit (${state.maxEntries}).`);
+    }
+
+    const full = `${dir}/${item}`;
+    const rel = prefix ? `${prefix}/${item}` : item;
+    const stat = statNoFollow(FS, full);
+
+    if (isSymlinkMode(FS, stat.mode)) {
+      throw new Error(`Unsafe symbolic link detected in extracted path: ${rel}`);
+    }
+    if (FS.isDir(stat.mode)) {
+      results.push({ full, rel, isDir: true, size: 0, mtime: stat.mtime });
+      walkRecursive(FS, full, rel, depth + 1, state, results);
+    } else if (FS.isFile(stat.mode)) {
+      const fileKey = getInodeKey(stat);
+      if (fileKey) {
+        if (state.visitedFileInodes.has(fileKey)) {
+          throw new Error(`Hard-linked file detected in extracted archive: ${rel}`);
+        }
+        state.visitedFileInodes.add(fileKey);
+      }
+      if (!Number.isSafeInteger(stat.size) || stat.size < 0) {
+        throw new Error(`Invalid extracted file size for ${rel}.`);
+      }
+      results.push({ full, rel, isDir: false, size: stat.size, mtime: stat.mtime });
+    } else {
+      throw new Error(`Unsafe special filesystem entry detected in extracted path: ${rel}`);
+    }
   }
 }
 
 /**
- * Recursively walks a directory and returns relative and full paths of all files.
+ * Recursively walk a MEMFS directory without following symlinks and collect regular files.
  */
 export function walkDirectory(
   FS: SevenZipFS,
   dir: string,
-  base: string = ''
-): { rel: string; full: string }[] {
-  const entries = FS.readdir(dir);
-  const results: { rel: string; full: string }[] = [];
-
-  for (const name of entries) {
-    if (name === '.' || name === '..') continue;
-    const full = `${dir}/${name}`;
-    const rel = base ? `${base}/${name}` : name;
-    try {
-      const stat = FS.stat(full);
-      if (FS.isDir(stat.mode)) {
-        results.push(...walkDirectory(FS, full, rel));
-      } else if (FS.isFile(stat.mode)) {
-        results.push({ rel, full });
-      }
-    } catch {
-      // Ignore individual read errors
-    }
-  }
-
-  return results;
+  prefix = '',
+  options?: WalkOptions,
+): Array<{ full: string; rel: string }> {
+  return walkDirectoryWithStats(FS, dir, prefix, options)
+    .filter((item) => !item.isDir)
+    .map(({ full, rel }) => ({ full, rel }));
 }
 
 /**
- * Recursively walks a directory and collects metadata stats for entries.
+ * Recursively walk a MEMFS directory without following symlinks and collect entries with stats.
  */
 export function walkDirectoryWithStats(
   FS: SevenZipFS,
   dir: string,
-  base: string = ''
+  prefix = '',
+  options?: WalkOptions,
 ): WalkItem[] {
-  const entries = FS.readdir(dir);
   const results: WalkItem[] = [];
-
-  for (const name of entries) {
-    if (name === '.' || name === '..') continue;
-    const full = `${dir}/${name}`;
-    const rel = base ? `${base}/${name}` : name;
-    try {
-      const stat = FS.stat(full);
-      const isDir = FS.isDir(stat.mode);
-      results.push({
-        rel,
-        full,
-        isDir,
-        size: isDir ? 0 : stat.size,
-        mtime: stat.mtime ? new Date(stat.mtime) : undefined,
-      });
-      if (isDir) {
-        results.push(...walkDirectoryWithStats(FS, full, rel));
-      }
-    } catch {
-      // Ignore individual read errors
-    }
-  }
-
+  const state: WalkState = {
+    entriesSeen: 0,
+    maxDepth: options?.maxDepth ?? MAX_MEMFS_DEPTH,
+    maxEntries: options?.maxEntries ?? MAX_MEMFS_ENTRIES,
+    visitedDirInodes: new Set<string>(),
+    visitedFileInodes: new Set<string>(),
+  };
+  walkRecursive(FS, dir, prefix, 0, state, results);
   return results;
 }

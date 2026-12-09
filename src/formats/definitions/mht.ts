@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData, FormatImportContext } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseMht } from '../../core/parsing/mht-parser';
 import type { Chapter } from '../../types/book';
 
 export const mhtFormat: FormatDefinition = {
@@ -26,6 +25,7 @@ export const mhtFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
+    const { parseMht } = await import('../../core/parsing/mht-parser');
     const buffer = await readFileAsArrayBuffer(file);
     const { chapters, metadata, coverImage, rawText } = await parseMht(buffer, {
       autoDetectChapters: context.autoDetectChapters,

@@ -4,17 +4,27 @@
  * extracts Dublin Core metadata, and extracts embedded media/cover art.
  */
 
-import mammoth from 'mammoth';
+import mammoth, { type MammothZipFile } from 'mammoth';
 import JSZip from 'jszip';
-import { openBudgetedZip, readZipEntryLimited, ZIP_LIMITS } from './zip-budget';
+import {
+  bytesToBase64,
+  isArchiveSecurityError,
+  openBudgetedZip,
+  readZipEntryLimited,
+  ZIP_LIMITS,
+  type ZipBudgetOptions,
+} from './zip-budget';
 import { generateId } from '../../utils';
 import { embeddedRasterUrl } from './embedded-raster';
 import type { Chapter, BookMetadata } from '../../types/book';
 import { sanitizeBookChapter } from './sanitize-reader-html';
 import { splitByHeadings } from './html-parser';
+import { ParserBudget } from '../security/resource-budget';
+import { ARCHIVE_PARSER_LIMITS } from './zip-budget';
 
 export interface DocxParseOptions {
   autoDetectChapters?: boolean;
+  budgetOptions?: ZipBudgetOptions;
 }
 
 export interface DocxParseResult {
@@ -82,8 +92,11 @@ async function extractDocxMetadata(zip: JSZip): Promise<{ metadata: Partial<Book
       const entry = zip.file(path);
       if (entry) coverImage = embeddedRasterUrl(await readZipEntryLimited(entry, ZIP_LIMITS.coverBytes));
       if (coverImage) break;
-    } catch {
-      // Optional cover may be too large or damaged.
+    } catch (err) {
+      if (err instanceof Error && err.name === 'ParserResourceError') {
+        throw err;
+      }
+      // Optional cover may exceed coverBytes limit or be damaged; skip to next candidate.
     }
   }
 
@@ -115,8 +128,9 @@ export async function parseDocx(
   // 2. Open ZIP Package and extract Dublin Core metadata
   let zip: JSZip;
   try {
-    zip = await openBudgetedZip(buffer);
+    zip = await openBudgetedZip(buffer, options.budgetOptions);
   } catch (err) {
+    if (isArchiveSecurityError(err)) throw err;
     throw new Error(`Failed to read DOCX package: ${err instanceof Error ? err.message : String(err)}`);
   }
 
@@ -126,13 +140,122 @@ export async function parseDocx(
 
   const { metadata, coverImage } = await extractDocxMetadata(zip);
 
+  // Build a shared budgeted ZIP reader so Mammoth never decompresses untrusted input directly.
+  const entryCache = new Map<string, Promise<Uint8Array>>();
+  const findEntry = (name: string): JSZip.JSZipObject | null => {
+    const clean = name.replace(/^\/+/, '');
+    const direct = zip.file(clean);
+    return direct && !direct.dir ? direct : null;
+  };
+  const readCachedEntry = (name: string): Promise<Uint8Array> => {
+    const clean = name.replace(/^\/+/, '');
+    const cached = entryCache.get(clean);
+    if (cached) return cached;
+    const entry = findEntry(clean);
+    if (!entry) {
+      return Promise.reject(new Error(`Missing DOCX entry: ${clean}`));
+    }
+    const promise = readZipEntryLimited(entry);
+    entryCache.set(clean, promise);
+    return promise;
+  };
+
+  const budgetedFile: MammothZipFile = {
+    exists(name: string): boolean {
+      return findEntry(name) !== null;
+    },
+    async read(name: string, encoding?: string): Promise<string | Uint8Array> {
+      const bytes = await readCachedEntry(name);
+      if (encoding === 'base64') return bytesToBase64(bytes);
+      if (encoding) return new TextDecoder(encoding).decode(bytes);
+      return bytes;
+    },
+  };
+
+  const hasNodeFileSupport =
+    typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const mammothInput: mammoth.ConvertOptions = { file: budgetedFile };
+  let browserMemory: ParserBudget | undefined;
+  let reservedRetained = 0;
+
+  if (!hasNodeFileSupport) {
+    // mammoth's browser bundle ignores `options.file` and calls JSZip on `arrayBuffer`.
+    // Its two conversions reopen the package. Reserve for decoded entries,
+    // JSZip's generated buffer, the second archive index, and the input copy
+    // before decoding any entry. The browser bundle cannot consume { file }.
+    // Walk OPC relationships so unrelated package members are never expanded.
+    // Mammoth can still use its conventional fallback part names when a
+    // relationship is absent, so keep those parts if they exist.
+    const selected = new Set<string>();
+    const queue = [
+      '[Content_Types].xml', '_rels/.rels', 'word/document.xml',
+      ...['styles', 'numbering', 'footnotes', 'endnotes', 'comments']
+        .map((part) => `word/${part}.xml`),
+    ];
+    while (queue.length) {
+      const path = queue.shift()!;
+      const entry = findEntry(path);
+      if (!entry || selected.has(path)) continue;
+      selected.add(path);
+      const slash = path.lastIndexOf('/');
+      if (!path.endsWith('.rels') && path !== '[Content_Types].xml') {
+        queue.push(`${slash < 0 ? '' : path.slice(0, slash + 1)}_rels/${path.slice(slash + 1)}.rels`);
+      }
+      if (!path.endsWith('.rels')) continue;
+      const xml = new TextDecoder().decode(await readCachedEntry(path));
+      const relationships = new DOMParser().parseFromString(xml, 'application/xml');
+      for (const relation of Array.from(relationships.getElementsByTagNameNS('*', 'Relationship'))) {
+        if (relation.getAttribute('TargetMode')?.toLowerCase() === 'external') continue;
+        const target = relation.getAttribute('Target');
+        if (!target) continue;
+        const sourceDir = path === '_rels/.rels' ? '' : path.slice(0, path.lastIndexOf('/_rels/') + 1);
+        const parts: string[] = [];
+        for (const segment of `${target.startsWith('/') ? '' : sourceDir}${target}`.split('/')) {
+          if (!segment || segment === '.') continue;
+          if (segment === '..') parts.pop();
+          else parts.push(segment);
+        }
+        const resolved = parts.join('/');
+        if (findEntry(resolved)) queue.push(resolved);
+      }
+    }
+    const entries = [...selected].map((path) => findEntry(path)!);
+    const expanded = entries.reduce((sum, entry) => sum +
+      ((entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0), 0);
+    const packageOverhead = entries.reduce((sum, entry) => sum + 128 + 2 * entry.name.length, 0);
+    const projectedPeak = expanded * 4 + buffer.byteLength * 2 + packageOverhead;
+    browserMemory = new ParserBudget('DOCX browser', {
+      ...ARCHIVE_PARSER_LIMITS,
+      retained: ARCHIVE_PARSER_LIMITS.output,
+    });
+    try {
+      browserMemory.charge('allocations', projectedPeak);
+      reservedRetained = expanded * 2 + packageOverhead;
+      browserMemory.charge('retained', reservedRetained);
+    } catch (error) {
+      entryCache.clear();
+      throw error;
+    }
+    const storeZip = new JSZip();
+    try {
+      for (const entry of entries) {
+        const bytes = await readCachedEntry(entry.name);
+        storeZip.file(entry.name, bytes, { compression: 'STORE' });
+      }
+      mammothInput.arrayBuffer = await storeZip.generateAsync({
+        type: 'arraybuffer',
+        compression: 'STORE',
+      });
+    } catch (error) {
+      entryCache.clear();
+      browserMemory.releaseRetained(reservedRetained);
+      throw error;
+    }
+  }
+
   // 3. Convert DOCX to rich semantic HTML using mammoth
   let html = '';
   let rawText = '';
-  const mammothInput = {
-    arrayBuffer: buffer,
-    buffer: typeof Buffer !== 'undefined' ? Buffer.from(buffer) : (buffer as unknown as Uint8Array),
-  };
   try {
     let imageBudget = 24 * 1024 * 1024;
     const htmlResult = await mammoth.convertToHtml(mammothInput, {
@@ -148,7 +271,12 @@ export async function parseDocx(
     const textResult = await mammoth.extractRawText(mammothInput);
     rawText = textResult.value;
   } catch (err) {
+    if (isArchiveSecurityError(err)) throw err;
     throw new Error(`Failed to parse DOCX document body: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    entryCache.clear();
+    mammothInput.arrayBuffer = undefined;
+    if (browserMemory) browserMemory.releaseRetained(reservedRetained);
   }
 
   const cleanHtml = sanitizeBookChapter(html, 'docx');

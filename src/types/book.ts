@@ -430,6 +430,10 @@ export interface BookSeries {
 export interface BackupData {
   /** Backup format version */
   version: number;
+  /** Complete when every book has content; partial preserves metadata for missing sources. */
+  contentMode?: 'complete' | 'partial' | 'metadata-only';
+  /** IDs of books exported without a table of contents because it exceeded backup limits. */
+  omittedTableOfContents?: string[];
   /** Export timestamp */
   exportedAt: number;
   /** Application version */

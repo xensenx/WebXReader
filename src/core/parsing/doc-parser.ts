@@ -5,12 +5,15 @@
  * and converts content into clean, reflowable reader chapters.
  */
 
-import CFB from 'cfb';
+import { getFormatImportLimit } from '../../formats/import-limits';
+import { DOC_LIMITS, ParserBudget, ParserResourceError, rangeFits, type ParserLimits } from '../security/resource-budget';
+import { openDocCompoundFile } from './doc-compound-file';
 import type { Chapter, BookMetadata } from '../../types/book';
 import { sanitizeReaderHtml } from './sanitize-reader-html';
 
 export interface DocParseOptions {
   autoDetectChapters?: boolean;
+  limits?: Partial<ParserLimits>;
 }
 
 export interface DocParseResult {
@@ -39,7 +42,7 @@ function escapeHtml(text: string): string {
  * Parses standard OLE PropertySet stream (e.g. \x05SummaryInformation)
  * for title, author, subject, keywords, and comments.
  */
-function parseSummaryInformation(data: Uint8Array): {
+function parseSummaryInformation(data: Uint8Array, budget: ParserBudget): {
   title?: string;
   author?: string;
   subject?: string;
@@ -68,9 +71,11 @@ function parseSummaryInformation(data: Uint8Array): {
     const numProps = secView.getUint32(4, true);
 
     for (let i = 0; i < numProps && 8 + i * 8 + 8 <= data.length - sectionOffset; i++) {
+      budget.charge('operations', 1);
       const propId = secView.getUint32(8 + i * 8, true);
+      if (propId < 2 || propId > 6) continue;
       const offset = secView.getUint32(8 + i * 8 + 4, true);
-      if (offset + 4 > data.length - sectionOffset) continue;
+      if (!rangeFits(offset, 8, secView.byteLength)) continue;
 
       const propType = secView.getUint32(offset, true);
       let strVal = '';
@@ -78,11 +83,15 @@ function parseSummaryInformation(data: Uint8Array): {
       if (propType === 30) {
         // VT_LPSTR (ANSI null-terminated)
         const strLen = secView.getUint32(offset + 4, true);
+        if (!rangeFits(offset + 8, strLen, secView.byteLength)) continue;
+        budget.charge('allocations', strLen * 2);
         const strBytes = data.subarray(sectionOffset + offset + 8, sectionOffset + offset + 8 + strLen);
         strVal = new TextDecoder('windows-1252').decode(strBytes).replace(/\0+$/, '').trim();
       } else if (propType === 31) {
         // VT_LPWSTR (UTF-16LE null-terminated)
         const charLen = secView.getUint32(offset + 4, true);
+        if (!rangeFits(offset + 8, charLen * 2, secView.byteLength)) continue;
+        budget.charge('allocations', charLen * 2);
         const strBytes = data.subarray(sectionOffset + offset + 8, sectionOffset + offset + 8 + charLen * 2);
         strVal = new TextDecoder('utf-16le').decode(strBytes).replace(/\0+$/, '').trim();
       }
@@ -107,7 +116,8 @@ function parseSummaryInformation(data: Uint8Array): {
         }
       }
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ParserResourceError) throw error;
     // Ignore metadata parsing errors
   }
 
@@ -117,7 +127,14 @@ function parseSummaryInformation(data: Uint8Array): {
 /**
  * Converts Word binary document text into clean semantic HTML.
  */
-function convertDocTextToHtml(rawDocText: string): string {
+function convertDocTextToHtml(rawDocText: string, budget: ParserBudget): string {
+  // Bound line, cell and page-marker objects before splitting or generating markup.
+  budget.charge('allocations', rawDocText.length * 4);
+  // oxlint-disable-next-line no-control-regex -- Word encodes breaks and cells as control characters.
+  for (const [marker] of rawDocText.matchAll(/[&<>"'\x07\x0b\x0c\r\n]/g)) {
+    budget.charge('operations', 1);
+    budget.charge('allocations', marker.charCodeAt(0) < 32 ? 128 : 16);
+  }
   // Replace page/section breaks (Form Feed 0x0C) with marker
   const withPageBreaks = rawDocText.replace(/\x0C/g, '\n<!--doc-pagebreak-->\n');
 
@@ -187,6 +204,9 @@ export async function parseDoc(
       ? data
       : new Uint8Array(data);
 
+  const budget = new ParserBudget('DOC', DOC_LIMITS, options.limits);
+  budget.checkInput(bytes.length, getFormatImportLimit('doc'));
+
   if (bytes.length < 512) {
     throw new Error('Not a valid DOC file: file is smaller than CFBF header (512 bytes).');
   }
@@ -205,22 +225,10 @@ export async function parseDoc(
     throw new Error('Not a valid DOC file: missing OLE2 Compound Document header signature.');
   }
 
-  // 2. Parse CFBF Container using CFB
-  let cfb: CFB.CFB$Container;
-  try {
-    cfb = CFB.read(bytes, { type: 'array' });
-  } catch (err) {
-    throw new Error(`Failed to parse OLE2 Compound Document: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // 3. Locate WordDocument stream
-  const wordDocEntry = CFB.find(cfb, 'WordDocument');
-  if (!wordDocEntry || !wordDocEntry.content) {
-    throw new Error('Invalid DOC file: WordDocument stream not found inside OLE container.');
-  }
-
-  const wordDoc = new Uint8Array(wordDocEntry.content);
-  if (wordDoc.length < 0x01a6) {
+  const readStream = openDocCompoundFile(bytes, budget);
+  const wordDoc = readStream('WordDocument');
+  if (!wordDoc) throw new Error('Invalid DOC file: WordDocument stream not found inside OLE container.');
+  if (wordDoc.length < 0x01aa) {
     throw new Error('Corrupted DOC file: WordDocument stream is smaller than File Information Block (FIB).');
   }
 
@@ -244,13 +252,8 @@ export async function parseDoc(
   // Determine Table Stream (1Table or 0Table)
   const isTable1 = (flags & 0x0200) !== 0;
   const tableStreamName = isTable1 ? '1Table' : '0Table';
-  const tableEntry = CFB.find(cfb, tableStreamName);
-
-  if (!tableEntry || !tableEntry.content) {
-    throw new Error(`Invalid DOC file: ${tableStreamName} stream not found inside OLE container.`);
-  }
-
-  const tableStream = new Uint8Array(tableEntry.content);
+  const tableStream = readStream(tableStreamName);
+  if (!tableStream) throw new Error('Invalid DOC file: ' + tableStreamName + ' stream not found inside OLE container.');
   const tableView = new DataView(tableStream.buffer, tableStream.byteOffset, tableStream.byteLength);
 
   // Read FIB pointers
@@ -258,82 +261,61 @@ export async function parseDoc(
   const lcbClx = fibView.getUint32(0x01a6, true);
   const ccpText = fibView.getUint32(0x004c, true);
 
-  if (fcClx >= tableStream.length) {
-    throw new Error('Corrupted DOC file: Clx piece table offset exceeds Table stream size.');
+  if (lcbClx < 5 || !rangeFits(fcClx, lcbClx, tableStream.length)) {
+    throw new Error('Corrupted DOC file: Clx piece table exceeds Table stream bounds.');
   }
 
-  // 4. Walk Clx to locate Plcfpcd (Piece Descriptor Table)
+  const clxEnd = fcClx + lcbClx;
   let pos = fcClx;
-  const clxEnd = Math.min(fcClx + lcbClx, tableStream.length);
-
-  while (pos < clxEnd) {
-    const clxt = tableView.getUint8(pos);
-    if (clxt === 1) {
-      // Prc (Property Container), skip cb bytes
-      pos++;
-      if (pos + 2 > clxEnd) break;
-      const cb = tableView.getUint16(pos, true);
-      pos += 2 + cb;
-    } else if (clxt === 2) {
-      // Plcfpcd found!
-      pos++;
-      break;
-    } else {
-      break;
-    }
+  while (pos < clxEnd && tableView.getUint8(pos) === 1) {
+    budget.charge('operations', 1);
+    if (!rangeFits(pos, 3, clxEnd)) throw new Error('Corrupted DOC file: incomplete Clx property record.');
+    pos += 3 + tableView.getUint16(pos + 1, true);
   }
-
-  if (pos + 4 > clxEnd) {
+  if (!rangeFits(pos, 5, clxEnd) || tableView.getUint8(pos) !== 2) {
     throw new Error('Corrupted DOC file: failed to locate Plcfpcd piece table.');
   }
-
-  const lcbPlcfpcd = tableView.getUint32(pos, true);
-  pos += 4;
-  const pieceCount = Math.floor((lcbPlcfpcd - 4) / 12);
-
-  if (pieceCount <= 0 || pos + (pieceCount + 1) * 4 + pieceCount * 8 > tableStream.length) {
+  const tableSize = tableView.getUint32(pos + 1, true);
+  pos += 5;
+  if (tableSize < 16 || (tableSize - 4) % 12 || !rangeFits(pos, tableSize, clxEnd)) {
     throw new Error('Corrupted DOC file: invalid or empty piece descriptor table.');
   }
-
-  // 5. Reassemble Text from Piece Descriptors
-  const textPieces: string[] = [];
-
+  const pieceCount = (tableSize - 4) / 12;
+  const descriptorStart = pos + (pieceCount + 1) * 4;
+  budget.charge('operations', pieceCount * 2);
+  budget.charge('allocations', pieceCount * 48);
+  const pieces: { offset: number; length: number; ansi: boolean }[] = [];
+  let cpStart = tableView.getInt32(pos, true);
   for (let i = 0; i < pieceCount; i++) {
-    const cpStart = tableView.getUint32(pos + i * 4, true);
-    const cpEnd = tableView.getUint32(pos + (i + 1) * 4, true);
-    const pcdOffset = pos + (pieceCount + 1) * 4 + i * 8;
-    const fc = tableView.getUint32(pcdOffset + 2, true);
-
-    const isAnsi = (fc & 0x40000000) !== 0;
-    const actualFc = isAnsi ? (fc & ~0x40000000) / 2 : fc;
-    const charLen = cpEnd - cpStart;
-    const byteLen = isAnsi ? charLen : charLen * 2;
-
-    if (actualFc + byteLen <= wordDoc.length && charLen > 0) {
-      const slice = wordDoc.subarray(actualFc, actualFc + byteLen);
-      try {
-        if (isAnsi) {
-          textPieces.push(new TextDecoder('windows-1252').decode(slice));
-        } else {
-          textPieces.push(new TextDecoder('utf-16le').decode(slice));
-        }
-      } catch {
-        // Fallback
-        textPieces.push(new TextDecoder('utf-8').decode(slice));
-      }
-    }
+    const cpEnd = tableView.getInt32(pos + (i + 1) * 4, true);
+    if (cpStart < 0 || cpEnd <= cpStart) throw new Error('Corrupted DOC file: invalid piece character positions.');
+    const raw = tableView.getUint32(descriptorStart + i * 8 + 2, true);
+    // MS-DOC FcCompressed gives the offset 30 bits and instructs readers
+    // to ignore the top reserved bit. Bit 30 selects the doubled ANSI offset.
+    const ansi = Math.floor(raw / 2 ** 30) % 2 === 1;
+    const fc = raw % 2 ** 30;
+    const offset = ansi ? fc / 2 : fc;
+    const charCount = cpEnd - cpStart;
+    const length = charCount * (ansi ? 1 : 2);
+    if (!rangeFits(offset, length, wordDoc.length)) throw new Error('Corrupted DOC file: invalid piece text offset or length.');
+    budget.charge('output', charCount * 2);
+    // Decoded pieces and their joined UTF-16 string are distinct allocations.
+    budget.charge('allocations', charCount * 4);
+    pieces.push({ offset, length, ansi });
+    cpStart = cpEnd;
   }
 
-  const fullRawText = textPieces.join('');
+  const ansiDecoder = new TextDecoder('windows-1252', { ignoreBOM: true });
+  const unicodeDecoder = new TextDecoder('utf-16le', { ignoreBOM: true });
+  const fullRawText = pieces.map(({ offset, length, ansi }) =>
+    (ansi ? ansiDecoder : unicodeDecoder).decode(wordDoc.subarray(offset, offset + length))).join('');
   const mainText = ccpText > 0 && ccpText <= fullRawText.length
     ? fullRawText.slice(0, ccpText)
     : fullRawText;
 
   // 6. Extract Metadata from \x05SummaryInformation
-  const summaryEntry = CFB.find(cfb, '\x05SummaryInformation');
-  const summaryProps = summaryEntry && summaryEntry.content
-    ? parseSummaryInformation(new Uint8Array(summaryEntry.content))
-    : {};
+  const summary = readStream('\x05SummaryInformation');
+  const summaryProps = summary ? parseSummaryInformation(summary, budget) : {};
 
   const metadata: Partial<BookMetadata> = {
     title: summaryProps.title,
@@ -343,7 +325,7 @@ export async function parseDoc(
 
   // 7. Convert to HTML and Detect Chapters
   const autoDetectChapters = options.autoDetectChapters ?? true;
-  const fullHtml = convertDocTextToHtml(mainText);
+  const fullHtml = convertDocTextToHtml(mainText, budget);
   if (!fullHtml.trim()) throw new Error('No readable text found in the Word document.');
 
   let chapters: Chapter[] = [];

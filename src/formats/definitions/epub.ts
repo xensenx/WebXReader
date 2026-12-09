@@ -4,7 +4,6 @@
 
 import type { FormatDefinition, FormatParsedData } from '../types';
 import { readFileAsArrayBuffer } from '../../utils';
-import { parseEpub } from '../../core/parsing/epub-parser';
 
 export const epubFormat: FormatDefinition = {
   id: 'epub',
@@ -23,6 +22,7 @@ export const epubFormat: FormatDefinition = {
     customTypography: true,
   },
   async parse(file: File): Promise<FormatParsedData> {
+    const { parseEpub } = await import('../../core/parsing/epub-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
     const { metadata, tableOfContents, coverImage } = await parseEpub(arrayBuffer);
 

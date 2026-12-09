@@ -12,6 +12,9 @@
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId } from '../../utils';
 import { escapeHtml, sanitizeMhtReaderHtml } from './sanitize-reader-html';
+import { COVER_LIMITS, IMAGE_LIMITS, validateRasterBytes } from './embedded-raster';
+import { bytesToBase64 } from './zip-budget';
+import { rasterDataUrl } from '../security/url-policy';
 import { splitByHeadings } from './html-parser';
 
 export interface MhtParseOptions {
@@ -560,8 +563,66 @@ interface MimeResourceScope {
   coverImage?: string;
 }
 
+function decodeValidatedMhtImage(
+  part: ParsedMimePart,
+  limits: { maxBytes: number; maxDimension: number; maxPixels: number },
+): { dataUrl: string; byteLength: number; isValidCover: boolean } | undefined {
+  const declaredType = part.contentType.trim().toLowerCase();
+
+  // Only image parts are candidates and SVG stays blocked. The bytes must be a
+  // fully validated raster; legacy labels such as image/pjpeg or image/x-png
+  // and mislabeled parts use the detected type.
+  if (!declaredType.startsWith('image/') || declaredType === 'image/svg+xml') {
+    return undefined;
+  }
+
+  let bytes: Uint8Array;
+  let cleanBase64: string | undefined;
+  if (part.transferEncoding === 'base64') {
+    const maxEncodedLen = Math.ceil(limits.maxBytes / 3) * 4;
+    if (part.bodyRaw.length > maxEncodedLen * 2) return undefined;
+    const stripped = part.bodyRaw.replace(/[\r\n\s]/g, '');
+    if (
+      !stripped ||
+      stripped.length > maxEncodedLen ||
+      stripped.length % 4 === 1 ||
+      (stripped.endsWith('=') && stripped.length % 4 !== 0) ||
+      !/^[a-z\d+/]+={0,2}$/i.test(stripped)
+    ) {
+      return undefined;
+    }
+    try {
+      bytes = latin1StringToBuffer(atob(stripped));
+    } catch {
+      return undefined;
+    }
+    cleanBase64 = stripped;
+  } else {
+    bytes = decodeMimeBody(part.bodyRaw, part.transferEncoding);
+  }
+
+  const header = validateRasterBytes(bytes, {
+    maxBytes: limits.maxBytes,
+    maxDimension: limits.maxDimension,
+    maxPixels: limits.maxPixels,
+  });
+  if (!header) return undefined;
+
+  const encoded = cleanBase64 ?? bytesToBase64(bytes);
+  const dataUrl = `data:${header.mime};base64,${encoded}`;
+  const isValidCover =
+    bytes.length <= COVER_LIMITS.maxArchiveBytes &&
+    (header.width === undefined ||
+      header.height === undefined ||
+      (header.width <= COVER_LIMITS.maxDimension &&
+        header.height <= COVER_LIMITS.maxDimension &&
+        header.width <= Math.floor(COVER_LIMITS.maxPixels / header.height)));
+  return { dataUrl, byteLength: bytes.length, isValidCover };
+}
+
 function indexMimeResources(parts: ParsedMimePart[]): Map<ParsedMimePart, MimeResourceScope> {
   const scopes = new Map<ParsedMimePart, MimeResourceScope>();
+  let remainingImageBudget = IMAGE_LIMITS.cumulativeEmbeddedBytes;
   for (const part of parts) {
     const isImage = part.contentType.startsWith('image/');
     const isCss = part.contentType === 'text/css';
@@ -576,13 +637,25 @@ function indexMimeResources(parts: ParsedMimePart[]): Map<ParsedMimePart, MimeRe
     let dataUrl: string | undefined;
     let text: string | undefined;
 
-    if (isImage || isFont) {
+    if (isImage) {
+      const maxForPart = Math.min(IMAGE_LIMITS.maxEmbeddedBytes, remainingImageBudget);
+      if (maxForPart <= 0) continue;
+      const validated = decodeValidatedMhtImage(part, {
+        maxBytes: maxForPart,
+        maxDimension: IMAGE_LIMITS.maxDimension,
+        maxPixels: IMAGE_LIMITS.maxPixels,
+      });
+      if (!validated) continue;
+      remainingImageBudget -= validated.byteLength;
+      dataUrl = validated.dataUrl;
+      if (validated.isValidCover) {
+        scope.coverImage ??= dataUrl;
+      }
+    } else if (isFont) {
       const cleanB64 = part.transferEncoding === 'base64'
         ? part.bodyRaw.replace(/[\r\n\s]/g, '')
-        : btoa(bufferToLatin1String(decodeMimeBody(part.bodyRaw, part.transferEncoding)));
+        : bytesToBase64(decodeMimeBody(part.bodyRaw, part.transferEncoding));
       dataUrl = `data:${part.contentType};base64,${cleanB64}`;
-
-      if (isImage) scope.coverImage ??= dataUrl;
     } else {
       text = decodeTextWithCharset(decodeMimeBody(part.bodyRaw, part.transferEncoding), part.charset || 'utf-8');
       dataUrl = `data:text/css;charset=utf-8;base64,${btoa(unescape(encodeURIComponent(text)))}`;
@@ -754,7 +827,11 @@ export async function parseMht(
   if (!coverImage) {
     const firstImgMatch = inlinedHtml.match(/<img\b[^>]*?src=["'](data:image\/[^"']+)["']/i);
     if (firstImgMatch) {
-      coverImage = firstImgMatch[1];
+      coverImage = rasterDataUrl(firstImgMatch[1], {
+        maxBytes: COVER_LIMITS.maxArchiveBytes,
+        maxDimension: COVER_LIMITS.maxDimension,
+        maxPixels: COVER_LIMITS.maxPixels,
+      });
     }
   }
 

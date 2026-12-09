@@ -107,10 +107,11 @@ it('retains the saved paginated position through MHT image remeasurements', () =
   vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(() => trackWidth);
   try {
     const onProgressUpdate = vi.fn();
+    const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     const { container, getByAltText } = render(
       <PaginatedReader format="mht"
         chapters={[{ id: 'saved', title: 'Saved', order: 0, level: 0,
-          content: '<img src="data:image/png;base64,AAAA" alt="Loaded"><img src="data:image/png;base64,BBBB" alt="Failed">' }]}
+          content: `<img src="${image}" alt="Loaded"><img src="${image}" alt="Failed">` }]}
         settings={{ fontFamily: 'serif', fontSize: 18, lineHeight: 1.7, paragraphSpacing: 1,
           letterSpacing: 0, wordSpacing: 0, textAlign: 'left', textIndent: 0, maxContentWidth: 720,
           contentMargin: 0, readingMode: 'scroll', theme: 'dark', readerSheetColor: 'paper', expandContent: false }}

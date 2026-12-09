@@ -1,6 +1,6 @@
 // WebXReader Offline Application Shell Service Worker
 const CACHE_PREFIX = 'webxreader-';
-const CACHE_NAME = `${CACHE_PREFIX}shell-v9`;
+const CACHE_NAME = `${CACHE_PREFIX}shell-v10`;
 const CACHE_SIZE_HEADER = 'X-WebXReader-Cache-Bytes';
 const MAX_CACHE_ENTRY_BYTES = 5 * 1024 * 1024;
 const MAX_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -172,8 +172,11 @@ async function discoverWorkspaceAssets() {
     const bounded = await copyResponseWithinLimit(response);
     if (!bounded) return [];
     const manifest = await bounded.response.json();
-    // Cache the workspace without executing it or prefetching its optional reader engines.
-    const pending = ['src/app/WorkspaceRoutes.tsx'];
+    // Keep first offline imports and backups available after moving their
+    // implementations out of the startup graph. Reader engines remain on demand.
+    const deferredParsers = Object.keys(manifest).filter((key) =>
+      /^src\/core\/parsing\/(?:[a-z0-9-]+-parser|epub-cover|html-encoding|zip-budget)\.ts$/.test(key));
+    const pending = [...deferredParsers, 'src/core/storage/backup-validation.ts', 'src/app/WorkspaceRoutes.tsx'];
     const visited = new Set();
     const assets = new Set();
     while (pending.length > 0) {
