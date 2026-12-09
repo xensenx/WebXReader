@@ -127,7 +127,8 @@ export function rasterDataUrl(
   }
 }
 
-/** Allow only validated raster data URLs or owned blob URLs for embedded images. */
+/** SVG data URLs require the exact image value minted by the resource owner. */
 export function embeddedImageUrl(input: string, ownsUrl?: OwnsImageUrl): string | undefined {
+  if (input.startsWith('data:image/svg+xml;base64,') && ownsUrl?.(input)) return input;
   return rasterDataUrl(input) ?? ownedImageBlobUrl(input, ownsUrl);
 }

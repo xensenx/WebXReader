@@ -118,11 +118,13 @@ it('keeps verified standalone SVGs in an isolated image URL and rejects lookalik
   const expected = 'data:image/svg+xml;base64,' + btoa(markup);
   doc.body.innerHTML = '<img src="/art.svg"><img src="/wrong.svg">';
   const resources = createEpubImageResources(book);
+  expect(embeddedImageUrl(expected, resources.ownsImageUrl)).toBeUndefined();
   await resources.prepare({ document: doc });
 
   expect(Array.from(doc.querySelectorAll('img'), (img) => img.getAttribute('src'))).toEqual([expected, null]);
   expect(embeddedImageUrl(expected)).toBeUndefined();
   expect(embeddedImageUrl(expected, resources.ownsImageUrl)).toBe(expected);
+  expect(embeddedImageUrl(expected, createEpubImageResources(book).ownsImageUrl)).toBeUndefined();
   expect(embeddedImageUrl(svgBlob, resources.ownsImageUrl)).toBeUndefined();
   expect(documentLink(expected)).toBeUndefined();
 });
