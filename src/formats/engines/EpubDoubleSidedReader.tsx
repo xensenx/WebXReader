@@ -733,6 +733,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
      */
     useEffect(() => {
       let isMounted = true;
+      let openedBook: EpubResourceBook | undefined;
       setLoading(true);
 
       const initBook = async () => {
@@ -748,17 +749,15 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
           );
           dimensionsRef.current = dimensions;
 
-          let book = bookRef.current;
-          if (!book) {
-            const opened = openReaderEpub(
-              fileData,
-              budgetOptionsRef.current ? { budgetOptions: budgetOptionsRef.current } : undefined,
-            );
-            book = opened.book;
-            bookRef.current = book;
-            imageResourcesRef.current = opened.imageResources;
-          }
+          const { book, imageResources } = openReaderEpub(
+            fileData,
+            budgetOptionsRef.current ? { budgetOptions: budgetOptionsRef.current } : undefined,
+          );
+          openedBook = book;
+          bookRef.current = book;
+          imageResourcesRef.current = imageResources;
           await book.ready;
+          if (!isMounted) return;
 
           // Build navigation title map
           const titleMap = new Map<string, string>();
@@ -784,8 +783,10 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
           const parsedList: ParsedSection[] = [];
 
           for (const section of spineSections) {
+            if (!isMounted) return;
             try {
               await section.load(book.load.bind(book));
+              if (!isMounted) return;
               const doc = section.document;
               if (!doc) continue;
               const body = doc.body || doc.getElementsByTagName('body')[0] || doc.documentElement;
@@ -865,10 +866,13 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
         }
       };
 
-      void initBook();
+      const initialization = initBook();
 
       return () => {
         isMounted = false;
+        parsedSectionsRef.current = [];
+        bookRef.current = null;
+        imageResourcesRef.current = null;
         if (pageFlipRef.current) {
           try {
             pageFlipRef.current.destroy();
@@ -877,6 +881,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
           }
           pageFlipRef.current = null;
         }
+        void initialization.then(() => openedBook?.destroy()).catch(() => {});
       };
     }, [fileData, layoutFlipBook]);
 

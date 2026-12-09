@@ -96,10 +96,13 @@ function resolveValidatedZipEntry(zip: JSZip, url: string): { path: string; entr
 
 function createBudgetedEpubArchive(getZip: () => Promise<JSZip>) {
   let resolvedZip: JSZip | undefined;
+  let closed = false;
   const urlCache: Record<string, string> = {};
 
   const loadZip = async () => {
+    if (closed) throw new Error('EPUB archive is closed');
     const zip = await getZip();
+    if (closed) throw new Error('EPUB archive is closed');
     resolvedZip = zip;
     return zip;
   };
@@ -149,6 +152,7 @@ function createBudgetedEpubArchive(getZip: () => Promise<JSZip>) {
       if (!found) throw new Error(`File not found in the epub: ${url}`);
 
       const bytes = await readZipEntryLimited(found.entry);
+      if (closed) throw new Error('EPUB archive is closed');
       const mime = inferEpubMimeType(found.path) ?? 'application/octet-stream';
       if (options?.base64) {
         const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
@@ -204,7 +208,8 @@ function createBudgetedEpubArchive(getZip: () => Promise<JSZip>) {
       return text;
     },
     destroy(): void {
-      for (const value of Object.values(urlCache)) {
+      closed = true;
+      for (const value of new Set(Object.values(urlCache))) {
         if (value.startsWith('blob:')) URL.revokeObjectURL(value);
       }
       for (const key of Object.keys(urlCache)) {

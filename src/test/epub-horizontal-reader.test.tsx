@@ -1,10 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { EpubHorizontalReader, findTargetHorizontalPage } from '../formats/engines/EpubHorizontalReader';
 import { EpubReader, type EpubReaderHandle } from '../formats/engines/EpubReader';
 import type { EffectiveReaderSettings } from '../hooks/useReaderSettings';
+import * as documentPolicy from '../formats/engines/epub-document-policy';
+import * as readerHtml from '../core/parsing/sanitize-reader-html';
 
 describe('EPUB Horizontal Scroll Reader', () => {
   const baseSettings: EffectiveReaderSettings = {
@@ -23,6 +25,43 @@ describe('EPUB Horizontal Scroll Reader', () => {
     readerSheetColor: 'paper',
     expandContent: false,
   };
+
+  it('reuses the sanitized section through relayout and releases its publication when closed', async () => {
+    const publication = document.implementation.createHTMLDocument();
+    publication.body.innerHTML = '<p id="chapter">Publication text for pagination.</p><iframe src="about:blank"></iframe>';
+    const section = {
+      href: 'chapter.xhtml', index: 0, document: publication,
+      load: vi.fn().mockResolvedValue(undefined), unload: vi.fn(),
+    };
+    const destroy = vi.fn();
+    const open = vi.spyOn(documentPolicy, 'openReaderEpub').mockReturnValueOnce({
+      book: {
+        ready: Promise.resolve(), loaded: { navigation: Promise.resolve({ toc: [] }) },
+        spine: { each: (visit: (value: typeof section) => void) => visit(section) },
+        load: vi.fn(), destroy,
+      },
+      imageResources: { ownsImageUrl: () => false },
+    } as unknown as ReturnType<typeof documentPolicy.openReaderEpub>);
+    const sanitize = vi.spyOn(readerHtml, 'sanitizeReaderHtml');
+    try {
+      const props = { fileData: new ArrayBuffer(8), settings: baseSettings, onProgressUpdate: vi.fn() };
+      const { container, rerender, unmount } = render(<EpubHorizontalReader {...props} />);
+      await screen.findByText('Publication text for pagination.');
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(sanitize).toHaveBeenCalledTimes(1);
+
+      rerender(<EpubHorizontalReader {...props} settings={{ ...baseSettings, fontSize: 20 }} />);
+      expect(screen.getByText('Publication text for pagination.')).toBeInTheDocument();
+      expect(sanitize).toHaveBeenCalledTimes(1);
+      expect(section.load).toHaveBeenCalledTimes(1);
+
+      unmount();
+      await waitFor(() => expect(destroy).toHaveBeenCalledTimes(1));
+    } finally {
+      sanitize.mockRestore();
+      open.mockRestore();
+    }
+  });
 
   it('renders the horizontal scroll container, track, and navigation buttons', () => {
     const dummyBuffer = new ArrayBuffer(8);

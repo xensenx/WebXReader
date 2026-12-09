@@ -38,8 +38,12 @@ describe('EPUB pre-render document policy', () => {
       expect(chapter.querySelector('style')?.textContent).toContain('@media (width>20px){.intro{padding:7px}}\n.intro{writing-mode:vertical-rl}');
       expect(chapter.querySelector('base, link, iframe, img[src]')).toBeNull();
       expect(rendererSource).not.toContain('example.test');
-    } finally {
+      const pendingUrl = book.archive.createUrl('/OPS/text/notes.xhtml', { base64: false });
+      const closed = expect(pendingUrl).rejects.toThrow('EPUB archive is closed');
       book.destroy();
+      await closed;
+    } finally {
+      if (book.archive) book.destroy();
     }
   });
 });
