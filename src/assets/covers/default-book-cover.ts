@@ -78,9 +78,40 @@ export function getDefaultBookCover(format: BookFormat): string | undefined {
 
 export type BookCover = Pick<Book, 'coverImage' | 'originalCoverImage' | 'sourceFormat'>;
 
+type CoverField = 'coverImage' | 'originalCoverImage';
+type CoverValidation = { input: string | null | undefined; value: string | undefined };
+
+// Only keep the latest result per field of a live record. New records and changed
+// strings are validated under the current cover policy, including rejected inputs.
+const displayCoverValidation: Record<CoverField, WeakMap<BookCover, CoverValidation>> = {
+  coverImage: new WeakMap(),
+  originalCoverImage: new WeakMap(),
+};
+
+export function getDisplayBookCover(book: BookCover, field: CoverField = 'coverImage'): string | undefined {
+  const input = book[field];
+  const validations = displayCoverValidation[field];
+  const cached = validations.get(book);
+  if (cached && cached.input === input) return cached.value;
+
+  const value = getStoredBookCover(input);
+  validations.set(book, { input, value });
+  return value;
+}
+
+export function withValidatedStoredBookCover<T extends BookCover>(
+  book: T,
+  storedCover = book.coverImage,
+): Omit<T, 'coverImage'> & { coverImage: string | undefined } {
+  const coverImage = getStoredBookCover(storedCover);
+  const validatedBook = { ...book, coverImage };
+  displayCoverValidation.coverImage.set(validatedBook, { input: coverImage, value: coverImage });
+  return validatedBook;
+}
+
 export function getBookCoverSources(book: BookCover): string[] {
-  const preferred = getStoredBookCover(book.coverImage);
-  const original = preferred ? getStoredBookCover(book.originalCoverImage) : undefined;
+  const preferred = getDisplayBookCover(book);
+  const original = preferred ? getDisplayBookCover(book, 'originalCoverImage') : undefined;
   const fallback = getDefaultBookCover(book.sourceFormat);
   return [...new Set([preferred, original, fallback].filter((source): source is string => Boolean(source)))];
 }

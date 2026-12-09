@@ -6,7 +6,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { Book, ReadingStatus } from '../types/book';
 import { listBooks, listProgress, deleteBook, deleteBooks, updateBook, getCover } from '../core/storage/database';
-import { getStoredBookCover } from '../assets/covers/default-book-cover';
+import { withValidatedStoredBookCover } from '../assets/covers/default-book-cover';
 
 export type LibraryBook = Book & {
   /** Derived from the progress store; never used as the persisted book value. */
@@ -49,12 +49,11 @@ export function useBooks(): UseBooksResult {
           const readingProgress = book.readingStatus === 'completed'
             ? 1
             : progressByBook.get(book.id) ?? 0;
-          const withProgress = { ...book, readingProgress, coverImage: getStoredBookCover(book.coverImage) };
+          const withProgress = withValidatedStoredBookCover({ ...book, readingProgress });
           if (withProgress.coverImage) return withProgress;
           try {
             const coverRec = await getCover(book.id);
-            const coverImage = getStoredBookCover(coverRec?.data);
-            if (coverImage) return { ...withProgress, coverImage };
+            if (coverRec?.data) return withValidatedStoredBookCover(withProgress, coverRec.data);
           } catch {
             // ignore
           }
