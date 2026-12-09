@@ -103,10 +103,11 @@ it('keeps verified standalone SVGs in an isolated image URL and rejects lookalik
   const svgBlob = 'blob:' + location.origin + '/standalone-vector';
   const wrongBlob = svgBlob + '-wrong';
   const markup = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>';
-  vi.stubGlobal('fetch', vi.fn(async (value: string) => ({
+  const request = vi.fn(async (value: string) => ({
     ok: true,
     blob: async () => new Blob([value === svgBlob ? markup : '<html>sample</html>'], { type: 'image/svg+xml' }),
-  })));
+  }));
+  vi.stubGlobal('fetch', request);
   const book = {
     archive: {
       urlCache: { '/art.svg': svgBlob, '/wrong.svg': wrongBlob },
@@ -127,6 +128,55 @@ it('keeps verified standalone SVGs in an isolated image URL and rejects lookalik
   expect(embeddedImageUrl(expected, createEpubImageResources(book).ownsImageUrl)).toBeUndefined();
   expect(embeddedImageUrl(svgBlob, resources.ownsImageUrl)).toBeUndefined();
   expect(documentLink(expected)).toBeUndefined();
+
+  const reusedDoc = document.implementation.createHTMLDocument();
+  const lazy = reusedDoc.createElement('img');
+  lazy.setAttribute('data-original', expected);
+  reusedDoc.body.append(lazy);
+  await resources.prepare({ document: reusedDoc });
+  expect(lazy.getAttribute('src')).toBe(expected);
+  expect(request.mock.calls).toEqual([[svgBlob], [wrongBlob]]);
+
+  lazy.removeAttribute('src');
+  lazy.setAttribute('data-original', expected);
+  await createEpubImageResources(book).prepare({ document: reusedDoc });
+  expect(lazy.getAttribute('src')).toBeNull();
+});
+
+it('uses decoded lazy attributes only to resolve verified resource URLs in image contexts', async () => {
+  const archiveImage = 'blob:' + location.origin + '/illustration';
+  const mismatchedImage = 'blob:' + location.origin + '/not-issued-for-this-entry';
+  const path = '/art/flower&fern.png';
+  const request = vi.fn(async () => ({ ok: true, blob: async () => new Blob([pngBytes], { type: 'image/png' }) }));
+  vi.stubGlobal('fetch', request);
+  const createUrl = vi.fn(async (entry: string) => {
+    if (entry === path) return archiveImage;
+    if (entry === '/art/mismatch.png') return mismatchedImage;
+    throw new Error('missing entry');
+  });
+  const book = {
+    archive: { createUrl, urlCache: { [path]: archiveImage, '/art/mismatch.png': archiveImage } },
+    spine: { get: () => undefined },
+  } as unknown as EpubResourceBook;
+  const doc = new DOMParser().parseFromString(
+    '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:other="urn:test:other"><body>' +
+    '<img data-src="/art/flower&amp;fern.png"/>' +
+    `<img data-original="${png}"/>` +
+    '<img data-src="/art/mismatch.png"/>' +
+    `<img data-original="${png}&amp;caption=&lt;flower&gt;"/>` +
+    '<other:img data-original="/art/flower&amp;fern.png"/>' +
+    '<picture><source srcset="/art/flower&amp;fern.png 2x"/></picture>' +
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="/art/flower&amp;fern.png"/></svg>' +
+    '</body></html>', 'application/xhtml+xml',
+  );
+  const resources = createEpubImageResources(book);
+  const images = await resources.prepare({ document: doc });
+  expect(images.map((image) => image.getAttribute('src'))).toEqual([archiveImage, png, null, null]);
+  expect(doc.getElementsByTagNameNS('urn:test:other', 'img')[0].getAttribute('src')).toBeNull();
+  expect(doc.querySelector('source')?.getAttribute('srcset')).toBe(archiveImage + ' 2x');
+  expect(doc.querySelector('image')?.getAttribute('href')).toBe(archiveImage);
+  expect(createUrl.mock.calls.filter(([entry]) => entry === path)).toHaveLength(1);
+  expect(request.mock.calls).toEqual([[archiveImage]]);
 });
 
 it('routes alternate EPUB chapter and footnote links to matching pages', () => {

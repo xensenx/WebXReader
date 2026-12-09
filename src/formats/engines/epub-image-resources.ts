@@ -2,7 +2,7 @@ import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-r
 import { sanitizeSvgMarkup } from '../../core/parsing/sanitize-reader-html';
 import { ZIP_LIMITS, bytesToBase64 } from '../../core/parsing/zip-budget';
 import { sanitizeReaderLink } from '../../core/security/reader-links';
-import { embeddedImageUrl, epubPackageReference, ownedImageBlobUrl, resolveEpubPackagePath } from '../../core/security/url-policy';
+import { epubPackageReference, ownedImageBlobUrl, rasterDataUrl, resolveEpubPackagePath } from '../../core/security/url-policy';
 import type { EpubContent, EpubResourceBook } from './EpubReader';
 
 type Archive = {
@@ -11,11 +11,13 @@ type Archive = {
 };
 
 const xlink = 'http://www.w3.org/1999/xlink';
+const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+const svgNamespace = 'http://www.w3.org/2000/svg';
 
 /** Shares verified URL provenance across one reader's existing EPUB archive. */
 export function createEpubImageResources(book: EpubResourceBook) {
   const validated = new Map<string, Promise<string | undefined>>();
-  const approved = new Set<string>();
+  const approved = new Map<string, string>();
   const archiveImages = new Map<string, Promise<string | undefined>>();
   const ownsImageUrl = (value: string) => approved.has(value);
   const archive = () => (book as unknown as { archive?: Archive }).archive;
@@ -34,7 +36,7 @@ export function createEpubImageResources(book: EpubResourceBook) {
         // Preserve SVG image-mode rendering without exposing the archive Blob
         // as an app-origin SVG document if the image is opened separately.
         const image = 'data:image/svg+xml;base64,' + bytesToBase64(new TextEncoder().encode(safeSvg));
-        approved.add(image);
+        approved.set(image, image);
         return image;
       }
       if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
@@ -44,7 +46,7 @@ export function createEpubImageResources(book: EpubResourceBook) {
         maxPixels: IMAGE_LIMITS.maxPixels,
       });
       if (header && header.mime === blob.type) {
-        approved.add(value);
+        approved.set(value, value);
         return value;
       }
     } catch {
@@ -53,20 +55,26 @@ export function createEpubImageResources(book: EpubResourceBook) {
     return undefined;
   }
 
+  function verifiedInlineImage(input: string): string | undefined {
+    // For an owned image, return the value issued by this reader. DOM text is only a lookup key.
+    return approved.get(input) ?? rasterDataUrl(input);
+  }
+
   function fromLocalResource(value: string, path?: string): Promise<string | undefined> {
-    const image = embeddedImageUrl(value, ownsImageUrl);
+    const image = verifiedInlineImage(value);
     if (image) return Promise.resolve(image);
     const pending = validated.get(value);
     if (pending) return pending;
     const cache = archive()?.urlCache ?? {};
-    const owned = ownedImageBlobUrl(value, (url) => path ? cache[path] === url : Object.values(cache).includes(url));
+    const issued = path ? cache[path] : Object.values(cache).find((url) => url === value);
+    const owned = issued && ownedImageBlobUrl(issued, (url) => url === value);
     if (!owned) return Promise.resolve(undefined);
     const result = validateBlob(owned);
     validated.set(value, result);
     return result;
   }
 
-  async function resolve(input: string, contents: EpubContent, stylesheetPath?: string): Promise<string | undefined> {
+  async function resolveResource(input: string, contents: EpubContent, stylesheetPath?: string): Promise<string | undefined> {
     const source = epubPackageReference(input);
     if (!source) return fromLocalResource(input);
 
@@ -99,6 +107,14 @@ export function createEpubImageResources(book: EpubResourceBook) {
     return undefined;
   }
 
+  async function resolve(input: string, contents: EpubContent, stylesheetPath?: string): Promise<string | undefined> {
+    const url = await resolveResource(input, contents, stylesheetPath);
+    // Only the verified URL may reach the document. Base64 image data and local
+    // object URLs contain none of these characters, even when a package path does.
+    if (!url || /["'&<>]/.test(url)) return undefined;
+    return url;
+  }
+
   async function prepareSrcset(node: Element, contents: EpubContent): Promise<void> {
     const value = node.getAttribute('srcset');
     if (!value) return;
@@ -119,8 +135,8 @@ export function createEpubImageResources(book: EpubResourceBook) {
   async function prepare(contents: EpubContent): Promise<HTMLImageElement[]> {
     const doc = contents.document;
     if (!doc) return [];
-    const images = Array.from(doc.querySelectorAll('img'));
-    const svgImages = Array.from(doc.querySelectorAll('svg image'));
+    const images = Array.from(doc.querySelectorAll('img')).filter((image) => image.namespaceURI === htmlNamespace);
+    const svgImages = Array.from(doc.querySelectorAll('svg image')).filter((image) => image.namespaceURI === svgNamespace);
 
     await Promise.all([
       ...images.map(async (image) => {
@@ -130,7 +146,7 @@ export function createEpubImageResources(book: EpubResourceBook) {
           ? [lazy, declared]
           : [declared, lazy];
         const srcset = prepareSrcset(image, contents);
-        if (declared !== null && !embeddedImageUrl(declared, ownsImageUrl)) image.removeAttribute('src');
+        if (declared !== null && !verifiedInlineImage(declared)) image.removeAttribute('src');
         for (const attr of ['data-src', 'data-original', 'lowsrc', 'dynsrc', 'longdesc']) {
           image.removeAttribute(attr);
         }
@@ -138,9 +154,8 @@ export function createEpubImageResources(book: EpubResourceBook) {
           if (!source) continue;
           const replacement = await resolve(source, contents);
           if (replacement) {
-            const approvedReplacement = embeddedImageUrl(replacement, ownsImageUrl);
-            if (approvedReplacement && image.getAttribute('src') !== approvedReplacement) {
-              image.setAttribute('src', approvedReplacement);
+            if (image.getAttribute('src') !== replacement) {
+              image.setAttribute('src', replacement);
             }
             break;
           }
@@ -156,13 +171,13 @@ export function createEpubImageResources(book: EpubResourceBook) {
         if (!source) return;
         const replacement = await resolve(source, contents);
         if (replacement) {
-          const approvedReplacement = embeddedImageUrl(replacement, ownsImageUrl);
-          if (!approvedReplacement) return;
-          image.setAttribute('href', approvedReplacement);
-          image.setAttributeNS(xlink, 'xlink:href', approvedReplacement);
+          image.setAttribute('href', replacement);
+          image.setAttributeNS(xlink, 'xlink:href', replacement);
         }
       }),
-      ...Array.from(doc.querySelectorAll('picture > source[srcset]'), (source) => prepareSrcset(source, contents)),
+      ...Array.from(doc.querySelectorAll('picture > source[srcset]'))
+        .filter((source) => source.namespaceURI === htmlNamespace && source.parentElement?.namespaceURI === htmlNamespace)
+        .map((source) => prepareSrcset(source, contents)),
     ]);
     for (const anchor of doc.querySelectorAll('a')) sanitizeReaderLink(anchor);
     return images;
