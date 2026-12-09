@@ -272,6 +272,28 @@ export async function updateBook(book: Book): Promise<void> {
   await withTransaction(STORES.books, 'readwrite', (store) => store.put(book));
 }
 
+export type BookFlagChanges = Partial<Pick<Book, 'favorite' | 'archived' | 'readingStatus' | 'updatedAt'>>;
+
+/**
+ * Change library flags on the stored record. Library list items carry
+ * display-validated covers and derived progress, so they must not be written
+ * back wholesale: a cover the display policy hides would be erased.
+ */
+export async function patchBook(bookId: string, changes: BookFlagChanges): Promise<void> {
+  const patch: BookFlagChanges = {};
+  for (const key of ['favorite', 'archived', 'readingStatus', 'updatedAt'] as const) {
+    if (Object.hasOwn(changes, key)) Object.assign(patch, { [key]: changes[key] });
+  }
+  await withTransaction<Book | undefined>(STORES.books, 'readwrite', (store) => {
+    const request = store.get(bookId);
+    request.addEventListener('success', () => {
+      const book = request.result as Book | undefined;
+      if (book) store.put({ ...book, ...patch });
+    }, { once: true });
+    return request;
+  });
+}
+
 /** Record a successful open without creating a reading-progress record. */
 export async function markBookOpened(bookId: string): Promise<void> {
   const openedAt = Date.now();

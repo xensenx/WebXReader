@@ -579,7 +579,10 @@ export const ArchiveReader = memo(function ArchiveReader({
           maxDimension: IMAGE_LIMITS.maxDimension,
           maxPixels: IMAGE_LIMITS.maxPixels,
         });
-        if (!header || (blob.type && blob.type !== header.mime) || generation !== blobGenerationRef.current) return undefined;
+        if (!header || generation !== blobGenerationRef.current) return undefined;
+        // Archive entries are typed by file extension. Serve validated bytes
+        // under their detected raster type rather than dropping mislabeled pages.
+        const image = blob.type === header.mime ? blob : new Blob([blob], { type: header.mime });
         if (!decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) {
           if (!activeCollection || activeCollection.images[activeCollection.currentIndex]?.path !== entry.path) return undefined;
           const distance = (path: string) => {
@@ -596,7 +599,7 @@ export const ArchiveReader = memo(function ArchiveReader({
           }
           if (!decodedImagesRef.current.reserve(entry.path, header.width!, header.height!)) return undefined;
         }
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(image);
         activeBlobUrlsRef.current.set(entry.path, url);
         return url;
       } catch {

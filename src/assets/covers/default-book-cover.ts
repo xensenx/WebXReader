@@ -39,6 +39,11 @@ function isLegacyCover(cover: string): boolean {
 }
 
 const svgDataPrefix = 'data:image/svg+xml;base64,';
+// EPUB import is the only producer of stored SVG covers. Display, backup and
+// series validation must accept everything it stores under the same limits.
+const SVG_COVER_LIMITS = {
+  maxBytes: Math.max(MAX_SVG_BYTES, COVER_LIMITS.maxArchiveBytes),
+} as const;
 
 export function getStoredBookCover(cover?: string | null): string | undefined {
   if (!cover || isLegacyCover(cover)) return undefined;
@@ -48,12 +53,12 @@ export function getStoredBookCover(cover?: string | null): string | undefined {
   // Reject unencoded SVG payloads or unsafe active schemes.
   if (trimmed.startsWith(svgDataPrefix)) {
     const raw = trimmed.slice(svgDataPrefix.length);
-    if (raw.length > Math.ceil(MAX_SVG_BYTES / 3) * 4) return undefined;
+    if (raw.length > Math.ceil(SVG_COVER_LIMITS.maxBytes / 3) * 4) return undefined;
     if (!/^[a-z\d+/=\s]+$/i.test(raw)) return undefined;
     try {
       const bytes = base64ToBytes(raw.replace(/\s+/g, ''));
       const markup = new TextDecoder().decode(bytes);
-      const safeSvg = sanitizeSvgMarkup(markup);
+      const safeSvg = sanitizeSvgMarkup(markup, SVG_COVER_LIMITS);
       if (!safeSvg) return undefined;
       return safeSvg === markup ? trimmed : undefined;
     } catch {

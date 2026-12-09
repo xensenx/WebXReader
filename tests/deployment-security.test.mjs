@@ -151,3 +151,13 @@ test('installs a hash-checked, wheel-only Python dependency lock for the Space p
     assert.match(line, /^[\w.-]+==[\w.+-]+(?:\s+--hash=sha256:[a-f0-9]{64})+$/);
   }
 });
+
+test('keeps the deferred Markdown library out of the startup sanitizer chunk', () => {
+  const { manualChunks } = viteConfig.build.rollupOptions.output;
+  const sanitizer = manualChunks('/repo/node_modules/dompurify/dist/purify.es.mjs');
+  const markdown = manualChunks('/repo/node_modules/marked/lib/marked.esm.js');
+  assert.equal(sanitizer, 'vendor-parser');
+  assert.ok(markdown);
+  assert.notEqual(markdown, sanitizer);
+  assert.equal(manualChunks('/repo/src/components/reader/BookmarkedList.tsx'), undefined);
+});

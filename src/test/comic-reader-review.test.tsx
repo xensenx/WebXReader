@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { ComicDoubleSidedReader } from '../formats/engines/ComicDoubleSidedReader';
 import { CbzReader, type CbzReaderHandle } from '../formats/engines/CbzReader';
+import { createArchiveBudget } from '../core/parsing/zip-budget';
 
 const flips = vi.hoisted(() => [] as any[]);
 vi.mock('page-flip', () => ({ PageFlip: class {
@@ -149,6 +150,38 @@ describe('comic review regressions', () => {
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a nested comic archive open when its parent re-renders the same budget', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/AwMDEwMDAAMYAAQMAA4d/nOIAAAAASUVORK5CYII=', 'base64');
+    const zip = new JSZip();
+    for (let page = 1; page <= 3; page++) zip.file(`${page}.png`, png);
+    const fileData = await zip.generateAsync({ type: 'arraybuffer' });
+    const createObjectURL = vi.fn(() => 'blob:http://localhost:3000/page');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    const budget = createArchiveBudget('Archive');
+    const checkDepth = vi.spyOn(budget, 'checkDepth');
+    // The archive reader passes a fresh object literal on every render.
+    const budgetOptions = () => ({ budget, depth: 1, totalBytes: 300 * 1024 * 1024, format: 'Nested Comic Archive' });
+    const props = { fileData, format: 'cbz' as const, readingMode: 'paginated' as const, onProgressUpdate: vi.fn() };
+    const { rerender } = render(<CbzReader {...props} budgetOptions={budgetOptions()} />);
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const opened = checkDepth.mock.calls.length;
+    const created = createObjectURL.mock.calls.length;
+    expect(opened).toBe(1);
+
+    rerender(<CbzReader {...props} budgetOptions={budgetOptions()} readerZoom={1.5} />);
+    rerender(<CbzReader {...props} budgetOptions={budgetOptions()} readerZoom={2} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+
+    expect(checkDepth).toHaveBeenCalledTimes(opened);
+    expect(createObjectURL).toHaveBeenCalledTimes(created);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
   });
 
   it('delegates spread jumps and retains the child page when switching to scroll', async () => {

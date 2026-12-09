@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { normalizeLibraryName } from '../../features/library/library-name';
-import { updateBook, updateBookAndCover } from '../../core/storage/database';
+import { patchBook, updateBookAndCover } from '../../core/storage/database';
 import { downloadOriginalBook } from '../../features/export/backup-service';
 import type {
   Book,
@@ -229,10 +229,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   ) => {
     try {
       const updatedAt = Date.now();
-      for (const book of selectedBooks) {
-        const { readingProgress: _readingProgress, ...storedBook } = book;
-        await updateBook({ ...storedBook, ...changes, updatedAt });
-      }
+      for (const book of selectedBooks) await patchBook(book.id, { ...changes, updatedAt });
       if (clearAfterUpdate) clearSelection();
       await refreshBooks();
     } catch (err) {

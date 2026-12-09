@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent, renderHook, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, renderHook, waitFor } from '@testing-library/react';
 import { getBookCoverSources, getDefaultBookCover, withValidatedStoredBookCover } from '../assets/covers/default-book-cover';
 import { getAllFormats } from '../formats/registry';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { BookCard } from '../components/library/BookCard';
 import { BookList } from '../components/library/BookList';
 import { BookDetailsDialog } from '../components/library/BookDetailsDialog';
 import { invalidateBooksCache, useBooks } from '../hooks/useBooks';
-import { addBook, clearDatabase, saveCover } from '../core/storage/database';
+import { addBook, clearDatabase, getBook, markBookOpened, saveCover } from '../core/storage/database';
 import type { Book } from '../types/book';
 
 describe('Format fallback covers', () => {
@@ -129,6 +129,28 @@ describe('Format fallback covers', () => {
     const { result } = renderHook(() => useBooks());
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(getBookCoverSources(result.current.books[0])).toEqual([pngCover, txtCover]);
+  });
+
+  it('keeps a display-rejected stored cover when library flags change', async () => {
+    await clearDatabase();
+    invalidateBooksCache();
+    const storedCover = 'data:image/jpeg;base64,' + pngCover.slice('data:image/png;base64,'.length);
+    await addBook({ ...dummyTxtBook, coverImage: storedCover, lastOpenedAt: 1 });
+
+    const { result } = renderHook(() => useBooks());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.books[0].coverImage).toBeUndefined();
+    // A later open must not be reverted by a stale library list item.
+    await markBookOpened(dummyTxtBook.id);
+
+    await act(async () => { await result.current.toggleFavorite(dummyTxtBook.id); });
+    await act(async () => { await result.current.toggleArchive(dummyTxtBook.id); });
+    await act(async () => { await result.current.updateReadingStatus(dummyTxtBook.id, 'completed'); });
+
+    const stored = await getBook(dummyTxtBook.id);
+    expect(stored).toMatchObject({ coverImage: storedCover, favorite: true, archived: true, readingStatus: 'completed' });
+    expect(stored?.lastOpenedAt).toBeGreaterThan(1);
+    expect(stored).not.toHaveProperty('readingProgress');
   });
 
   it('renders default TXT thumbnail in BookCard component', () => {

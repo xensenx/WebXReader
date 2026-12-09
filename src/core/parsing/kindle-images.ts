@@ -1,7 +1,8 @@
 ﻿import { embeddedRasterUrl } from './embedded-raster';
-import { KINDLE_LIMITS, ParserBudget, ParserResourceError } from '../security/resource-budget';
+import { KINDLE_LIMITS, ParserBudget } from '../security/resource-budget';
 
 const MAX_EMBEDDED_IMAGE_CHARS = 24 * 1024 * 1024;
+const OVER_IMAGE_ALLOWANCE = Symbol('over inline image allowance');
 
 export function inlineKindleImages(
   html: string,
@@ -26,14 +27,20 @@ export function inlineKindleImages(
     const index = firstImageRecord + reference - 1;
     if (!images.has(index)) {
       budget.charge('allocations', 64);
-      images.set(index, embeddedRasterUrl(readRecord(index), (chars) => {
-        if (chars > remaining) throw new ParserResourceError('Kindle book', 'embedded image output', '24 MiB');
-        budget.charge('allocations', chars * 4);
-      }));
+      let source: string | undefined;
+      try {
+        source = embeddedRasterUrl(readRecord(index), (chars) => {
+          // Past the inline image allowance, omit the image and keep the book.
+          if (chars > remaining) throw OVER_IMAGE_ALLOWANCE;
+          budget.charge('allocations', chars * 4);
+        });
+      } catch (error) {
+        if (error !== OVER_IMAGE_ALLOWANCE) throw error;
+      }
+      images.set(index, source);
     }
     const source = images.get(index);
-    if (!source) continue;
-    if (source.length > remaining) throw new ParserResourceError('Kindle book', 'embedded image output', '24 MiB');
+    if (!source || source.length > remaining) continue;
     budget.charge('allocations', source.length * 2);
     remaining -= source.length;
 

@@ -153,11 +153,30 @@ function readUint64LE(view: DataView, offset: number): number {
   return hi * 0x100000000 + lo;
 }
 
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+// IBM code page 437, the ZIP default for names without the UTF-8 flag.
+const CP437_HIGH = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»' +
+  '░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀' +
+  'αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
+
 function decodeZipFilename(bytes: Uint8Array, isUtf8: boolean): string {
-  // JSZip's default decodeFileName uses UTF-8 replacement decoding even for
-  // names without the UTF-8 flag. Match the index it will actually create.
-  void isUtf8;
-  return textDecoder.decode(bytes);
+  if (isUtf8) return textDecoder.decode(bytes);
+  // Many tools write UTF-8 without setting the flag. Otherwise decode the
+  // legacy code page losslessly, so distinct names stay distinct and never
+  // turn into replacement or control characters.
+  try {
+    return strictUtf8Decoder.decode(bytes);
+  } catch {
+    let name = '';
+    for (const byte of bytes) name += byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH[byte - 0x80];
+    return name;
+  }
+}
+
+/** JSZip calls this for legacy-encoded names; it must match the preflight index. */
+function decodeLegacyZipFilename(bytes: Uint8Array | string[]): string {
+  // JSZip passes a plain byte array only when Uint8Array is unsupported.
+  return decodeZipFilename(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes, Number), false);
 }
 
 function zipCrc32(bytes: Uint8Array): number {
@@ -1001,6 +1020,6 @@ export async function openBudgetedZip(
 ): Promise<JSZip> {
   const bytes = toUint8Array(data);
   const preflight = preflightZipCentralDirectory(bytes, totalLimitOrOptions);
-  const zip = await JSZip.loadAsync(bytes);
+  const zip = await JSZip.loadAsync(bytes, { decodeFileName: decodeLegacyZipFilename });
   return validateZipArchive(zip, totalLimitOrOptions, preflight);
 }

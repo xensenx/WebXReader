@@ -537,3 +537,27 @@ describe('archive expansion budgets', () => {
     await expect(parseFb2(payload.buffer as ArrayBuffer)).rejects.toThrow('nesting limit');
   });
 });
+
+describe('legacy-encoded ZIP entry names', () => {
+  async function legacyZip(names: Record<string, number[]>) {
+    const zip = new JSZip();
+    for (const name of Object.keys(names)) zip.file(name, 'page', { createFolders: false });
+    // A custom encoder writes the raw bytes without the UTF-8 flag, like
+    // Windows Explorer and older archivers do.
+    return zip.generateAsync({ type: 'uint8array', encodeFileName: (name) => String.fromCharCode(...(names[name] ?? [])) });
+  }
+
+  it('opens CP437 and other non-UTF-8 names with the same decoder as the preflight index', async () => {
+    const bytes = await legacyZip({
+      'cafe/001.jpg': [0x63, 0x61, 0x66, 0x82, 0x2f, 0x30, 0x30, 0x31, 0x2e, 0x6a, 0x70, 0x67],
+      // Shift-JIS あ.jpg and い.jpg: distinct names that are both invalid UTF-8.
+      'a.jpg': [0x82, 0xa0, 0x2e, 0x6a, 0x70, 0x67],
+      'i.jpg': [0x82, 0xa2, 0x2e, 0x6a, 0x70, 0x67],
+      'plain/002.jpg': Array.from('plain/002.jpg', (c) => c.charCodeAt(0)),
+    });
+    const zip = await openBudgetedZip(bytes);
+    const names = Object.values(zip.files).filter((entry) => !entry.dir).map((entry) => entry.name).sort();
+    expect(names).toEqual(['café/001.jpg', 'plain/002.jpg', 'éá.jpg', 'éó.jpg']);
+    for (const name of names) expect(await zip.file(name)!.async('string')).toBe('page');
+  });
+});

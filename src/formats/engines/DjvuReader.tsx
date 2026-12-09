@@ -137,9 +137,17 @@ const DjvuPageView = memo(function DjvuPageView({
     return () => {
       clearTimeout(timer);
       abort.abort();
-      releaseCanvas(canvasRef.current);
     };
   }, [dpi, pageNumber, paginated, session, shouldRender, size, viewportRef, viewportSize.width]);
+
+  // The canvas only exists while the page is in the render window. Release its
+  // bitmap when it leaves that window or the reader closes, not on zoom/resize
+  // re-renders, which keep the current bitmap until the replacement is drawn.
+  useEffect(() => {
+    if (!shouldRender) return;
+    const canvas = canvasRef.current;
+    return () => releaseCanvas(canvas);
+  }, [shouldRender]);
 
   return (
     <div

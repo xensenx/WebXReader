@@ -342,6 +342,10 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
   const lastZoomAnchorRef = useRef<CbzZoomAnchor | undefined>(undefined);
   const blobUrlsRef = useRef<Map<number, string>>(new Map());
   const decodedImagesRef = useRef(new ActiveImageBudget<number>(maxActiveDecodedBytes));
+  // Parents such as the archive reader rebuild this object on every render.
+  // The budget belongs to the open archive, so only fileData/format reopen it.
+  const budgetOptionsRef = useRef(budgetOptions);
+  budgetOptionsRef.current = budgetOptions;
   const pendingPagesRef = useRef<Map<number, Promise<string | undefined>>>(new Map());
   const archiveGenerationRef = useRef(0);
   const onProgressUpdateRef = useRef(onProgressUpdate);
@@ -430,7 +434,10 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
           maxDimension: IMAGE_LIMITS.maxDimension,
           maxPixels: IMAGE_LIMITS.maxPixels,
         });
-        if (!header || (blob.type && blob.type !== header.mime) || generation !== archiveGenerationRef.current) return undefined;
+        if (!header || generation !== archiveGenerationRef.current) return undefined;
+        // Archive entries are typed by file extension. Serve validated bytes
+        // under their detected raster type rather than dropping mislabeled pages.
+        const image = blob.type === header.mime ? blob : new Blob([blob], { type: header.mime });
         if (!decodedImagesRef.current.reserve(pageIndex, header.width!, header.height!)) {
           // A new spread may request its image before React runs navigation
           // cleanup. Evict only pages outside the currently visible window.
@@ -443,7 +450,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
           }
           if (!decodedImagesRef.current.reserve(pageIndex, header.width!, header.height!)) return undefined;
         }
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(image);
         blobUrlsRef.current.set(pageIndex, url);
         return url;
       } catch (err) {
@@ -489,6 +496,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         const detected = detectComicFormat(fileData);
         const formatType = format || (detected !== 'unknown' ? detected : 'cbz');
 
+        const budgetOptions = budgetOptionsRef.current;
         if (formatType === 'cbr' || formatType === 'cb7') {
           const session = await openComicArchiveSession(fileData, formatType, budgetOptions);
           if (!active) {
@@ -544,7 +552,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         sessionRef.current = null;
       }
     };
-  }, [fileData, format, budgetOptions]);
+  }, [fileData, format]);
 
   useEffect(() => {
     for (const [index, url] of blobUrlsRef.current) {

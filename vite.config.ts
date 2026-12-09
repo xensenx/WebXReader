@@ -51,7 +51,10 @@ export default defineConfig({
           if (id.includes('pdfjs-dist')) return 'vendor-pdf';
           if (id.includes('djvu-rs')) return 'vendor-djvu';
           if (id.includes('jszip')) return 'vendor-zip';
-          if (id.includes('marked') || id.includes('dompurify')) return 'vendor-parser';
+          // DOMPurify is needed by startup cover validation; Markdown is only
+          // used by its deferred format parser and must not share that chunk.
+          if (id.includes('node_modules/marked/')) return 'vendor-markdown';
+          if (id.includes('dompurify')) return 'vendor-parser';
           if (id.includes('lucide-react')) return 'vendor-icons';
           if (id.includes('node_modules/react') || id.includes('node_modules/react-dom') || id.includes('node_modules/react-router-dom')) {
             return 'vendor-react';

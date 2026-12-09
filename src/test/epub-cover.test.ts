@@ -4,6 +4,7 @@ import { parseEpub } from '../core/parsing/epub-parser';
 import { extractEpubCover } from '../core/parsing/epub-cover';
 import { openBudgetedZip } from '../core/parsing/zip-budget';
 import { SAMPLE_JPEG } from './comic-test-helpers';
+import { getStoredBookCover } from '../assets/covers/default-book-cover';
 
 const jpeg = `data:image/jpeg;base64,${SAMPLE_JPEG.toString('base64')}`;
 const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNk+M/AwMDEwMDAAMYAAQMAA4d/nOIAAAAASUVORK5CYII=';
@@ -48,6 +49,19 @@ describe('EPUB cover extraction', () => {
       firstPage: '<img src="../images/Front%20Art.jpg"/>',
     });
     expect(await extractEpubCover(await openBudgetedZip(bytes))).toBe(png);
+  });
+
+  it('displays an imported vector cover between the generic SVG and EPUB cover size limits', async () => {
+    // 3 MB: above the 2 MB inline SVG default, within the 5 MB EPUB cover limit.
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/>' +
+      `<text>${'a'.repeat(3 * 1024 * 1024)}</text></svg>`;
+    const zip = await JSZip.loadAsync(await epub({
+      manifest: '<item id="vector" href="images/cover.svg" media-type="image/svg+xml" properties="cover-image"/>',
+    }));
+    zip.file('OEBPS/images/cover.svg', svg);
+    const cover = await extractEpubCover(await openBudgetedZip(await zip.generateAsync({ type: 'arraybuffer' })));
+    expect(cover?.startsWith('data:image/svg+xml;base64,')).toBe(true);
+    expect(getStoredBookCover(cover)).toBe(cover);
   });
 
   it('continues to the guide when the declared image cannot be read', async () => {
