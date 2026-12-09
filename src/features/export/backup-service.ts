@@ -3,7 +3,7 @@
  * Provides functions to export/restore backups and download original book files.
  */
 
-import { backupExportMissingContentCount, exportBackupStream, restoreBackup, getBook, getStoredBookContent, listBooks, type BackupRestoreResult } from '../../core/storage/database';
+import { backupExportMissingContentCount, exportBackupStream, type BackupExportReport, restoreBackup, getBook, getStoredBookContent, listBooks, type BackupRestoreResult } from '../../core/storage/database';
 import { MAX_JSON_BACKUP_BYTES } from '../../core/storage/storage-limits';
 import type { BackupData } from '../../types/book';
 import { getFormatMimeType } from '../../formats';
@@ -25,9 +25,12 @@ function downloadBlob(blob: Blob, filename: string): void {
 /**
  * Exports entire library metadata, bookmarks, annotations, progress and settings to a JSON file.
  */
-export async function downloadLibraryBackup(mode: 'full' | 'metadata-only' = 'full'): Promise<{ missingContent: number }> {
+export async function downloadLibraryBackup(
+  mode: 'full' | 'metadata-only' = 'full',
+): Promise<{ missingContent: number; omittedTableOfContents: number }> {
   const missingContent = mode === 'metadata-only' ? (await listBooks()).length : await backupExportMissingContentCount();
-  const stream = await exportBackupStream(mode);
+  const report: BackupExportReport = { omittedTableOfContents: [] };
+  const stream = await exportBackupStream(mode, report);
   const dateStr = new Date().toISOString().split('T')[0];
   const filename = `webxreader-${mode === 'metadata-only' ? 'reading-data' : 'backup'}-${dateStr}.json`;
   const savePicker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{ createWritable: () => Promise<WritableStream<Uint8Array>> }> }).showSaveFilePicker;
@@ -37,7 +40,7 @@ export async function downloadLibraryBackup(mode: 'full' | 'metadata-only' = 'fu
   } else {
     downloadBlob(await new Response(stream, { headers: { 'content-type': 'application/json' } }).blob(), filename);
   }
-  return { missingContent };
+  return { missingContent, omittedTableOfContents: report.omittedTableOfContents.length };
 }
 
 /**

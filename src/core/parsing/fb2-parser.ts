@@ -247,8 +247,7 @@ function decodeValidatedFb2Image(
   limits: { maxBytes: number; maxDimension: number; maxPixels: number },
 ): { dataUrl: string; encodedLength: number } | undefined {
   const declaredMime = element.getAttribute('content-type')?.split(';')[0].trim().toLowerCase();
-  if (declaredMime && !declaredMime.startsWith('image/')) return undefined;
-  const normalizedDeclared = declaredMime === 'image/jpg' ? 'image/jpeg' : declaredMime;
+  if (declaredMime && (!declaredMime.startsWith('image/') || declaredMime === 'image/svg+xml')) return undefined;
 
   const rawText = element.textContent ?? '';
   const maxEncodedLen = Math.ceil(limits.maxBytes / 3) * 4;
@@ -282,10 +281,8 @@ function decodeValidatedFb2Image(
     maxDimension: limits.maxDimension,
     maxPixels: limits.maxPixels,
   });
+  // The data URL uses the fully validated raster type; declared labels are often wrong.
   if (!header) return undefined;
-  if (normalizedDeclared && normalizedDeclared !== header.mime && normalizedDeclared !== 'image/x-png') {
-    return undefined;
-  }
 
   const dataUrl = `data:${header.mime};base64,${cleanB64}`;
   return { dataUrl, encodedLength: dataUrl.length };

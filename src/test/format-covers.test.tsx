@@ -9,7 +9,7 @@ import { BookCard } from '../components/library/BookCard';
 import { BookList } from '../components/library/BookList';
 import { BookDetailsDialog } from '../components/library/BookDetailsDialog';
 import { invalidateBooksCache, useBooks } from '../hooks/useBooks';
-import { addBook, clearDatabase, getBook, markBookOpened, saveCover } from '../core/storage/database';
+import { addBook, clearDatabase, getBook, getCover, markBookOpened, saveCover, updateBookAndCover } from '../core/storage/database';
 import type { Book } from '../types/book';
 
 describe('Format fallback covers', () => {
@@ -151,6 +151,37 @@ describe('Format fallback covers', () => {
     expect(stored).toMatchObject({ coverImage: storedCover, favorite: true, archived: true, readingStatus: 'completed' });
     expect(stored?.lastOpenedAt).toBeGreaterThan(1);
     expect(stored).not.toHaveProperty('readingProgress');
+  });
+
+  it('displays a sanitized copy of a legacy SVG cover and keeps the stored original', async () => {
+    await clearDatabase();
+    invalidateBooksCache();
+    // Saved by earlier versions: the archive's raw SVG, which the sanitizer rewrites.
+    const legacySvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="alert(1)">' +
+      '<script>alert(2)</script><rect width="10" height="10" fill="#123456"/></svg>';
+    const storedCover = 'data:image/svg+xml;base64,' + Buffer.from(legacySvg).toString('base64');
+    await addBook({ ...dummyTxtBook, sourceFormat: 'epub', coverImage: storedCover });
+    await saveCover(dummyTxtBook.id, storedCover);
+
+    const { result } = renderHook(() => useBooks());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const display = result.current.books[0].coverImage!;
+    expect(display).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(display).not.toBe(storedCover);
+    const markup = Buffer.from(display.slice('data:image/svg+xml;base64,'.length), 'base64').toString();
+    expect(markup).toContain('rect');
+    expect(markup).not.toMatch(/script|onload/i);
+    // The display copy is itself a stable, valid stored cover.
+    expect(getBookCoverSources(result.current.books[0])[0]).toBe(display);
+
+    await act(async () => { await result.current.toggleFavorite(dummyTxtBook.id); });
+    expect((await getBook(dummyTxtBook.id))?.coverImage).toBe(storedCover);
+
+    // Saving details with the unchanged display copy keeps the stored value.
+    const { readingProgress: _progress, ...listed } = result.current.books[0];
+    await updateBookAndCover({ ...listed, title: 'Renamed' }, listed.coverImage);
+    expect(await getBook(dummyTxtBook.id)).toMatchObject({ title: 'Renamed', coverImage: storedCover });
+    expect((await getCover(dummyTxtBook.id))?.data).toBe(storedCover);
   });
 
   it('renders default TXT thumbnail in BookCard component', () => {

@@ -8,6 +8,8 @@ import type { EpubContent, EpubResourceBook } from './EpubReader';
 type Archive = {
   createUrl: (path: string) => Promise<string>;
   urlCache: Record<string, string>;
+  /** Unset once the archive is destroyed. */
+  zip?: unknown;
 };
 
 const xlink = 'http://www.w3.org/1999/xlink';
@@ -45,10 +47,20 @@ export function createEpubImageResources(book: EpubResourceBook) {
         maxDimension: IMAGE_LIMITS.maxDimension,
         maxPixels: IMAGE_LIMITS.maxPixels,
       });
-      if (header && header.mime === blob.type) {
+      if (!header) return undefined;
+      if (header.mime === blob.type) {
         approved.set(value, value);
         return value;
       }
+      // Archive Blobs are typed from the file extension. Serve validated raster
+      // bytes under their detected type instead, never under the archive's
+      // (possibly document) type. The archive owns and revokes the new URL.
+      const owner = archive();
+      if (!owner?.zip) return undefined;
+      const typed = URL.createObjectURL(new Blob([blob], { type: header.mime }));
+      owner.urlCache['\0detected:' + value] = typed;
+      approved.set(typed, typed);
+      return typed;
     } catch {
       // A stale or unreadable object URL is unavailable.
     }

@@ -19,6 +19,7 @@ import type {
   BackupBookContent,
 } from '../../types/book';
 import { BACKUP_LIMITS } from './backup-limits';
+import { getStoredBookCover } from '../../assets/covers/default-book-cover';
 import { normalizeSafeUserSettings } from './preferences-validation';
 import { isPlainObject, readOwn } from './record-validation';
 import { BROWSER_QUOTA_ERROR, isStorageQuotaError, libraryLimitError, normalizeStorageLimit } from './storage-limits';
@@ -307,25 +308,42 @@ export async function markBookOpened(bookId: string): Promise<void> {
   });
 }
 
+/**
+ * The library edits display copies of covers (for example a sanitized copy of
+ * an older SVG). When an unchanged display copy is saved, keep the stored value.
+ */
+function storedOriginal<T extends string | null | undefined>(incoming: T, ...stored: (string | null | undefined)[]): T | string {
+  if (typeof incoming !== 'string') return incoming;
+  for (const value of stored) {
+    if (typeof value === 'string' && value !== incoming && getStoredBookCover(value) === incoming) return value;
+  }
+  return incoming;
+}
+
 /** Persist edited book metadata and its cover together so cleared covers do not reappear. */
 export async function updateBookAndCover(book: Book, coverData?: string): Promise<void> {
   const db = await getDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORES.books, STORES.covers], 'readwrite');
     const books = tx.objectStore(STORES.books);
+    const covers = tx.objectStore(STORES.covers);
     const request = books.get(book.id);
-    request.onsuccess = () => {
+    const coverRequest = covers.get(book.id);
+    coverRequest.onsuccess = () => {
       const latest = request.result as Book | undefined;
       if (!latest) { tx.abort(); return; }
+      const storedCover = (coverRequest.result as { data?: string } | undefined)?.data;
       books.put({ ...latest,
         title: book.title, author: book.author, description: book.description,
-        coverImage: book.coverImage, originalCoverImage: book.originalCoverImage,
+        coverImage: storedOriginal(book.coverImage, latest.coverImage, storedCover),
+        originalCoverImage: storedOriginal(book.originalCoverImage, latest.originalCoverImage),
         userTags: book.userTags, updatedAt: Date.now(),
       });
-      if (coverData) {
-        tx.objectStore(STORES.covers).put({ bookId: book.id, data: coverData });
+      const data = storedOriginal(coverData, storedCover, latest.coverImage);
+      if (data) {
+        covers.put({ bookId: book.id, data });
       } else {
-        tx.objectStore(STORES.covers).delete(book.id);
+        covers.delete(book.id);
       }
     };
     tx.oncomplete = () => resolve();
@@ -761,9 +779,14 @@ function validateExportChild(validation: BackupValidation, key: string, value: u
 
 function classifyExport(validation: BackupValidation, backup: BackupData): void {
   const tocState = { count: 0, maxTotal: BACKUP_LIMITS.maxTotalChapters };
-  for (const book of backup.books) {
+  const omitted: string[] = [];
+  backup.books = backup.books.map((stored) => {
+    const { book, omitted: tocOmitted } = validation.fitExportTableOfContents(stored, tocState);
     if (!validation.validateRestoredBook(book, tocState)) throw new Error('Stored book metadata cannot be backed up safely.');
-  }
+    if (tocOmitted) omitted.push(stored.id);
+    return book as Book;
+  });
+  if (omitted.length) backup.omittedTableOfContents = omitted;
   const chapterState = { count: 0, maxTotal: BACKUP_LIMITS.maxTotalChapters };
   for (const content of backup.contents ?? []) validation.validateExportContentStructure(content, chapterState);
   for (const [key, records] of [
@@ -865,7 +888,15 @@ export async function exportBackup(): Promise<BackupData> {
 }
 
 /** Serialize one IndexedDB record at a time, preserving the version 2 JSON format. */
-export async function exportBackupStream(mode: 'full' | 'metadata-only' = 'full'): Promise<ReadableStream<Uint8Array>> {
+export interface BackupExportReport {
+  /** Books exported without their table of contents because it exceeded backup limits. */
+  omittedTableOfContents: string[];
+}
+
+export async function exportBackupStream(
+  mode: 'full' | 'metadata-only' = 'full',
+  report: BackupExportReport = { omittedTableOfContents: [] },
+): Promise<ReadableStream<Uint8Array>> {
   const [db, settings, books, validation] = await Promise.all([
     getDb(), getSettings(), listBooks(), import('./backup-validation'),
   ]);
@@ -914,7 +945,8 @@ export async function exportBackupStream(mode: 'full' | 'metadata-only' = 'full'
       };
       const readStore = (index: number) => {
         if (index === stores.length) {
-          emit('}');
+          // Reported in the file too, so a restore can be checked against it.
+          emit(`,"omittedTableOfContents":${JSON.stringify(report.omittedTableOfContents)}}`);
           return;
         }
         const [storeName, key] = stores[index];
@@ -934,9 +966,14 @@ export async function exportBackupStream(mode: 'full' | 'metadata-only' = 'full'
               readStore(index + 1);
               return;
             }
-            const value = key === 'contents' ? serializeBookContent(cursor.value as StoredBookContent) : cursor.value;
-            if (key === 'books' && !validation.validateRestoredBook(value, tocState)) {
-              throw new Error('Stored book metadata cannot be backed up safely.');
+            let value = key === 'contents' ? serializeBookContent(cursor.value as StoredBookContent) : cursor.value;
+            if (key === 'books') {
+              const fitted = validation.fitExportTableOfContents(value, tocState);
+              value = fitted.book;
+              if (!validation.validateRestoredBook(value, tocState)) {
+                throw new Error('Stored book metadata cannot be backed up safely.');
+              }
+              if (fitted.omitted) report.omittedTableOfContents.push((cursor.value as Book).id);
             }
             validateExportChild(validation, key, value);
             counts[key] = (counts[key] ?? 0) + 1;

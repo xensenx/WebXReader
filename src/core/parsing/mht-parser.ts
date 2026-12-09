@@ -567,12 +567,12 @@ function decodeValidatedMhtImage(
   part: ParsedMimePart,
   limits: { maxBytes: number; maxDimension: number; maxPixels: number },
 ): { dataUrl: string; byteLength: number; isValidCover: boolean } | undefined {
-  const normalizedType = part.contentType.trim().toLowerCase() === 'image/jpg'
-    ? 'image/jpeg'
-    : part.contentType.trim().toLowerCase();
+  const declaredType = part.contentType.trim().toLowerCase();
 
-  // Only allow verified raster image types in HTML <img>/cover slots (block image/svg+xml & unknown types).
-  if (!/^image\/(?:png|jpeg|gif|webp|bmp|avif)$/.test(normalizedType)) {
+  // Only image parts are candidates and SVG stays blocked. The bytes must be a
+  // fully validated raster; legacy labels such as image/pjpeg or image/x-png
+  // and mislabeled parts use the detected type.
+  if (!declaredType.startsWith('image/') || declaredType === 'image/svg+xml') {
     return undefined;
   }
 
@@ -606,7 +606,7 @@ function decodeValidatedMhtImage(
     maxDimension: limits.maxDimension,
     maxPixels: limits.maxPixels,
   });
-  if (!header || header.mime !== normalizedType) return undefined;
+  if (!header) return undefined;
 
   const encoded = cleanBase64 ?? bytesToBase64(bytes);
   const dataUrl = `data:${header.mime};base64,${encoded}`;

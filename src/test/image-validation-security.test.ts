@@ -222,7 +222,7 @@ describe('Batch 03C: Shared image validation policy', () => {
 });
 
 describe('Batch 03C: FB2, MHT, and Kindle embedded image protections', () => {
-  it('omits SVG, MIME-mismatched, and header-bomb binaries in FB2 without losing prose', async () => {
+  it('omits SVG and header-bomb binaries in FB2 and keeps validated rasters without losing prose', async () => {
     const validB64 = Buffer.from(VALID_PNG).toString('base64');
     const bombB64 = Buffer.from(buildPngHeader(12000, 12000)).toString('base64');
     const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString('base64');

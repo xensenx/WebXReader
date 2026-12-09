@@ -1,7 +1,7 @@
 ﻿import type { Book, BookFormat } from '../../types/book';
 import { MAX_SVG_BYTES, sanitizeSvgMarkup } from '../../core/parsing/sanitize-reader-html';
 import { COVER_LIMITS } from '../../core/parsing/embedded-raster';
-import { base64ToBytes } from '../../core/parsing/base64';
+import { base64ToBytes, bytesToBase64 } from '../../core/parsing/base64';
 import { rasterDataUrl } from '../../core/security/url-policy';
 
 const coverFilenames = {
@@ -45,6 +45,8 @@ const SVG_COVER_LIMITS = {
   maxBytes: Math.max(MAX_SVG_BYTES, COVER_LIMITS.maxArchiveBytes),
 } as const;
 
+const SVG_GRAPHICS = 'path, rect, circle, ellipse, line, polyline, polygon, text, image, use';
+
 export function getStoredBookCover(cover?: string | null): string | undefined {
   if (!cover || isLegacyCover(cover)) return undefined;
   const trimmed = cover.trim();
@@ -60,7 +62,14 @@ export function getStoredBookCover(cover?: string | null): string | undefined {
       const markup = new TextDecoder().decode(bytes);
       const safeSvg = sanitizeSvgMarkup(markup, SVG_COVER_LIMITS);
       if (!safeSvg) return undefined;
-      return safeSvg === markup ? trimmed : undefined;
+      if (safeSvg === markup) return trimmed;
+      // Covers stored by earlier versions kept the archive's original SVG bytes.
+      // Display a sanitized copy; the stored value itself is left unchanged.
+      // A copy that kept nothing drawable is not a compatible cover.
+      const copy = new DOMParser().parseFromString(safeSvg, 'image/svg+xml');
+      if (!copy.querySelector(SVG_GRAPHICS)) return undefined;
+      const safeBytes = new TextEncoder().encode(safeSvg);
+      return safeBytes.byteLength <= SVG_COVER_LIMITS.maxBytes ? svgDataPrefix + bytesToBase64(safeBytes) : undefined;
     } catch {
       return undefined;
     }

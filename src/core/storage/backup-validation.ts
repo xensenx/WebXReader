@@ -330,6 +330,30 @@ export function validateBackupEnvelope(value: unknown): BackupData {
   };
 }
 
+/**
+ * Export-only: if a stored book's table of contents is over the backup limits or
+ * not representable, export the book with an empty table of contents and report
+ * it, rather than blocking the whole backup. The check uses the same bounded walk
+ * as restore (it stops at the first limit) and a scratch copy of the library-wide
+ * counter. validateRestoredBook still validates and counts the record afterwards.
+ */
+export function fitExportTableOfContents(
+  candidate: unknown,
+  tocCountState: { count: number; maxTotal: number },
+): { book: unknown; omitted: boolean } {
+  if (!isPlainObject(candidate)) return { book: candidate, omitted: false };
+  const rawToc = readOwn(candidate, 'tableOfContents');
+  const sourceFormat = readOwn(candidate, 'sourceFormat');
+  if (rawToc === undefined || !isBookFormat(sourceFormat)) return { book: candidate, omitted: false };
+  const result = validateChapterTree(rawToc, {
+    format: sourceFormat,
+    maxNodes: BACKUP_LIMITS.maxTocNodesPerBook,
+    countState: { count: tocCountState.count, maxTotal: tocCountState.maxTotal },
+  });
+  if (result.status === 'ok') return { book: candidate, omitted: false };
+  return { book: { ...candidate, tableOfContents: [] }, omitted: true };
+}
+
 export function validateRestoredBook(
   candidate: unknown,
   tocCountState: { count: number; maxTotal: number },

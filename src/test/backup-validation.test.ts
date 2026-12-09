@@ -408,7 +408,7 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
     expect(await getBookContent('bad-format-book')).toBeUndefined();
   });
 
-  it('strips unsafe cover references while preserving clean raster/SVG covers', async () => {
+  it('strips unsafe cover references, sanitizes legacy SVG covers and preserves clean ones', async () => {
     const result = await restoreBackup(createValidEnvelope({
       books: [
         createBook({
@@ -444,7 +444,11 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
     expect(result.invalidOptionalMetadata).toBeGreaterThan(0);
     expect((await getBook('remote-cover'))?.coverImage).toBeUndefined();
     expect((await getBook('remote-cover'))?.originalCoverImage).toBeUndefined();
-    expect((await getBook('bad-svg-cover'))?.coverImage).toBeUndefined();
+    // Legacy SVGs are restored as their sanitized copy, without active content.
+    const sanitizedSvg = (await getBook('bad-svg-cover'))?.coverImage;
+    expect(sanitizedSvg).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(atob(sanitizedSvg!.split(',')[1])).not.toMatch(/script|onload/i);
+    expect(atob(sanitizedSvg!.split(',')[1])).toContain('rect');
     expect((await getBook('bad-svg-cover'))?.originalCoverImage).toBeUndefined();
     expect((await getBook('clean-svg-cover'))?.coverImage).toBe(VALID_SVG_DATA_URL);
     expect((await getBook('clean-svg-cover'))?.originalCoverImage).toBeNull();

@@ -405,3 +405,17 @@ For stricter isolation, remove `allow-same-origin` from untrusted EPUB iframes a
 ## Audit method and limitations
 
 Reviewed source call sites for `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `DOMParser`, iframe usage, `DOMPurify`, URL creation/revocation, archive extraction, storage, network calls, Worker/PDF cleanup, and deployment configuration. On 2026-11-19, `npm audit --json` reported zero advisories; 358 Vitest tests, six dedicated service-worker tests, TypeScript checking, and lint completed. The live Netlify site returned the expected CSP, `nosniff`, referrer, permissions, and frame headers. No application build was run, no live browser network capture was performed, and no 200 MiB archive bomb was executed. Archive extraction remains synchronous on the main thread, so a large valid archive can still pause the UI within the enforced limits. Browsers without the File System Access API assemble the capped backup stream into a Blob for download.
+
+## Deferred follow-ups (PR #46 integration review)
+
+These were confirmed or reported during the final integration review of the remediation branch and deliberately left out of PR #46.
+
+- **U04 — Offline first import of PDF, DjVu, CBR, CB7 and RAR.** `public/sw.js` precaches each deferred parser's `file`, `css` and static `imports`, but not the manifest's `assets` or `dynamicImports`. The PDF.js worker and the DjVu and 7-Zip WebAssembly files are therefore only cached after one online use. This also happens on `main`. A suggested fix is to also precache `assets`, and `dynamicImports` for the parser and backup roots only, so reader engines stay on demand.
+- **U05 — Content Security Policy blocks "import cover from URL".** `connect-src 'self' blob:` stops `src/utils/cover-image.ts` from fetching remote images. This already happens on Netlify and Vercel on `main`. The meta-tag policy extends it to the Hugging Face mirror. The options are to allow `https:` in `connect-src` (the image is copied locally) or to remove the feature.
+- **U06 — Lower-confidence parser reports, not reproduced on real files:**
+  - HUFF/CDIC code ranges above 2^32 now throw.
+  - Images with an edge over 16,384 px are rejected, which is the configured limit.
+  - DOC files with a short final sector fail to open.
+  - Some GIFs browsers accept are rejected: no trailer, a frame larger than the logical screen, or a zero screen size.
+  - Directory names ending in a backslash are rejected.
+  - Whether GitHub Actions accepts `concurrency.queue: max` in the deployment workflows is unconfirmed.

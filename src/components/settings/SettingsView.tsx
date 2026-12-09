@@ -158,12 +158,15 @@ export function SettingsView() {
 
   const handleBackupExport = async (mode: 'full' | 'metadata-only' = 'full') => {
     try {
-      const { missingContent } = await downloadLibraryBackup(mode);
-      setStatusMessage(mode === 'metadata-only'
+      const { missingContent, omittedTableOfContents } = await downloadLibraryBackup(mode);
+      const tocNotice = omittedTableOfContents
+        ? ` ${omittedTableOfContents} books were saved without their table of contents because it exceeds the backup limits; the rest of their data is included.`
+        : '';
+      setStatusMessage((mode === 'metadata-only'
         ? 'Reading-data backup downloaded. It contains no document files; save those separately.'
         : missingContent
           ? `Backup downloaded. ${missingContent} books have metadata only because their document content is unavailable.`
-          : 'Complete backup file downloaded.');
+          : 'Complete backup file downloaded.') + tocNotice);
     } catch (err) {
       alert(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     }
