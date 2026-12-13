@@ -124,6 +124,7 @@ export function ShelfDialog({ request, books, membership, shelves, layout, onClo
   }
 
   function submit(ids: readonly string[]) {
+    if (waiting.current) return;
     const trimmedName = name.trim();
     const normalizedLabel = label.replace(/[\r\n]+/g, ' ').trim();
     if (kind === 'edit' && !trimmedName) {

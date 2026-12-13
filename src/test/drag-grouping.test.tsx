@@ -436,7 +436,38 @@ describe('Drag-to-group and Shelf placement in LibraryView', () => {
     expect(await listShelves()).toHaveLength(1);
   });
 
-  it('rolls back shelf creation if persisting the updated root order fails', async () => {
+  it.each([true, false])('checks live layout before dropping without a pointer move (resize event: %s)', async (resize) => {
+    await addBook(book('a', 'Alpha'));
+    await addBook(book('b', 'Beta'));
+    await saveSettings({ ...DEFAULT_SETTINGS, libraryLayout: 'grid' });
+    renderLibrary();
+    const alpha = await screen.findByRole('button', { name: 'Alpha by Writer' });
+    const beta = screen.getByRole('button', { name: 'Beta by Writer' });
+    const feed = screen.getByRole('feed');
+    mockLayoutBoxes(feed, {
+      [bookEntryId('a')]: new DOMRect(20, 20, 200, 300),
+      [bookEntryId('b')]: new DOMRect(240, 20, 200, 300),
+    }, '200px 200px');
+    vi.useFakeTimers();
+    fireEvent.pointerDown(alpha, pointer(120, 170));
+    fireEvent.pointerMove(alpha, pointer(340, 170));
+    act(() => vi.advanceTimersByTime(GROUPING_HOVER_DELAY_MS));
+    expect(beta).toHaveAttribute('data-grouping-target', 'true');
+    fireEvent.keyDown(alpha, { key: 'F10', shiftKey: true });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    vi.mocked(beta.getBoundingClientRect).mockReturnValue(new DOMRect(20, 340, 200, 300));
+    feed.style.gridTemplateColumns = '200px';
+    if (resize) {
+      fireEvent.resize(window);
+      expect(beta).not.toHaveAttribute('data-grouping-target');
+    }
+    fireEvent.pointerUp(alpha, pointer(340, 170));
+    vi.useRealTimers();
+    expect(await listShelves()).toEqual([]);
+  });
+
+  it.each([false, true])('rolls back shelf creation after settings fail (retry needed: %s)', async (retry) => {
     await addBook(book('a', 'Alpha'));
     await addBook(book('b', 'Beta'));
     await saveSettings({
@@ -460,6 +491,10 @@ describe('Drag-to-group and Shelf placement in LibraryView', () => {
       throw new Error('Quota exceeded');
     });
 
+    const dissolve = retry ? vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementationOnce(() => {
+      throw new Error('Shelf write failed');
+    }) : undefined;
+
     vi.useFakeTimers();
     fireEvent.pointerDown(alpha, pointer(200, 80));
     fireEvent.pointerMove(alpha, pointer(200, 210));
@@ -468,7 +503,14 @@ describe('Drag-to-group and Shelf placement in LibraryView', () => {
     vi.useRealTimers();
     fireEvent.pointerUp(alpha, pointer(200, 210));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/preferences could not be replaced/i);
+    expect(await screen.findByText(/preferences could not be replaced/i)).toBeInTheDocument();
+    if (retry) {
+      expect(await listShelves()).toHaveLength(1);
+      expect(screen.getByText(/book membership may still be changed/i)).toBeInTheDocument();
+      dissolve?.mockRestore();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry undoing shelf change' }));
+      await waitFor(() => expect(screen.queryByText(/book membership may still be changed/i)).toBeNull());
+    }
     expect(await listShelves()).toEqual([]);
     expect((await getSettings())?.customLibraryOrder).toEqual([bookEntryId('a'), bookEntryId('b')]);
   });
@@ -706,7 +748,7 @@ describe('Drag-to-group and Shelf placement in LibraryView', () => {
       bookEntryId('e'), bookEntryId('d'), bookEntryId('b'), bookEntryId('c'), bookEntryId('a'),
     ]));
 
-    // 3. Actual floating preview geometry (with non-centered grab offset) enables cover-led grouping on edge rim.
+    // 3. The rendered preview stays centered on the pointer, even at the edge of a target.
     mockLayoutBoxes(feed, {
       [bookEntryId('e')]: new DOMRect(20, 20, 200, 300),
       [bookEntryId('d')]: new DOMRect(240, 20, 200, 300),
@@ -721,15 +763,25 @@ describe('Drag-to-group and Shelf placement in LibraryView', () => {
     fireEvent.pointerMove(alphaGrab, pointer(120, 470)); // activate floating preview element in DOM
     const floatingPreview = document.body.querySelector<HTMLElement>('div[aria-hidden="true"][style*="translate3d"]');
     expect(floatingPreview).not.toBeNull();
-    // Simulate a bottom-grabbed floating preview sitting squarely over Delta [240..440, 20..320]
-    // while pointer is in the gap margin (340, 312); floating preview stays outside [data-drag-active].
     expect(floatingPreview!.closest('[data-drag-active="true"]')).toBeNull();
-    vi.spyOn(floatingPreview!, 'getBoundingClientRect').mockReturnValue(new DOMRect(240, 30, 200, 300));
+    const renderedBounds = () => {
+      const offset = floatingPreview!.style.transform.slice('translate3d('.length).split(',').map(parseFloat);
+      return new DOMRect(offset[0], offset[1], parseFloat(floatingPreview!.style.width), parseFloat(floatingPreview!.style.height));
+    };
+    vi.spyOn(floatingPreview!, 'getBoundingClientRect').mockImplementation(renderedBounds);
     fireEvent.pointerMove(alphaGrab, pointer(340, 312));
+    expect(renderedBounds()).toEqual(new DOMRect(240, 162, 200, 300));
     act(() => { vi.advanceTimersByTime(GROUPING_HOVER_DELAY_MS); });
+    expect(deltaTarget).not.toHaveAttribute('data-grouping-target');
+
+    fireEvent.pointerMove(alphaGrab, pointer(340, 170));
+    expect(renderedBounds()).toEqual(new DOMRect(240, 20, 200, 300));
+    act(() => { vi.advanceTimersByTime(30); });
+    expect(deltaTarget).not.toHaveAttribute('data-grouping-target');
+    act(() => { vi.advanceTimersByTime(GROUPING_HOVER_DELAY_MS - 30); });
     expect(deltaTarget).toHaveAttribute('data-grouping-target', 'true');
+    fireEvent.pointerUp(alphaGrab, pointer(340, 170));
     vi.useRealTimers();
-    fireEvent.pointerUp(alphaGrab, pointer(340, 312));
 
     const groupedShelf = await screen.findByRole('button', { name: 'Open shelf Untitled-0, 2 books' });
     expect(groupedShelf).toBeInTheDocument();

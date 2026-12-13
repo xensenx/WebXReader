@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom';
 import { ChevronLeft } from 'lucide-react';
 import { MenuItems } from './MenuItems';
-import { claimMenu, type MenuEntry, type MenuItem } from './menu-items';
+import { claimMenu, focusFirst, menuButtons, moveMenuFocus, type MenuEntry, type MenuItem } from './menu-items';
 import itemStyles from './MenuItems.module.css';
 import styles from './ContextMenu.module.css';
 
@@ -24,15 +24,6 @@ const VIEWPORT_MARGIN = 4;
 const HOVER_DELAY = 160;
 const SUBMENU_DISMISS_DELAY = 200;
 const KEYBOARD_MENU_KEYS = new Set(['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab', 'Enter', ' ']);
-
-function menuButtons(menu: HTMLDivElement) {
-  return [...menu.querySelectorAll<HTMLButtonElement>(':scope > button:not([aria-disabled="true"])')];
-}
-
-function focusFirst(menu: HTMLDivElement) {
-  menu.removeAttribute('data-pointer-focus');
-  (menuButtons(menu)[0] ?? menu).focus({ preventScroll: true });
-}
 
 function focusPane(menu: HTMLDivElement) {
   menu.setAttribute('data-pointer-focus', '');
@@ -150,11 +141,8 @@ function MenuPane({ id, label, entries, anchor, openingFocus, onAction, onDismis
       case 'ArrowUp':
       case 'Home':
       case 'End': {
-        const last = buttons.length - 1;
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
-          : event.key === 'ArrowDown' ? (index === last ? 0 : index + 1) : (index <= 0 ? last : index - 1);
         setChild(undefined);
-        buttons[next]?.focus();
+        moveMenuFocus(pane, event.key, event.target);
         break;
       }
       case 'ArrowRight':

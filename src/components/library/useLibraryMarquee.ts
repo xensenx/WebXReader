@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import { intersectsSelection, marqueeScrollStep, sameSelection, selectionRect, type SelectionRect } from '../../features/library/library-selection';
 import { clamp } from '../../utils';
-import { hasNativeContextMenu } from '../common/menu-items';
+import { hasNativeContextMenu, hasOpenPopup } from '../common/menu-items';
 
 const MOVEMENT_THRESHOLD = 5;
 
@@ -24,13 +24,13 @@ function isMarqueeSurface(target: EventTarget, canvas: HTMLElement): boolean {
 /** Runs one pointer gesture against the library's existing selection state. */
 export function useLibraryMarquee({ bookItemsRef, selectedIds, onChange, onSelect, onActivityChange }: MarqueeOptions) {
   const rectangleRef = useRef<HTMLDivElement>(null);
-  const gestureRef = useRef<((commit: boolean, unmount?: boolean) => void) | null>(null);
+  const gestureRef = useRef<((commit: boolean, unmount?: boolean, restore?: boolean) => void) | null>(null);
   const suppressClickRef = useRef(false);
   const emptyClickReadyRef = useRef(false);
 
   useLayoutEffect(() => () => gestureRef.current?.(false, true), []);
 
-  const cancel = useCallback(() => gestureRef.current?.(false), []);
+  const cancel = useCallback((restore = true) => gestureRef.current?.(false, false, restore), []);
   const isRunning = useCallback(() => Boolean(gestureRef.current), []);
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -41,7 +41,7 @@ export function useLibraryMarquee({ bookItemsRef, selectedIds, onChange, onSelec
     const canvas = event.currentTarget;
     const preview = rectangleRef.current;
     if (!preview || !isMarqueeSurface(event.target, canvas)) return;
-    if (document.querySelector('[role="menu"], [role="listbox"], [aria-modal="true"]')) return;
+    if (hasOpenPopup()) return;
     const feed = bookItemsRef.current ?? canvas;
     const rectangle = preview;
 
@@ -151,7 +151,7 @@ export function useLibraryMarquee({ bookItemsRef, selectedIds, onChange, onSelec
 
     function cancelGesture() { finish(false); }
 
-    function finish(commit: boolean, unmount = false) {
+    function finish(commit: boolean, unmount = false, restore = true) {
       gestureRef.current = null;
       window.cancelAnimationFrame(frame);
       window.removeEventListener('pointermove', move, true);
@@ -174,7 +174,7 @@ export function useLibraryMarquee({ bookItemsRef, selectedIds, onChange, onSelec
       if (unmount) return;
       onActivityChange(false);
       if (commit && hit && latestSelection.size) onSelect();
-      if (!commit && !sameSelection(latestSelection, initialIds)) onChange(initialIds);
+      if (!commit && restore && !sameSelection(latestSelection, initialIds)) onChange(initialIds);
     }
 
     gestureRef.current = finish;

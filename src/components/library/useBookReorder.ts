@@ -303,7 +303,7 @@ export function useBookReorder<T extends { id: string }>({
   };
 
   const syncIntentTimer = useCallback((nextState: DragIntentState) => {
-    const nowMs = Date.now();
+    const nowMs = performance.now();
     const scheduled = getScheduledIntentTimer(nextState, nowMs);
     if (!scheduled) {
       clearIntentTimer();
@@ -338,7 +338,7 @@ export function useBookReorder<T extends { id: string }>({
       const activeDrag = pointerDragRef.current;
       if (!activeDrag?.active) return;
 
-      const tickNow = Date.now();
+      const tickNow = performance.now();
       const candidates = collectDragCandidates(activeDrag.bookId);
       const allowsGrouping = Boolean(canGroup && candidates.some((candidate) => candidate.groupingEligible));
       const settled = stepDragIntent(intentStateRef.current, { type: 'tick', nowMs: tickNow });
@@ -453,7 +453,7 @@ export function useBookReorder<T extends { id: string }>({
 
     const nextIntent = stepDragIntent(intentStateRef.current, {
       type: 'move',
-      pointer: { clientX, clientY, timestampMs: Date.now() },
+      pointer: { clientX, clientY, timestampMs: performance.now() },
       hit,
       allowsGrouping,
       displacesTarget,
@@ -545,7 +545,7 @@ export function useBookReorder<T extends { id: string }>({
     const currentOrder = books.map((book) => book.id);
     const targetElement = e.currentTarget;
     const targetPointerId = e.pointerId;
-    const nowMs = Date.now();
+    const nowMs = performance.now();
 
     const drag: BookPointerDrag = {
       bookId: id,
@@ -583,7 +583,7 @@ export function useBookReorder<T extends { id: string }>({
         intentStateRef.current = createInitialDragIntentState({
           clientX: currentDrag.currentX,
           clientY: currentDrag.currentY,
-          timestampMs: Date.now(),
+          timestampMs: performance.now(),
         });
         setDraggingBookId(currentDrag.bookId);
 
@@ -720,7 +720,8 @@ export function useBookReorder<T extends { id: string }>({
         e.clientY >= containerRect.top && e.clientY <= containerRect.bottom);
 
       const pointerMoved = e.clientX !== drag.currentX || e.clientY !== drag.currentY;
-      if (!canceled && pointerInsideCollection && pointerMoved) {
+      if (!canceled && pointerInsideCollection && (pointerMoved || intentStateRef.current.groupingTargetId)) {
+        if (intentStateRef.current.groupingTargetId) drag.cachedColumnCount = null;
         drag.currentX = e.clientX;
         drag.currentY = e.clientY;
         evaluateDragIntent(e.clientX, e.clientY);
@@ -729,7 +730,7 @@ export function useBookReorder<T extends { id: string }>({
       const candidates = !canceled && pointerInsideCollection ? collectDragCandidates(drag.bookId) : [];
       const allowsGrouping = Boolean(canGroup && candidates.some((candidate) => candidate.groupingEligible));
       const dropDecision = !canceled && pointerInsideCollection
-        ? resolveDragIntentDrop(intentStateRef.current, Date.now(), allowsGrouping)
+        ? resolveDragIntentDrop(intentStateRef.current, performance.now(), allowsGrouping)
         : { action: 'none' as const };
 
       resetDragIntent();
@@ -825,7 +826,9 @@ export function useBookReorder<T extends { id: string }>({
 
     const handleWindowResize = () => {
       const currentDrag = pointerDragRef.current;
-      if (currentDrag) currentDrag.cachedColumnCount = null;
+      if (!currentDrag) return;
+      currentDrag.cachedColumnCount = null;
+      if (currentDrag.active) evaluateDragIntentRef.current(currentDrag.currentX, currentDrag.currentY);
     };
 
     window.addEventListener('touchmove', handleWindowTouchMove, { passive: false });
@@ -874,6 +877,7 @@ export function useBookReorder<T extends { id: string }>({
     groupingPendingTargetId,
     groupingTargetId,
     shouldSuppressBookClick,
+    isDragActive: () => Boolean(pointerDragRef.current?.active),
     handleBookPointerDown,
     pointerHandlers: {
       onPointerMove: handlePointerMove,

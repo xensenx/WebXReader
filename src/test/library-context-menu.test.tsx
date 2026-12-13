@@ -68,6 +68,15 @@ describe('Library context menus', () => {
     fireEvent.click(actions);
     expect(actions).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getAllByRole('menuitem').map((entry) => entry.textContent)).toEqual(labels);
+    expect(item('Add to series')).toHaveFocus();
+    const user = userEvent.setup();
+    await user.tab();
+    expect(item('Move to shelf')).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(item('Edit Details')).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(actions).toHaveFocus();
+    fireEvent.click(actions);
     fireEvent.click(actions);
     expect(screen.queryByRole('menu')).toBeNull();
     fireEvent.click(actions);
@@ -754,6 +763,40 @@ describe('Library marquee and modifier selection', () => {
     expect(checkbox('Alpha')).toBeChecked();
     expect(checkbox('Beta')).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Close tools' })).toBeInTheDocument();
+  });
+
+  it('allows marquee and Escape once the sort dropdown closes, and discards an active gesture on Done', async () => {
+    await addBook(book('a', 'Alpha'));
+    await addBook(book('b', 'Beta'));
+    renderWorkspace();
+    await screen.findByRole('button', { name: 'Beta by Reader' });
+    const { main, surface, frame } = mockMarqueeLayout({ Alpha: [100, 100], Beta: [200, 100] });
+    fireEvent.click(screen.getByRole('button', { name: 'Open tools' }));
+    fireEvent.click(card(), { ctrlKey: true });
+    const sort = screen.getByRole('button', { name: 'Sort books by' });
+    fireEvent.click(sort);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.pointerDown(main, pointer(90, 90));
+    fireEvent.pointerMove(window, pointer(270, 150));
+    frame();
+    expect(surface).not.toHaveAttribute('data-marquee-active');
+    fireEvent.keyDown(sort, { key: 'Escape' });
+    expect(checkbox('Alpha')).toBeChecked();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    fireEvent.keyDown(main, { key: 'Escape' });
+    expect(checkbox('Alpha')).not.toBeChecked();
+    fireEvent.click(checkbox('Alpha'));
+
+    fireEvent.pointerDown(main, pointer(90, 90));
+    fireEvent.pointerMove(window, pointer(270, 150));
+    frame();
+    expect(checkbox('Beta')).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.pointerUp(window, pointer(270, 150));
+    frame();
+    expect(surface).not.toHaveAttribute('data-marquee-active');
+    expect(card('Alpha')).not.toHaveClass(cardStyles.cardSelected);
+    expect(card('Beta')).not.toHaveClass(cardStyles.cardSelected);
   });
 
   it('adds Cmd-drag results, auto-scrolls through more rows, and defers scroll writes', async () => {

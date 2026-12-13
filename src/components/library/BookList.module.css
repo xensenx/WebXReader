@@ -47,6 +47,10 @@
   border-bottom-color: transparent;
 }
 
+.row[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .row:hover .rowSurface {
   background-color: var(--shell-surface-hover, var(--color-surface-hover));
   border-radius: var(--radius-md);
@@ -506,6 +510,7 @@
   }
 
   :global([data-drag-active='true']) .row:not(.rowDragging) .rowSurface,
+  :global([data-drag-active='true']) .row:not(.rowDragging):hover .rowSurface,
   .rowGroupingPending .rowSurface,
   .rowGroupingTarget .rowSurface {
     transform: none;

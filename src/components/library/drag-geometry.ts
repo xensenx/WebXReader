@@ -425,7 +425,8 @@ export function classifySpatialDragHit(input: SpatialDragHitInput): SpatialDragH
         };
       }
 
-      if (input.pointer.y < targetCenterY && !horizontallyOverRow) {
+      const withinRowWidth = input.pointer.x >= candidate.rect.left && input.pointer.x <= candidate.rect.right;
+      if (!withinRowWidth) {
         return {
           zone: 'neutral-dead-zone',
           targetId: candidate.id,
@@ -434,7 +435,7 @@ export function classifySpatialDragHit(input: SpatialDragHitInput): SpatialDragH
           coverOverlap: overlap,
         };
       }
-      if (horizontallyOverRow && (input.pointer.y < visualRect.top || previewCenterY < targetCenterY)) {
+      if (input.pointer.y < candidate.rect.top || (input.pointer.y <= candidate.rect.bottom && previewCenterY < targetCenterY)) {
         return {
           zone: 'reorder-slot',
           targetId: candidate.id,
@@ -443,7 +444,7 @@ export function classifySpatialDragHit(input: SpatialDragHitInput): SpatialDragH
           coverOverlap: overlap,
         };
       }
-      if (horizontallyOverRow && (input.pointer.y > visualRect.bottom || previewCenterY > targetCenterY)) {
+      if (input.pointer.y > candidate.rect.bottom || previewCenterY > targetCenterY) {
         return {
           zone: 'reorder-slot',
           targetId: candidate.id,

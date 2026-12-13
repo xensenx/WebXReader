@@ -51,6 +51,7 @@ export function BookPicker({
   }, [autoFocusSearch]);
 
   function toggleBook(id: string) {
+    if (saving) return;
     setSelection((current) => current.includes(id) ? current.filter((bookId) => bookId !== id) : [...current, id]);
   }
 
@@ -82,6 +83,7 @@ export function BookPicker({
                   onOpen={toggleBook}
                   volumeLabel={getBadgeLabel?.(book)}
                   selectionMode
+                  selectionDisabled={saving}
                   selected={position !== undefined}
                   selectionIndex={position}
                   showSourceDetails

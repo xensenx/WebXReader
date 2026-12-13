@@ -25,6 +25,7 @@ export interface BookItemProps {
   selected?: boolean;
   selectionIndex?: number;
   showSourceDetails?: boolean;
+  selectionDisabled?: boolean;
   onToggleSelection?: (id: string) => void;
   isDragging?: boolean;
   isGroupingPending?: boolean;

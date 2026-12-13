@@ -143,7 +143,22 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
   const [seriesBookIds, setSeriesBookIds] = useState<string[] | null>(null);
   const [seriesNotice, setSeriesNotice] = useState('');
   const [shelfDialog, setShelfDialog] = useState<ShelfDialogRequest | null>(null);
+  const shelfDialogReturnFocus = useRef<HTMLElement | null>(null);
   const [shelfError, setShelfError] = useState('');
+  const [groupingRecovery, setGroupingRecovery] = useState<{ retry: () => Promise<unknown> } | null>(null);
+  const [recoveringGrouping, setRecoveringGrouping] = useState(false);
+  const cancelMarqueeRef = useRef<(() => void) | null>(null);
+  const openShelfDialog = useCallback((request: ShelfDialogRequest) => {
+    shelfDialogReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setShelfDialog(request);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!shelfDialog && shelfDialogReturnFocus.current) {
+      shelfDialogReturnFocus.current.focus({ preventScroll: true });
+      shelfDialogReturnFocus.current = null;
+    }
+  }, [shelfDialog]);
 
   const sortField = getLibrarySortField(shelf?.sortField ?? settings.librarySortField);
   const sortDirection = shelf?.sortDirection ?? settings.librarySortDirection;
@@ -194,7 +209,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
 
   const groupingInFlightRef = useRef(false);
   const canGroupEntries = useCallback((sourceEntryId: string, targetEntryId: string) => {
-    if (!showRootShelves || shelvesError || groupingInFlightRef.current) return false;
+    if (!showRootShelves || shelvesError || groupingRecovery || groupingInFlightRef.current) return false;
     if (!sourceEntryId.startsWith('book:') || sourceEntryId === targetEntryId) return false;
     const sourceBookId = sourceEntryId.slice('book:'.length);
     if (!shelfIndex.booksById.has(sourceBookId) || shelfIndex.byBook.has(sourceBookId)) return false;
@@ -206,7 +221,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       return shelfIndex.booksById.has(targetBookId) && !shelfIndex.byBook.has(targetBookId);
     }
     return false;
-  }, [showRootShelves, shelvesError, shelfIndex]);
+  }, [showRootShelves, shelvesError, shelfIndex, groupingRecovery]);
 
   const handleGroupEntries = useCallback(async (sourceEntryId: string, targetEntryId: string) => {
     if (!canGroupEntries(sourceEntryId, targetEntryId)) return;
@@ -219,6 +234,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     const canonicalVisible = sortDirection === 'desc' ? [...visibleIds].reverse() : visibleIds;
     let createdShelfId: string | null = null;
     let addedShelfId: string | null = null;
+    let wroteOrder = false;
     try {
       if (targetEntryId.startsWith('shelf:')) {
         const targetShelfId = targetEntryId.slice('shelf:'.length);
@@ -226,6 +242,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         addedShelfId = targetShelfId;
         if (previousLibraryOrder !== undefined || previousBookOrder !== undefined) {
           const nextOrder = removeFromRootOrder(customOrder, sourceEntryId);
+          wroteOrder = true;
           await updateSettings({
             customLibraryOrder: nextOrder,
             customBookOrder: nextOrder.filter((id) => id.startsWith('book:')).map((id) => id.slice('book:'.length)),
@@ -236,6 +253,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         const created = await groupBooksIntoShelf(targetBookId, sourceBookId);
         createdShelfId = created.id;
         const nextOrder = groupRootOrder(customOrder, canonicalVisible, sortField, targetEntryId, sourceEntryId, created.id);
+        wroteOrder = true;
         await updateSettings({
           customLibraryOrder: nextOrder,
           customBookOrder: nextOrder.filter((id) => id.startsWith('book:')).map((id) => id.slice('book:'.length)),
@@ -243,13 +261,19 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       }
       await refreshShelves();
     } catch (error) {
-      if (createdShelfId) {
-        await dissolveShelf(createdShelfId).catch(() => {});
+      const rollback = createdShelfId
+        ? { retry: dissolveShelf.bind(null, createdShelfId) }
+        : addedShelfId
+          ? { retry: removeBooksFromShelf.bind(null, addedShelfId, [sourceBookId]) }
+          : null;
+      if (rollback) {
+        try {
+          await rollback.retry();
+        } catch {
+          setGroupingRecovery(rollback);
+        }
       }
-      if (addedShelfId) {
-        await removeBooksFromShelf(addedShelfId, [sourceBookId]).catch(() => {});
-      }
-      if (previousLibraryOrder !== undefined || previousBookOrder !== undefined) {
+      if (wroteOrder) {
         await updateSettings({
           customLibraryOrder: previousLibraryOrder,
           customBookOrder: previousBookOrder,
@@ -262,11 +286,28 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     }
   }, [canGroupEntries, customOrder, entries, refreshShelves, settings.customBookOrder, settings.customLibraryOrder, sortDirection, sortField, updateSettings]);
 
+  const retryGroupingRecovery = async () => {
+    if (!groupingRecovery || groupingInFlightRef.current) return;
+    groupingInFlightRef.current = true;
+    setRecoveringGrouping(true);
+    try {
+      await groupingRecovery.retry();
+      setGroupingRecovery(null);
+    } catch {
+      // Keep recovery available until the shelf write succeeds.
+    } finally {
+      await refreshShelves().catch(() => {});
+      groupingInFlightRef.current = false;
+      setRecoveringGrouping(false);
+    }
+  };
+
   const reorder = useBookReorder({
     books: entries, layout, enabled: !selectionMode,
     canGroup: canGroupEntries,
     onGroup: (sourceId, targetId) => { void handleGroupEntries(sourceId, targetId); },
     onCommit: (order) => {
+      if (!shelf && groupingInFlightRef.current) return;
       const canonical = sortDirection === 'desc' ? [...order].reverse() : order;
       if (shelf) {
         void updateShelfOrder(reorderShelf(shelf.id, canonical.map((id) => id.slice('book:'.length))));
@@ -326,6 +367,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
   }, []);
 
   const exitSelectionMode = () => {
+    cancelMarqueeRef.current?.();
     setSelectionMode(false);
     clearSelection();
   };
@@ -572,11 +614,11 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
 
   const shelfActions = useMemo<ShelfMenuActions>(() => ({
     onOpen: openShelf,
-    onEdit: (id) => setShelfDialog({ kind: 'edit', shelfId: id }),
-    onAddBooks: (id) => setShelfDialog({ kind: 'add', shelfId: id }),
-    onDetails: (id) => setShelfDialog({ kind: 'details', shelfId: id }),
-    onDissolve: (id) => setShelfDialog({ kind: 'dissolve', shelfId: id }),
-  }), [openShelf]);
+    onEdit: (id) => openShelfDialog({ kind: 'edit', shelfId: id }),
+    onAddBooks: (id) => openShelfDialog({ kind: 'add', shelfId: id }),
+    onDetails: (id) => openShelfDialog({ kind: 'details', shelfId: id }),
+    onDissolve: (id) => openShelfDialog({ kind: 'dissolve', shelfId: id }),
+  }), [openShelf, openShelfDialog]);
 
   const bookActions = useMemo(() => ({
     onAddToSeries: (id: string) => openSeriesPicker([id]),
@@ -586,9 +628,9 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     onToggleArchive: toggleArchive,
     onExport: handleExportBook,
     onDelete: setDeleteTarget,
-    onMoveToShelf: (id: string) => setShelfDialog({ kind: 'move', bookIds: [id] }),
-    onRemoveFromShelf: shelfId ? (id: string) => setShelfDialog({ kind: 'remove', shelfId, bookIds: [id] }) : undefined,
-  }), [openSeriesPicker, toggleFavorite, updateReadingStatus, toggleArchive, handleExportBook, shelfId]);
+    onMoveToShelf: (id: string) => openShelfDialog({ kind: 'move', bookIds: [id] }),
+    onRemoveFromShelf: shelfId ? (id: string) => openShelfDialog({ kind: 'remove', shelfId, bookIds: [id] }) : undefined,
+  }), [openSeriesPicker, toggleFavorite, updateReadingStatus, toggleArchive, handleExportBook, shelfId, openShelfDialog]);
 
   if (shelfId && !loading && !shelf) {
     return <main className={styles.main} aria-label="Library">
@@ -606,13 +648,16 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     <LibraryCanvas
       className={styles.container}
       pointerHandlers={reorder.pointerHandlers}
+      isDragActive={reorder.isDragActive}
+      displayedOrder={reorder.orderedBooks}
+      cancelMarqueeRef={cancelMarqueeRef}
       bookItemsRef={reorder.bookItemsRef}
       books={loading ? [] : filteredBooks}
       bookActions={bookActions}
       shelfEntries={shelfIndex.byId}
       shelfActions={shelfActions}
       shelfId={shelfId}
-      onCreateShelf={() => setShelfDialog({ kind: 'create', bookIds: [] })}
+      onCreateShelf={() => openShelfDialog({ kind: 'create', bookIds: [] })}
       layout={layout}
       gridColumns={gridColumns}
       sortField={sortField}
@@ -660,9 +705,9 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         onMarkCompleted={() => void updateSelectedBooks({ readingStatus: 'completed' }, false)}
         onMarkUnread={() => void updateSelectedBooks({ readingStatus: 'unread' }, false)}
         onAddSelectedToSeries={() => openSeriesPicker(selectedBooks.map(({ id }) => id))}
-        onCreateShelf={() => setShelfDialog({ kind: 'create', bookIds: selectedBooks.map(({ id }) => id) })}
-        onMoveToShelf={() => setShelfDialog({ kind: 'move', bookIds: selectedBooks.map(({ id }) => id) })}
-        onRemoveFromShelf={shelfId ? () => setShelfDialog({ kind: 'remove', shelfId, bookIds: selectedBooks.map(({ id }) => id) }) : undefined}
+        onCreateShelf={() => openShelfDialog({ kind: 'create', bookIds: selectedBooks.map(({ id }) => id) })}
+        onMoveToShelf={() => openShelfDialog({ kind: 'move', bookIds: selectedBooks.map(({ id }) => id) })}
+        onRemoveFromShelf={shelfId ? () => openShelfDialog({ kind: 'remove', shelfId, bookIds: selectedBooks.map(({ id }) => id) }) : undefined}
         onDeleteSelected={() => setBulkDeleteOpen(true)}
         onClearSelection={clearSelection}
         filterExpansion={filterExpansion}
@@ -685,6 +730,14 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         )}
         {seriesNotice && <p className={styles.seriesNotice} role="status">{seriesNotice}</p>}
         {shelfError && <p role="alert">{shelfError}</p>}
+        {groupingRecovery && (
+          <div>
+            <p role="alert">The shelf change could not be undone. Book membership may still be changed.</p>
+            <button type="button" disabled={recoveringGrouping} onClick={() => void retryGroupingRecovery()}>
+              Retry undoing shelf change
+            </button>
+          </div>
+        )}
         {shelvesError && <p role="alert">Could not load shelves.</p>}
 
         {/* Books Content / Empty States */}

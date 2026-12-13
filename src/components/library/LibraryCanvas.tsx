@@ -5,7 +5,7 @@ import { LIBRARY_GRID_COLUMN_OPTIONS, type Book, type LibraryGridColumns, type L
 import { getSortDirectionLabel, LIBRARY_SORT_OPTIONS } from '../../features/library/library-sort-options';
 import type { ShelfEntriesById } from '../../features/library/shelf-entries';
 import { ContextMenu } from '../common/ContextMenu';
-import { hasNativeContextMenu, type MenuEntry } from '../common/menu-items';
+import { hasNativeContextMenu, hasOpenPopup, type MenuEntry } from '../common/menu-items';
 import type { BookMenuActions } from './book-item-props';
 import { getBookMenuItems } from './book-menu-items';
 import { getShelfMenuItems, type ShelfMenuActions } from './shelf-menu-items';
@@ -14,6 +14,9 @@ import styles from './LibraryView.module.css';
 
 interface LibraryCanvasProps extends Pick<ComponentPropsWithoutRef<'div'>, 'className' | 'children'> {
   pointerHandlers: Pick<ComponentPropsWithoutRef<'div'>, 'onPointerMove' | 'onPointerUp' | 'onPointerCancel' | 'onContextMenu'>;
+  isDragActive: () => boolean;
+  displayedOrder: readonly { id: string }[];
+  cancelMarqueeRef: RefObject<(() => void) | null>;
   bookItemsRef: RefObject<HTMLDivElement | null>;
   books: readonly Book[];
   bookActions: BookMenuActions;
@@ -114,7 +117,13 @@ export function LibraryCanvas(props: LibraryCanvasProps) {
   });
   const { cancel: cancelMarquee, isRunning: marqueeIsRunning } = marquee;
 
-  useLayoutEffect(() => { cancelMarquee(); }, [books, props.layout, props.gridColumns, locationKey, cancelMarquee]);
+  const { cancelMarqueeRef } = props;
+  useLayoutEffect(() => {
+    cancelMarqueeRef.current = () => cancelMarquee(false);
+    return () => { cancelMarqueeRef.current = null; };
+  }, [cancelMarquee, cancelMarqueeRef]);
+
+  useLayoutEffect(() => { cancelMarquee(); }, [props.displayedOrder, props.layout, props.gridColumns, locationKey, cancelMarquee]);
 
   const hasSelection = selectedIds.size > 0;
   useEffect(() => {
@@ -123,7 +132,7 @@ export function LibraryCanvas(props: LibraryCanvasProps) {
     }
 
     function cancelGestureOnEscape(event: KeyboardEvent) {
-      if (!isSelectionEscape(event) || !marqueeIsRunning() || document.querySelector('[aria-modal="true"]')) return;
+      if (!isSelectionEscape(event) || !marqueeIsRunning() || hasOpenPopup()) return;
       cancelMarquee();
       event.preventDefault();
       event.stopPropagation();
@@ -131,7 +140,7 @@ export function LibraryCanvas(props: LibraryCanvasProps) {
 
     function handleEscape(event: KeyboardEvent) {
       if (!hasSelection || !isSelectionEscape(event) ||
-          document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"]')) return;
+          hasOpenPopup()) return;
       onClearSelection();
       event.preventDefault();
     }
@@ -200,7 +209,7 @@ export function LibraryCanvas(props: LibraryCanvasProps) {
           !target.matches('main[aria-label="Library"], [data-book-id], [data-shelf-id]') || hasNativeContextMenu(target)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (marquee.isRunning()) return;
+        if (marquee.isRunning() || props.isDragActive()) return;
         const rect = target.getBoundingClientRect();
         showMenu(target, rect.left + 8, Math.min(rect.bottom, Math.max(0, rect.top) + 24), true);
       }}

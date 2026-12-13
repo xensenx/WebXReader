@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreVertical } from 'lucide-react';
 import { MenuItems } from '../common/MenuItems';
-import { claimMenu, type MenuEntry } from '../common/menu-items';
+import { claimMenu, focusFirst, moveMenuFocus, type MenuEntry } from '../common/menu-items';
 import menuStyles from '../common/MenuItems.module.css';
 
 export function CardActionButton({ label, getEntries, buttonClassName, dropdownClassName, iconSize }: {
@@ -24,6 +24,7 @@ export function CardActionButton({ label, getEntries, buttonClassName, dropdownC
       if (!menuRef.current?.contains(target) && !buttonRef.current?.contains(target)) dismiss();
     };
     const release = claimMenu(dismiss);
+    if (menuRef.current) focusFirst(menuRef.current);
     document.addEventListener('mousedown', closeOutside);
     document.addEventListener('contextmenu', dismiss);
     return () => {
@@ -65,7 +66,14 @@ export function CardActionButton({ label, getEntries, buttonClassName, dropdownC
       </button>
       {host && createPortal(
         <div ref={menuRef} className={`${menuStyles.surface} ${dropdownClassName}`} role="menu"
-          aria-label={label} onKeyDown={onEscape} onClick={(event) => event.stopPropagation()}>
+          aria-label={label} tabIndex={-1} onKeyDown={(event) => {
+            if (moveMenuFocus(event.currentTarget, event.key, event.target)) {
+              event.preventDefault();
+              event.stopPropagation();
+            } else {
+              onEscape(event);
+            }
+          }} onClick={(event) => event.stopPropagation()}>
           <MenuItems entries={getEntries()} tabIndex={0} onActivate={(item) => {
             closeAndFocus();
             item.action?.();

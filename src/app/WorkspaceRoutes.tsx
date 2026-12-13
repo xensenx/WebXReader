@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { addSearchHistoryEntry } from '../features/search/search-history';
 import { LibraryView } from '../components/library/LibraryView';
 import { ReaderView } from '../components/reader/ReaderView';
@@ -9,11 +9,15 @@ import { PlannedFeaturePage } from '../components/common/PlannedFeaturePage';
 import { SeriesView } from '../components/series/SeriesView';
 import { ApplicationShell } from './ApplicationShell';
 import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
-import { isShelfId } from '../features/library/shelf-path';
+import { getShelfPath, isShelfId } from '../features/library/shelf-path';
 
 function ShelfRoute() {
   const { shelfId } = useParams();
-  return isShelfId(shelfId) ? <LibraryView key={shelfId} shelfId={shelfId} /> : <Navigate to="/" replace />;
+  const { pathname, search, hash, state } = useLocation();
+  if (!isShelfId(shelfId)) return <Navigate to="/" replace />;
+  const canonicalPath = getShelfPath(shelfId);
+  if (pathname !== canonicalPath) return <Navigate to={{ pathname: canonicalPath, search, hash }} state={state} replace />;
+  return <LibraryView key={shelfId} shelfId={shelfId} />;
 }
 
 export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: ReactElement }) {

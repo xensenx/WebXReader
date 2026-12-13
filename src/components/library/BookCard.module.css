@@ -47,6 +47,10 @@
     background-color var(--transition-base);
 }
 
+.card[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .card:hover .cardSurface {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
@@ -112,6 +116,8 @@
   }
 
   :global([data-drag-active='true']) .card:not(.cardDragging) .cardSurface,
+  :global([data-drag-active='true']) .card:not(.cardDragging):hover .cardSurface,
+  :global([data-drag-active='true']) .card:not(.cardDragging):active .cardSurface,
   .cardGroupingPending .cardSurface,
   .cardGroupingTarget .cardSurface {
     transform: none;

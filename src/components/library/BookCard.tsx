@@ -27,6 +27,7 @@ export const BookCard = memo(function BookCard({
   selectionIndex,
   showSourceDetails,
   onToggleSelection,
+  selectionDisabled,
   isDragging,
   isGroupingPending,
   isGroupingTarget,
@@ -34,7 +35,7 @@ export const BookCard = memo(function BookCard({
   shouldSuppressClick,
 }: BookItemProps) {
   const handleCardClick = () => {
-    if (shouldSuppressClick?.()) return;
+    if (selectionDisabled || shouldSuppressClick?.()) return;
     if (selectionMode) {
       onToggleSelection?.(book.id);
       return;
@@ -68,6 +69,7 @@ export const BookCard = memo(function BookCard({
       }}
       aria-label={`${book.title} by ${book.author || 'Unknown'}${showSourceDetails && book.originalFilename ? `, ${book.originalFilename}` : ''}${shelfLabel ? `, ${shelfLabel}` : ''}`}
       aria-checked={selectionMode ? selected : undefined}
+      aria-disabled={selectionDisabled || undefined}
       aria-description={selectionIndex === undefined ? undefined : `Selection position ${selectionIndex}`}
     >
       <div className={styles.cardSurface}>

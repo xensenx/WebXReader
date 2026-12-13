@@ -182,7 +182,7 @@ describe('drag-geometry scaled bounds and cover-overlap calculations', () => {
     expect(upwardRowGapHit.targetId).toBe('a');
     expect(upwardRowGapHit.afterTarget).toBe(true);
 
-    // Cover-assisted vertical entry: grab point still in bottom gap margin (y=312 inside slot 20..320), cover centered over scaled 'b'.
+    // Explicit bottom-grab geometry (a shifted preview): grab point still in bottom gap margin (y=312 inside slot 20..320), cover centered over scaled 'b'.
     const coverAssistedHit = classifySpatialDragHit({
       containerRect: CONTAINER_RECT,
       candidates: grid,
@@ -223,6 +223,15 @@ describe('drag-geometry scaled bounds and cover-overlap calculations', () => {
     expect(listGapHit.zone).toBe('reorder-slot');
     expect(listGapHit.targetId).toBe('b');
     expect(listGapHit.afterTarget).toBe(true);
+
+    const outsideScaledWidth = classifySpatialDragHit({
+      containerRect: CONTAINER_RECT,
+      candidates: list,
+      pointer: { x: 35, y: 272 },
+      draggedPreviewRect: getDraggedPreviewRect(35, 272, { width: 64, height: 96 }),
+      columnCount: 1,
+    });
+    expect(outsideScaledWidth).toMatchObject({ zone: 'reorder-slot', targetId: 'b', afterTarget: true });
 
     // Side margin whitespace next to row middle -> neutral-dead-zone.
     const listSideMargin = classifySpatialDragHit({

@@ -254,6 +254,17 @@ describe('Shelf storage', () => {
     expect(settings?.customBookOrder).toEqual(['existing-a', 'second']);
     expect(settings?.customLibraryOrder).toEqual([bookEntryId('existing-a'), shelfEntryId(shelf.id)]);
   });
+
+  it('clears a previous mixed order when restoring legacy preferences', async () => {
+    await addBook(book('a', 'Alpha'));
+    await saveSettings({ ...DEFAULT_SETTINGS, customLibraryOrder: [bookEntryId('a')] });
+    const backup = await exportBackup();
+    const restored = await restoreBackup({ ...backup, settings: { ...DEFAULT_SETTINGS, customBookOrder: ['a'] } });
+    expect(restored.preferencesRestored).toBe(true);
+    const preferences = await getSettings();
+    expect(preferences?.customLibraryOrder).toBeUndefined();
+    expect(preferences?.customBookOrder).toEqual(['a']);
+  });
 });
 
 describe('Shelves in the library', () => {
@@ -288,6 +299,52 @@ describe('Shelves in the library', () => {
     expect(dissolve).toHaveTextContent('Files and reading data are preserved');
     fireEvent.click(within(dissolve).getByRole('button', { name: 'Dissolve shelf' }));
     await screen.findByText('Your Library is Empty');
+  });
+
+  it('disables pointer and keyboard selection during a shelf save and restores them on failure', async () => {
+    await addBook(book('a', 'Alpha'));
+    renderLibrary();
+    await screen.findByRole('button', { name: 'Alpha by Writer' });
+    context('Create new shelf');
+    const dialog = screen.getByRole('dialog', { name: 'Create new shelf' });
+    const alpha = within(dialog).getByRole('checkbox', { name: /^Alpha by Writer/ });
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => {
+      throw new DOMException('Shelf write failed', 'QuotaExceededError');
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create shelf' }));
+    expect(alpha).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(alpha);
+    fireEvent.keyDown(alpha, { key: ' ' });
+    expect(alpha).not.toBeChecked();
+    await within(dialog).findByRole('alert');
+    expect(alpha).not.toHaveAttribute('aria-disabled');
+    fireEvent.keyDown(alpha, { key: 'Enter' });
+    expect(alpha).toBeChecked();
+  });
+
+  it('restores shelf action focus after the Add books search takes focus', async () => {
+    await addBook(book('a', 'Alpha'));
+    await createShelf('Weekend');
+    renderLibrary();
+    const trigger = within(await shelfCard('Weekend', 0)).getByRole('button', { name: 'Actions for shelf Weekend' });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menuitem', { name: 'Open shelf' })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(screen.getByRole('menuitem', { name: 'Dissolve shelf' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add books' }));
+    const picker = screen.getByRole('dialog', { name: 'Add books' });
+    expect(within(picker).getByRole('textbox')).toHaveFocus();
+    fireEvent.click(within(picker).getByRole('button', { name: 'Cancel' }));
+    expect(trigger).toHaveFocus();
+  });
+
+  it('opens a shelf from a mixed-case route prefix and uses the matched shelf identity in the shell', async () => {
+    await addBook(book('a', 'Alpha'));
+    const shelf = await createShelf('Weekend', ['a']);
+    saveLibraryViewState({ searchQuery: 'Alpha' }, shelf.id);
+    renderLibrary('/Shelves/' + shelf.id);
+    expect(await screen.findByRole('heading', { name: 'Weekend' })).toBeInTheDocument();
+    expect(search()).toHaveValue('Alpha');
   });
 
   it('creates a shelf with bulk-selected books and requires approval when adding a shelved book', async () => {
