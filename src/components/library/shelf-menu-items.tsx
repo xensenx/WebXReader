@@ -4,7 +4,7 @@ import type { MenuEntry } from '../common/menu-items';
 
 export interface ShelfMenuActions {
   onOpen: (id: string) => void;
-  onRename: (id: string) => void;
+  onEdit: (id: string) => void;
   onAddBooks: (id: string) => void;
   onDetails: (id: string) => void;
   onDissolve: (id: string) => void;
@@ -13,7 +13,7 @@ export interface ShelfMenuActions {
 export function getShelfMenuItems(shelf: BookShelf, actions: ShelfMenuActions): MenuEntry[] {
   return [
     { label: 'Open shelf', icon: <FolderOpen size={14} />, action: () => actions.onOpen(shelf.id) },
-    { label: 'Rename shelf', icon: <Pencil size={14} />, action: () => actions.onRename(shelf.id) },
+    { label: 'Edit shelf', icon: <Pencil size={14} />, action: () => actions.onEdit(shelf.id) },
     { label: 'Add books', icon: <FolderPlus size={14} />, action: () => actions.onAddBooks(shelf.id) },
     { label: 'Shelf details', icon: <Info size={14} />, action: () => actions.onDetails(shelf.id) },
     { separator: true },

@@ -30,6 +30,8 @@ export const BookList = memo(function BookList({
   showSourceDetails,
   onToggleSelection,
   isDragging,
+  isGroupingPending,
+  isGroupingTarget,
   onPointerDown,
   shouldSuppressClick,
 }: BookItemProps) {
@@ -68,9 +70,11 @@ export const BookList = memo(function BookList({
 
   return (
     <div
-      className={`${styles.row} ${selected ? styles.rowSelected : ''} ${isDragging ? styles.rowDragging : ''} ${showSourceDetails ? styles.sourceDetails : ''}`}
+      className={`${styles.row} ${selected ? styles.rowSelected : ''} ${isDragging ? styles.rowDragging : ''} ${isGroupingPending && !isGroupingTarget ? styles.rowGroupingPending : ''} ${isGroupingTarget ? styles.rowGroupingTarget : ''} ${showSourceDetails ? styles.sourceDetails : ''}`}
       data-book-id={book.id}
       data-reorder-id={reorderId}
+      data-grouping-candidate={isGroupingPending ? 'true' : undefined}
+      data-grouping-target={isGroupingTarget ? 'true' : undefined}
       onPointerDown={onPointerDown && ((event) => onPointerDown(event, reorderId ?? book.id))}
       onClick={handleRowClick}
       role={selectionMode ? 'checkbox' : 'button'}
@@ -87,7 +91,8 @@ export const BookList = memo(function BookList({
       aria-checked={selectionMode ? selected : undefined}
       aria-description={selectionIndex === undefined ? undefined : `Selection position ${selectionIndex}`}
     >
-      <div className={styles.leading}>
+      <div className={styles.rowSurface}>
+        <div className={styles.leading}>
         {selectionMode && (
           <span
             className={`${styles.selectionIndicator} ${selected ? styles.selectionIndicatorSelected : ''}`}
@@ -184,6 +189,7 @@ export const BookList = memo(function BookList({
             dropdownClassName={styles.dropdown} iconSize={17} />
         </div>
       )}
+      </div>
     </div>
   );
 });

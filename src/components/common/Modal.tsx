@@ -14,6 +14,7 @@ interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
+  titleAddon?: React.ReactNode;
   children: React.ReactNode;
   size?: ModalSize;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
@@ -63,7 +64,7 @@ let bodyScrollLockCount = 0;
 let previousBodyOverflow = '';
 
 export function Modal({
-  isOpen, onClose, title, children, size = 'md', initialFocusRef, returnFocusRef,
+  isOpen, onClose, title, titleAddon, children, size = 'md', initialFocusRef, returnFocusRef,
   placement, id, closeLabel = 'Close dialog', restoreScroll = true,
 }: ModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -189,7 +190,10 @@ export function Modal({
         ref={contentRef}
       >
         <div className={styles.header}>
-          <h2 className={styles.title}>{title}</h2>
+          <div className={styles.titleGroup}>
+            <h2 className={styles.title}>{title}</h2>
+            {titleAddon}
+          </div>
           <button
             className={styles.closeButton}
             onClick={onClose}

@@ -7,7 +7,12 @@ import { normalizeReaderTypography } from '../security/reader-typography';
 import type { TermsAcceptance } from '../../app/legal';
 import { appendSeriesBooks, BOOK_COMPLETION_THRESHOLD, normalizeSeries, reorderSeriesVolumes } from '../../features/series/series';
 import { bookEntryId } from '../../features/library/shelf-path';
-import { normalizeShelfName, validateShelfRecord } from './shelf-record';
+import {
+  getNextUntitledShelfName,
+  normalizeShelfLabel,
+  normalizeShelfName,
+  validateShelfRecord,
+} from './shelf-record';
 import type {
   Book,
   BookSeries,
@@ -499,7 +504,16 @@ export function listShelves(): Promise<BookShelf[]> {
   return getAllFromStore<BookShelf>(STORES.shelves);
 }
 
-function writeShelfMembership(target: BookShelf | string, bookIds: readonly string[], approvedMoves: ReadonlyMap<string, string>) {
+type NewShelfTarget = {
+  create: (existingShelves: readonly BookShelf[]) => BookShelf;
+};
+
+function writeShelfMembership(
+  target: NewShelfTarget | string,
+  bookIds: readonly string[],
+  approvedMoves: ReadonlyMap<string, string>,
+  requireAllBooks = false,
+) {
   return getDb().then((db) => new Promise<BookShelf>((resolve, reject) => {
     const tx = db.transaction([STORES.books, STORES.shelves], 'readwrite');
     const store = tx.objectStore(STORES.shelves);
@@ -509,13 +523,18 @@ function writeShelfMembership(target: BookShelf | string, bookIds: readonly stri
     let reason = '';
     request.onsuccess = () => {
       const shelves = request.result as BookShelf[];
-      const destination = typeof target === 'string' ? shelves.find(({ id }) => id === target) : target;
+      const destination = typeof target === 'string' ? shelves.find(({ id }) => id === target) : target.create(shelves);
       if (!destination) {
         reason = 'This shelf is no longer available.';
         tx.abort();
         return;
       }
       const available = new Set(books.result);
+      if (requireAllBooks && bookIds.some((id) => !available.has(id))) {
+        reason = 'One or more selected books are no longer available.';
+        tx.abort();
+        return;
+      }
       const incoming = new Set(bookIds.filter((id) => available.has(id)));
       for (const shelf of shelves) {
         if (shelf.id === destination.id) continue;
@@ -538,9 +557,49 @@ function writeShelfMembership(target: BookShelf | string, bookIds: readonly stri
   }));
 }
 
-export function createShelf(name: string, bookIds: readonly string[] = [], approvedMoves: ReadonlyMap<string, string> = new Map()) {
-  return writeShelfMembership({ id: crypto.randomUUID(), name: normalizeShelfName(name), createdAt: Date.now(),
-    bookIds: [], sortField: 'custom', sortDirection: 'asc' }, bookIds, approvedMoves);
+export async function createShelf(
+  name: string,
+  bookIds: readonly string[] = [],
+  approvedMoves: ReadonlyMap<string, string> = new Map(),
+  label?: string,
+) {
+  const trimmedName = typeof name === 'string' ? name.trim() : '';
+  const explicitName = trimmedName ? normalizeShelfName(trimmedName) : undefined;
+  const normalizedLabel = normalizeShelfLabel(label);
+  return writeShelfMembership({
+    create: (existingShelves) => ({
+      id: crypto.randomUUID(),
+      name: explicitName ?? getNextUntitledShelfName(existingShelves.map((shelf) => shelf.name)),
+      ...(normalizedLabel !== undefined ? { label: normalizedLabel } : {}),
+      createdAt: Date.now(),
+      bookIds: [],
+      sortField: 'custom',
+      sortDirection: 'asc',
+    }),
+  }, bookIds, approvedMoves);
+}
+
+export async function groupBooksIntoShelf(targetBookId: string, draggedBookId: string): Promise<BookShelf> {
+  if (!targetBookId || !draggedBookId || targetBookId === draggedBookId) {
+    throw new Error('Select two different books to group into a shelf.');
+  }
+  return writeShelfMembership({
+    create: (existingShelves) => ({
+      id: crypto.randomUUID(),
+      name: getNextUntitledShelfName(existingShelves.map((shelf) => shelf.name)),
+      createdAt: Date.now(),
+      bookIds: [],
+      sortField: 'custom',
+      sortDirection: 'asc',
+    }),
+  }, [targetBookId, draggedBookId], new Map(), true);
+}
+
+export async function addBookToShelfFromRoot(shelfId: string, bookId: string): Promise<BookShelf> {
+  if (!shelfId || !bookId) {
+    throw new Error('Select a book and destination shelf.');
+  }
+  return writeShelfMembership(shelfId, [bookId], new Map(), true);
 }
 
 export function moveBooksToShelf(shelfId: string, bookIds: readonly string[], approvedMoves: ReadonlyMap<string, string> = new Map()) {
@@ -567,6 +626,21 @@ async function changeShelf(id: string, change: (shelf: BookShelf) => BookShelf) 
     };
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('Could not update the shelf.'));
+  });
+}
+
+export function editShelf(id: string, name: string, label?: string) {
+  return changeShelf(id, (shelf) => {
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    if (!trimmedName) throw new Error('Enter a valid shelf name.');
+    // Preserve an unchanged existing name even if it predates the 100-character limit.
+    const nextName = trimmedName === shelf.name ? shelf.name : normalizeShelfName(trimmedName);
+    const nextLabel = normalizeShelfLabel(label);
+    if (nextName === shelf.name && nextLabel === shelf.label) return shelf;
+    const updated: BookShelf = { ...shelf, name: nextName };
+    if (nextLabel !== undefined) updated.label = nextLabel;
+    else delete updated.label;
+    return updated;
   });
 }
 
@@ -1396,11 +1470,15 @@ export async function restoreBackup(backup: BackupData): Promise<BackupRestoreRe
     tx.oncomplete = () => {
       result.booksRestored = booksToRestore.length;
       if (normalizedSettings) {
-        normalizedSettings.customBookOrder = normalizedSettings.customBookOrder?.map((id) => bookIdRemap.get(id) ?? id);
-        normalizedSettings.customLibraryOrder = normalizedSettings.customLibraryOrder?.map((key) => {
-          const remapped = key.startsWith('book:') && bookIdRemap.get(key.slice(5));
-          return remapped ? bookEntryId(remapped) : key;
-        });
+        if (normalizedSettings.customBookOrder) {
+          normalizedSettings.customBookOrder = [...new Set(normalizedSettings.customBookOrder.map((id) => bookIdRemap.get(id) ?? id))];
+        }
+        if (normalizedSettings.customLibraryOrder) {
+          normalizedSettings.customLibraryOrder = [...new Set(normalizedSettings.customLibraryOrder.map((key) => {
+            const remapped = key.startsWith('book:') && bookIdRemap.get(key.slice(5));
+            return remapped ? bookEntryId(remapped) : key;
+          }))];
+        }
         saveSettings(normalizedSettings)
           .then(() => { result.preferencesRestored = true; resolve(result); })
           .catch(() => {

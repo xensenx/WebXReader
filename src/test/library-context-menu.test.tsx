@@ -163,6 +163,68 @@ describe('Library context menus', () => {
     expect(item('Select all')).toHaveAttribute('aria-disabled', 'true');
   });
 
+  it('switches dynamically between Select all and Deselect all by visible ID membership and preserves tools state', async () => {
+    await addBook(book('a', 'Alpha', { readingStatus: 'completed' }));
+    await addBook(book('b', 'Beta'));
+    renderWorkspace();
+    await screen.findByRole('button', { name: 'Beta by Reader' });
+
+    const toggle = () => screen.getByRole('button', { name: /^Open tools|^Close tools/ });
+    const dots = () => toggle().getElementsByClassName(headerStyles.toolsBadgeDot);
+
+    // Partial selection keeps Select all.
+    fireEvent.click(card('Alpha'), { ctrlKey: true });
+    expect(dots()).toHaveLength(1);
+    openCanvas();
+    expect(item('Select all')).toBeInTheDocument();
+    fireEvent.click(item('Select all'));
+    expect(checkbox('Alpha')).toBeChecked();
+    expect(checkbox('Beta')).toBeChecked();
+
+    // Every visible book selected switches menu to Deselect all; unchecking one returns to Select all.
+    openCanvas();
+    expect(screen.queryByRole('menuitem', { name: 'Select all' })).toBeNull();
+    expect(item('Deselect all')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    fireEvent.click(checkbox('Beta'));
+    openCanvas();
+    expect(item('Select all')).toBeInTheDocument();
+    fireEvent.click(item('Select all'));
+
+    // Deselect all with tools closed preserves closed state and clears the selection indicator.
+    fireEvent.click(screen.getByRole('button', { name: 'Close tools' }));
+    expect(dots()).toHaveLength(1);
+    openCanvas();
+    fireEvent.click(item('Deselect all'));
+    expect(screen.getByRole('button', { name: 'Open tools' })).toBeInTheDocument();
+    expect(dots()).toHaveLength(0);
+    expect(card('Alpha')).toBeInTheDocument();
+
+    // Filtered scope: non-visible selected book ID does not count as selecting the visible filtered book.
+    fireEvent.click(card('Beta'), { ctrlKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Open tools' }));
+    fireEvent.click(screen.getByText('Reading status'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Completed' }));
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Beta by Reader' })).toBeNull());
+    openCanvas();
+    expect(item('Select all')).toBeInTheDocument();
+    fireEvent.click(item('Select all'));
+    expect(checkbox('Alpha')).toBeChecked();
+
+    // Closing tools shows dot for both filters and selection; Deselect all preserves open/closed state and active filter indicator.
+    fireEvent.click(screen.getByRole('button', { name: 'Close tools' }));
+    expect(toggle()).toHaveAccessibleName('Open tools (filters active)');
+    expect(toggle()).toHaveAttribute('aria-description', 'Books selected');
+    expect(dots()).toHaveLength(1);
+
+    openCanvas();
+    fireEvent.click(item('Deselect all'));
+    expect(toggle()).toHaveAccessibleName('Open tools (filters active)');
+    expect(toggle()).not.toHaveAttribute('aria-description');
+    expect(dots()).toHaveLength(1);
+    expect(card('Alpha')).toBeInTheDocument();
+  });
+
   it('supports keyboard navigation, safe outside dismissal, resize and route changes', async () => {
     await addBook(book('a', 'Alpha'));
     renderWorkspace();

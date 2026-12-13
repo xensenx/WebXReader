@@ -24,9 +24,26 @@ export function useShelves(enabled: boolean) {
   }, []);
 
   useEffect(() => {
-    if (enabled) void refreshShelves();
-    return () => { request.current++; };
-  }, [enabled, refreshShelves]);
+    if (!enabled) return;
+    let cancelled = false;
+    const version = ++request.current;
+    void listShelves().then(
+      (items) => {
+        if (!cancelled && version === request.current) {
+          setShelves(items);
+          setError(false);
+          setLoading(false);
+        }
+      },
+      () => {
+        if (!cancelled && version === request.current) {
+          setError(true);
+          setLoading(false);
+        }
+      },
+    );
+    return () => { cancelled = true; };
+  }, [enabled]);
 
   return { shelves, shelvesLoading, shelvesError, refreshShelves };
 }

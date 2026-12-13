@@ -31,6 +31,8 @@ interface LibraryCanvasProps extends Pick<ComponentPropsWithoutRef<'div'>, 'clas
   onToggleSortDirection: () => void;
   onSelectBooks: () => void;
   onSelectAll: () => void;
+  onDeselectAll: () => void;
+  allSelected: boolean;
   selectedIds: ReadonlySet<string>;
   onSelectionChange: (ids: Set<string>) => void;
   onModifiedBookClick: (id: string, range: boolean, additive: boolean) => void;
@@ -56,7 +58,7 @@ function libraryMenuItems(props: LibraryCanvasProps): MenuEntry[] {
   return [
     ...(props.shelfId ? [
       { label: 'Add books', icon: <FolderPlus size={14} />, action: () => props.shelfActions.onAddBooks(props.shelfId!) },
-      { label: 'Rename shelf', icon: <Pencil size={14} />, action: () => props.shelfActions.onRename(props.shelfId!) },
+      { label: 'Edit shelf', icon: <Pencil size={14} />, action: () => props.shelfActions.onEdit(props.shelfId!) },
     ] : [{ label: 'Create new shelf', icon: <Plus size={14} />, action: props.onCreateShelf }]),
     { separator: true },
     {
@@ -84,7 +86,12 @@ function libraryMenuItems(props: LibraryCanvasProps): MenuEntry[] {
     },
     { separator: true },
     { label: 'Select books', icon: <CheckSquare size={14} />, disabled: !books.length, action: props.onSelectBooks },
-    { label: 'Select all', icon: <ListChecks size={14} />, disabled: !books.length, action: props.onSelectAll },
+    {
+      label: props.allSelected ? 'Deselect all' : 'Select all',
+      icon: <ListChecks size={14} />,
+      disabled: !books.length,
+      action: props.allSelected ? props.onDeselectAll : props.onSelectAll,
+    },
     { separator: true },
     { label: 'Import books', icon: <Upload size={14} />, action: props.openImport },
     { label: 'Library tools', icon: <SlidersHorizontal size={14} />, action: props.openTools },

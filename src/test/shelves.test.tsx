@@ -4,7 +4,7 @@ import { MemoryRouter, useNavigate } from 'react-router-dom';
 import WorkspaceRoutes from '../app/WorkspaceRoutes';
 import { SettingsProvider } from '../app/providers/SettingsContext';
 import {
-  addBook, clearDatabase, clearSettings, createShelf, deleteBook, dissolveShelf, exportBackup, exportBackupStream,
+  addBook, clearDatabase, clearSettings, createShelf, deleteBook, dissolveShelf, editShelf, exportBackup, exportBackupStream,
   getBook, getProgress, getSettings, listBookmarks, listShelves, listSeries, moveBooksToShelf, removeBooksFromShelf,
   renameShelf, reorderShelf, restoreBackup, saveBookBundle, saveBookmark, saveProgress, saveSeries, saveSettings, sortShelf,
 } from '../core/storage/database';
@@ -104,11 +104,64 @@ describe('Shelf storage', () => {
     expect((await listShelves()).flatMap(({ bookIds }) => bookIds)).toEqual(['a']);
   });
 
-  it('round-trips shelf data and mixed ordering in both backup paths, and accepts older backups', async () => {
+  it('assigns collision-free automatic names, enforces limits, and edits labels without touching membership', async () => {
+    await addBook(book('a', 'Alpha'));
+    await addBook(book('b', 'Beta'));
+    await createShelf('Untitled-0');
+    await createShelf('Untitled-2');
+
+    const auto1 = await createShelf('   ', ['a'], new Map(), "  Sen's shelf  ");
+    expect(auto1).toMatchObject({ name: 'Untitled-1', label: "Sen's shelf", bookIds: ['a'] });
+    const [auto3, auto4] = await Promise.all([createShelf(''), createShelf('  ', [], new Map(), '   ')]);
+    expect([auto3.name, auto4.name].sort()).toEqual(['Untitled-3', 'Untitled-4']);
+    expect(auto4.label).toBeUndefined();
+
+    await expect(createShelf('x'.repeat(101))).rejects.toThrow(/valid shelf name/i);
+    await expect(createShelf('Valid', [], new Map(), 'y'.repeat(41))).rejects.toThrow(/40 characters/i);
+
+    await reorderShelf(auto1.id, ['a']);
+    await sortShelf(auto1.id, 'title', 'desc');
+    await editShelf(auto1.id, '  Sherlock Holmes  ', '  Volumes 1–26  ');
+    expect((await listShelves()).find(({ id }) => id === auto1.id)).toMatchObject({
+      name: 'Sherlock Holmes',
+      label: 'Volumes 1–26',
+      bookIds: ['a'],
+      sortField: 'title',
+      sortDirection: 'desc',
+    });
+
+    await editShelf(auto1.id, 'Sherlock Holmes', '   ');
+    const cleared = (await listShelves()).find(({ id }) => id === auto1.id);
+    expect(cleared?.label).toBeUndefined();
+    expect(cleared?.bookIds).toEqual(['a']);
+
+    // Existing >100-character names remain intact during label edits and backup round-trips.
+    const legacyLongName = 'L'.repeat(115);
+    const backup = await exportBackup();
+    await clearDatabase();
+    await restoreBackup({
+      ...backup,
+      shelves: [{
+        id: 'legacy-long',
+        name: legacyLongName,
+        createdAt: 1,
+        bookIds: [],
+        sortField: 'custom',
+        sortDirection: 'asc',
+      }],
+    });
+    await editShelf('legacy-long', legacyLongName, 'Kept long name');
+    expect((await listShelves()).find(({ id }) => id === 'legacy-long')).toMatchObject({
+      name: legacyLongName,
+      label: 'Kept long name',
+    });
+  });
+
+  it('round-trips shelf data, labels and mixed ordering in both backup paths, and rejects invalid labels', async () => {
     await addBook(book('a', 'Alpha'));
     await addBook(book('b', 'Beta'));
     await addBook(book('c', 'Charlie'));
-    const shelf = await createShelf('My shelf', ['a', 'b']);
+    const shelf = await createShelf('My shelf', ['a', 'b'], new Map(), 'Computer Vision');
     const empty = await createShelf('Empty shelf');
     await reorderShelf(shelf.id, ['b', 'a']);
     await sortShelf(shelf.id, 'title', 'desc');
@@ -123,8 +176,23 @@ describe('Shelf storage', () => {
     expect(streamed.shelves).toEqual(direct.shelves);
     await clearDatabase();
     expect((await restoreBackup(streamed)).shelvesRestored).toBe(2);
-    expect(await listShelves()).toContainEqual(expect.objectContaining({ id: shelf.id, bookIds: ['b', 'a'], sortField: 'title', sortDirection: 'desc' }));
+    expect(await listShelves()).toContainEqual(expect.objectContaining({
+      id: shelf.id, label: 'Computer Vision', bookIds: ['b', 'a'], sortField: 'title', sortDirection: 'desc',
+    }));
     expect((await getSettings())?.customLibraryOrder).toEqual(order);
+
+    // Reject oversized or non-string shelf labels in untrusted backups while accepting legacy shelves without labels.
+    await clearDatabase();
+    const result = await restoreBackup({
+      ...direct,
+      shelves: [
+        { id: 'legacy', name: 'Legacy', createdAt: 1, bookIds: [], sortField: 'custom', sortDirection: 'asc' },
+        { id: 'too-long-label', name: 'Bad', label: 'z'.repeat(41), createdAt: 1, bookIds: [], sortField: 'custom', sortDirection: 'asc' },
+        { id: 'bad-type-label', name: 'Bad2', label: 123 as unknown as string, createdAt: 1, bookIds: [], sortField: 'custom', sortDirection: 'asc' },
+      ],
+    });
+    expect(result).toMatchObject({ shelvesRestored: 1, invalidRecords: 2 });
+    expect(await listShelves()).toEqual([expect.objectContaining({ id: 'legacy', name: 'Legacy' })]);
 
     await clearDatabase();
     const { shelves: _shelves, ...legacy } = direct;
@@ -156,6 +224,36 @@ describe('Shelf storage', () => {
     await expect(saveBookBundle(book('b', 'Beta'), { bookId: 'b', format: 'txt' }, undefined, null, target.id)).rejects.toThrow(/no longer available/);
     expect(await getBook('b')).toBeUndefined();
   });
+
+  it('deduplicates remapped customLibraryOrder and customBookOrder entries when restoring duplicate books', async () => {
+    await addBook(book('dup-id', 'Alpha', { contentHash: 'hash-a' }));
+    await addBook(book('second', 'Beta', { contentHash: 'hash-b' }));
+    const shelf = await createShelf('Grouped', ['second']);
+    await saveSettings({
+      ...DEFAULT_SETTINGS,
+      librarySortField: 'custom',
+      customBookOrder: ['dup-id', 'second'],
+      customLibraryOrder: [bookEntryId('dup-id'), shelfEntryId(shelf.id)],
+    });
+    const backup = await exportBackup();
+
+    await clearDatabase();
+    await addBook(book('existing-a', 'Alpha', { contentHash: 'hash-a' }));
+    const restored = await restoreBackup({
+      ...backup,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        librarySortField: 'custom',
+        customBookOrder: ['dup-id', 'existing-a', 'second'],
+        customLibraryOrder: [bookEntryId('dup-id'), bookEntryId('existing-a'), shelfEntryId(shelf.id)],
+      },
+    });
+    expect(restored.duplicateBooks).toBe(1);
+    expect(restored.shelvesRestored).toBe(1);
+    const settings = await getSettings();
+    expect(settings?.customBookOrder).toEqual(['existing-a', 'second']);
+    expect(settings?.customLibraryOrder).toEqual([bookEntryId('existing-a'), shelfEntryId(shelf.id)]);
+  });
 });
 
 describe('Shelves in the library', () => {
@@ -167,17 +265,23 @@ describe('Shelves in the library', () => {
     fireEvent.change(within(create).getByRole('textbox', { name: 'Shelf name' }), { target: { value: 'Weekend' } });
     fireEvent.click(within(create).getByRole('button', { name: 'Create shelf' }));
     const card = await shelfCard('Weekend', 0);
+    expect(within(card).getByText('Default Shelf')).toBeInTheDocument();
     fireEvent.contextMenu(card, { button: 2 });
     const labels = screen.getAllByRole('menuitem').map((item) => item.textContent);
-    expect(labels).toEqual(['Open shelf', 'Rename shelf', 'Add books', 'Shelf details', 'Dissolve shelf']);
+    expect(labels).toEqual(['Open shelf', 'Edit shelf', 'Add books', 'Shelf details', 'Dissolve shelf']);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     fireEvent.click(within(card).getByRole('button', { name: 'Actions for shelf Weekend' }));
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(labels);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename shelf' }));
-    const rename = screen.getByRole('dialog', { name: 'Rename shelf' });
-    fireEvent.change(within(rename).getByRole('textbox', { name: 'Shelf name' }), { target: { value: 'Later' } });
-    fireEvent.click(within(rename).getByRole('button', { name: 'Save name' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit shelf' }));
+    const edit = screen.getByRole('dialog', { name: 'Edit shelf' });
+    expect(within(edit).getByRole('textbox', { name: 'Shelf name' })).toHaveValue('Weekend');
+    expect(within(edit).getByRole('textbox', { name: 'Shelf label' })).toHaveValue('');
+    expect(within(edit).getByRole('textbox', { name: 'Shelf label' })).toHaveAttribute('placeholder', 'Default Shelf');
+    fireEvent.change(within(edit).getByRole('textbox', { name: 'Shelf name' }), { target: { value: 'Later' } });
+    fireEvent.change(within(edit).getByRole('textbox', { name: 'Shelf label' }), { target: { value: '  Weekend reading  ' } });
+    fireEvent.click(within(edit).getByRole('button', { name: 'Save changes' }));
     const renamed = await shelfCard('Later', 0);
+    expect(within(renamed).getByText('Weekend reading')).toBeInTheDocument();
     context('Dissolve shelf', renamed);
     const dissolve = screen.getByRole('dialog', { name: 'Dissolve shelf' });
     expect(dissolve).toHaveTextContent('return to the library root');
@@ -247,7 +351,7 @@ describe('Shelves in the library', () => {
     await screen.findByText('No Results Found');
     fireEvent.contextMenu(canvas(), { button: 2 });
     expect(screen.queryByRole('menuitem', { name: 'Create new shelf' })).toBeNull();
-    expect(screen.getByRole('menuitem', { name: 'Rename shelf' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Edit shelf' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Sort by' }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Author' }));
     await waitFor(async () => expect((await listShelves()).find(({ id }) => id === shelf.id)?.sortField).toBe('author'));
@@ -312,5 +416,124 @@ describe('Shelves in the library', () => {
     expect(await screen.findByText('Shelf unavailable')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
     expect(await screen.findByRole('button', { name: 'Alpha by Writer' })).toBeInTheDocument();
+  });
+
+  it('supports automatic creation naming, info tooltip, optional labels in grid/list views, and interior editing', async () => {
+    await addBook(book('a', 'Alpha'));
+    await createShelf('Untitled-0');
+    const view = renderLibrary();
+    await shelfCard('Untitled-0', 0);
+
+    context('Create new shelf');
+    const create = screen.getByRole('dialog', { name: 'Create new shelf' });
+    const nameInput = within(create).getByRole('textbox', { name: 'Shelf name' });
+    const labelInput = within(create).getByRole('textbox', { name: 'Shelf label' });
+    expect(nameInput).toHaveAttribute('placeholder', 'Untitled-1');
+    expect(nameInput).toHaveAttribute('maxlength', '100');
+    expect(labelInput).toHaveAttribute('placeholder', 'Default Shelf');
+    expect(labelInput).toHaveAttribute('maxlength', '40');
+
+    const info = within(create).getByRole('button', { name: 'About shelves' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.mouseEnter(info);
+    expect(screen.getByRole('tooltip')).toHaveTextContent(
+      'Shelves help organize your library into separate groups. A book can belong to only one shelf at a time. Removing a book from a shelf or dissolving a shelf does not delete its contents.',
+    );
+    fireEvent.mouseLeave(info);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.focus(info);
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    fireEvent.keyDown(info, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(create).toBeInTheDocument();
+
+    // Intentionally leave Shelf name empty/whitespace to verify automatic naming without validation error.
+    fireEvent.change(nameInput, { target: { value: '   ' } });
+    fireEvent.change(labelInput, { target: { value: '  <script>alert(1)</script>  ' } });
+    fireEvent.click(within(create).getByRole('button', { name: 'Create shelf' }));
+
+    const createdCard = await shelfCard('Untitled-1', 0);
+    expect(within(createdCard).getByText('<script>alert(1)</script>')).toBeInTheDocument();
+    expect(screen.queryByText('Enter a shelf name.')).toBeNull();
+
+    // Switch to list view and verify fallback Default Shelf and custom label render cleanly.
+    context('View');
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'List' }));
+    expect(within(await shelfCard('Untitled-0', 0)).getByText('Default Shelf')).toBeInTheDocument();
+    expect(within(await shelfCard('Untitled-1', 0)).getByText('<script>alert(1)</script>')).toBeInTheDocument();
+
+    // Edit from interior context menu and verify compact breadcrumb + cleared label fallback.
+    fireEvent.click(await shelfCard('Untitled-1', 0));
+    const breadcrumb = await screen.findByRole('navigation', { name: 'Library location' });
+    expect(within(breadcrumb).getByRole('link', { name: 'Library' })).toBeInTheDocument();
+    expect(within(breadcrumb).getByRole('heading', { name: 'Untitled-1' })).toHaveAttribute('aria-current', 'page');
+    expect(breadcrumb).not.toHaveTextContent('/');
+
+    context('Edit shelf');
+    const edit = screen.getByRole('dialog', { name: 'Edit shelf' });
+    fireEvent.change(within(edit).getByRole('textbox', { name: 'Shelf name' }), { target: { value: '   ' } });
+    fireEvent.click(within(edit).getByRole('button', { name: 'Save changes' }));
+    expect(within(edit).getByRole('alert')).toHaveTextContent('Enter a shelf name.');
+
+    fireEvent.change(within(edit).getByRole('textbox', { name: 'Shelf name' }), { target: { value: 'Research Papers' } });
+    fireEvent.change(within(edit).getByRole('textbox', { name: 'Shelf label' }), { target: { value: '   ' } });
+    fireEvent.click(within(edit).getByRole('button', { name: 'Save changes' }));
+    await within(screen.getByRole('navigation', { name: 'Library location' })).findByRole('heading', { name: 'Research Papers' });
+
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Library location' })).getByRole('link', { name: 'Library' }));
+    expect(within(await shelfCard('Research Papers', 0)).getByText('Default Shelf')).toBeInTheDocument();
+
+    view.unmount();
+    renderLibrary();
+    expect(within(await shelfCard('Research Papers', 0)).getByText('Default Shelf')).toBeInTheDocument();
+  });
+
+  it('excludes shelf cards from Select all and scopes Select all / Deselect all at root and inside shelves', async () => {
+    await addBook(book('a', 'Alpha'));
+    await addBook(book('b', 'Beta'));
+    const shelf = await createShelf('Collection', ['a', 'b']);
+    const view = renderLibrary();
+    await shelfCard('Collection', 2);
+
+    // Root with only a shelf (0 standalone books): Select all is disabled.
+    fireEvent.contextMenu(canvas(), { button: 2 });
+    expect(screen.getByRole('menuitem', { name: 'Select all' })).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+
+    // Root with a standalone book and a shelf: Select all selects only the standalone book.
+    await addBook(book('c', 'Charlie'));
+    invalidateBooksCache();
+    view.unmount();
+    renderLibrary();
+    await screen.findByRole('button', { name: 'Charlie by Writer' });
+    context('Select all');
+    expect(screen.getByRole('checkbox', { name: 'Charlie by Writer' })).toBeChecked();
+    expect(screen.getByRole('toolbar', { name: 'Selected book actions' })).toHaveTextContent('1 book selected');
+    context('Deselect all');
+    expect(screen.getByRole('button', { name: 'Charlie by Writer' })).toBeInTheDocument();
+
+    fireEvent.click(await shelfCard('Collection', 2));
+    await screen.findByRole('button', { name: 'Alpha by Writer' });
+
+    // Inside shelf: Select all selects shelf books; Deselect all clears selection and exits selection mode.
+    context('Select all');
+    expect(screen.getByRole('checkbox', { name: 'Alpha by Writer' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Beta by Writer' })).toBeChecked();
+    fireEvent.contextMenu(canvas(), { button: 2 });
+    expect(screen.getByRole('menuitem', { name: 'Deselect all' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Deselect all' }));
+    expect(screen.getByRole('button', { name: 'Alpha by Writer' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close tools' })).toBeInTheDocument();
+
+    // Filtered interior scope: Select all selects only matching visible book and switches to Deselect all.
+    fireEvent.change(search(), { target: { value: 'Alpha' } });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Beta by Writer' })).toBeNull());
+    context('Select all');
+    expect(screen.getByRole('checkbox', { name: 'Alpha by Writer' })).toBeChecked();
+    fireEvent.contextMenu(canvas(), { button: 2 });
+    expect(screen.getByRole('menuitem', { name: 'Deselect all' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Deselect all' }));
+    expect(screen.getByRole('button', { name: 'Alpha by Writer' })).toBeInTheDocument();
+    expect(shelf.id).toBeTruthy();
   });
 });

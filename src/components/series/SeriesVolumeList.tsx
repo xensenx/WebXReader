@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from 'react';
+﻿import { useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowDown01 } from 'lucide-react';
 import { getVolumeProgress } from '../../features/series/series';
@@ -10,6 +10,7 @@ import { Button } from '../common/Button';
 import { BookCard } from '../library/BookCard';
 import { BookList } from '../library/BookList';
 import { BookReorderPreview } from '../library/BookReorderPreview';
+import { DEFAULT_DRAG_THRESHOLDS } from '../library/drag-thresholds';
 import { LibraryLayoutControls } from '../library/LibraryLayoutControls';
 import libraryStyles from '../library/LibraryView.module.css';
 import { useBookReorder } from '../library/useBookReorder';
@@ -86,7 +87,14 @@ export function SeriesVolumeList({ series, volumes, onReorder }: SeriesVolumeLis
       {notice && <p className={styles.orderNotice} role="status">{notice}</p>}
       {books.length ? (
         <div {...reorder.pointerHandlers}>
-          <div ref={reorder.bookItemsRef} className={layout === 'grid' ? libraryStyles.bookGrid : styles.volumeList} role="feed" aria-label="Series volumes">
+          <div
+            ref={reorder.bookItemsRef}
+            className={layout === 'grid' ? libraryStyles.bookGrid : styles.volumeList}
+            data-drag-active={reorder.draggingBookId ? 'true' : undefined}
+            style={{ '--drag-surrounding-scale': String(DEFAULT_DRAG_THRESHOLDS.surroundingItemScale) } as CSSProperties}
+            role="feed"
+            aria-label="Series volumes"
+          >
             {reorder.orderedBooks.map((book, index) => (
               <Item key={book.id} book={book} progress={getVolumeProgress(book)}
                 volumeLabel={getVolumeLabel(series, book, index)}

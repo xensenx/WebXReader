@@ -1,33 +1,43 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_LIBRARY_FILTERS, filterLibraryBooks } from '../../features/library/library-filters';
-import { getBookVolumeNumber } from '../../features/series/volume-order';
 import type { LibraryBook } from '../../hooks/useBooks';
 import type { LibraryLayout } from '../../types/book';
-import { Button } from '../common/Button';
-import { SearchInput } from '../common/SearchInput';
 import { BookCard } from '../library/BookCard';
 import { BookList } from '../library/BookList';
 import { LibraryLayoutControls } from '../library/LibraryLayoutControls';
-import libraryStyles from '../library/LibraryView.module.css';
-import styles from './SeriesBookPicker.module.css';
+import { Button } from './Button';
+import { SearchInput } from './SearchInput';
+import styles from './BookPicker.module.css';
 
 const pickerFilters = { ...DEFAULT_LIBRARY_FILTERS, archive: 'all' } as const;
 
-interface SeriesBookPickerProps {
+export interface BookPickerProps {
   books: readonly LibraryBook[];
   selectedIds: readonly string[];
   initialLayout: LibraryLayout;
   requireSelection: boolean;
   onApply: (ids: string[]) => void;
   onCancel: () => void;
-  shelfLabels?: ReadonlyMap<string, string>;
+  getBadgeLabel?: (book: LibraryBook) => string | undefined;
+  itemLabels?: ReadonlyMap<string, string>;
   applyLabel?: string;
   autoFocusSearch?: boolean;
   saving?: boolean;
 }
 
-export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSelection, onApply, onCancel,
-  shelfLabels, applyLabel = 'Use selected books', autoFocusSearch = true, saving = false }: SeriesBookPickerProps) {
+export function BookPicker({
+  books,
+  selectedIds,
+  initialLayout,
+  requireSelection,
+  onApply,
+  onCancel,
+  getBadgeLabel,
+  itemLabels,
+  applyLabel = 'Use selected books',
+  autoFocusSearch = true,
+  saving = false,
+}: BookPickerProps) {
   const [layout, setLayout] = useState(initialLayout);
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState(() => [...selectedIds]);
@@ -48,23 +58,37 @@ export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSel
   return (
     <div className={styles.panel}>
       <div className={styles.toolbar}>
-        <SearchInput inputRef={searchRef} value={query} placeholder="Search title or filename"
+        <SearchInput
+          inputRef={searchRef}
+          value={query}
+          placeholder="Search title or filename"
           onChange={(value) => {
             setQuery(value);
             if (scrollRef.current) scrollRef.current.scrollTop = 0;
-          }} />
+          }}
+        />
         <LibraryLayoutControls layout={layout} onLayoutChange={setLayout} label="Book picker layout" />
       </div>
       <div className={styles.scroll} ref={scrollRef}>
         {visibleBooks.length ? (
-          <div className={layout === 'grid' ? `${libraryStyles.bookGrid} ${styles.grid}` : libraryStyles.bookList}
-            role="group" aria-label="Available books">
+          <div className={layout === 'grid' ? styles.grid : styles.list} role="group" aria-label="Available books">
             {visibleBooks.map((book) => {
               const position = positions.get(book.id);
-              const volume = getBookVolumeNumber(book);
-              return <Item key={book.id} book={book} progress={book.readingProgress} onOpen={toggleBook}
-                volumeLabel={volume === undefined ? undefined : `Volume ${volume}`} selectionMode selected={position !== undefined}
-                selectionIndex={position} showSourceDetails shelfLabel={shelfLabels?.get(book.id)} onToggleSelection={toggleBook} />;
+              return (
+                <Item
+                  key={book.id}
+                  book={book}
+                  progress={book.readingProgress}
+                  onOpen={toggleBook}
+                  volumeLabel={getBadgeLabel?.(book)}
+                  selectionMode
+                  selected={position !== undefined}
+                  selectionIndex={position}
+                  showSourceDetails
+                  shelfLabel={itemLabels?.get(book.id)}
+                  onToggleSelection={toggleBook}
+                />
+              );
             })}
           </div>
         ) : <p className={styles.empty}>{query.trim() ? 'No matching books.' : 'No books available to select.'}</p>}
@@ -72,8 +96,15 @@ export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSel
       <div className={styles.footer}>
         <span className={styles.count} role="status">{selection.length} selected</span>
         <Button type="button" onClick={onCancel} disabled={saving}>Cancel</Button>
-        <Button type="button" variant="primary" disabled={requireSelection && selection.length === 0} loading={saving}
-          onClick={() => onApply(selection)}>{applyLabel}</Button>
+        <Button
+          type="button"
+          variant="primary"
+          disabled={requireSelection && selection.length === 0}
+          loading={saving}
+          onClick={() => onApply(selection)}
+        >
+          {applyLabel}
+        </Button>
       </div>
     </div>
   );

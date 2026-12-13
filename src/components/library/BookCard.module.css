@@ -4,11 +4,7 @@
   flex-direction: column;
   min-width: 0;
   height: 100%;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  overflow: hidden;
-  transition: transform var(--transition-base), box-shadow var(--transition-base), border-color var(--transition-base);
   cursor: grab;
   text-align: left;
   user-select: none;
@@ -17,21 +13,113 @@
   touch-action: pan-y pinch-zoom;
 }
 
-.card:hover {
+.card::before {
+  content: '';
+  position: absolute;
+  inset: 3px -6px;
+  z-index: 0;
+  border-radius: calc(var(--radius-xl) + 8px);
+  background-color: color-mix(in srgb, var(--color-surface-active) 55%, var(--color-accent-light));
+  opacity: 0;
+  transform: scale(0.84, 0.88);
+  transform-origin: center center;
+  pointer-events: none;
+  transition: opacity 120ms ease, transform 160ms cubic-bezier(0.2, 0, 0, 1), background-color 120ms ease;
+}
+
+.cardSurface {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  transform-origin: center center;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow var(--transition-base),
+    border-color var(--transition-base),
+    background-color var(--transition-base);
+}
+
+.card:hover .cardSurface {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
   border-color: var(--color-accent);
 }
 
-.cardSelected {
+.cardSelected .cardSurface {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-light);
 }
 
+.card:active .cardSurface {
+  transform: scale(0.98);
+}
+
+:global([data-drag-active='true']) .card:not(.cardDragging) .cardSurface,
+:global([data-drag-active='true']) .card:not(.cardDragging):hover .cardSurface,
+:global([data-drag-active='true']) .card:not(.cardDragging):active .cardSurface {
+  transform: scale(var(--drag-surrounding-scale, 0.9));
+  box-shadow: none;
+  border-color: var(--color-border);
+}
+
+:global([data-drag-active='true']) .card:not(.cardDragging):hover .coverImage {
+  transform: none;
+}
+
+.cardGroupingPending,
+.cardGroupingTarget {
+  z-index: 1;
+}
+
+.cardGroupingPending::before {
+  opacity: 0.6;
+  transform: scale(0.95, 0.96);
+}
+
+.cardGroupingTarget::before {
+  opacity: 0.92;
+  transform: scale(1.03, 1);
+  background-color: color-mix(in srgb, var(--color-accent) 20%, var(--color-surface-active));
+}
+
+.cardGroupingPending .cardSurface,
+:global([data-drag-active='true']) .cardGroupingPending:hover .cardSurface,
+.cardGroupingTarget .cardSurface,
+:global([data-drag-active='true']) .cardGroupingTarget:hover .cardSurface {
+  border-color: var(--color-border);
+  background-color: var(--color-surface);
+  box-shadow: none;
+  transform: scale(var(--drag-surrounding-scale, 0.9));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card::before,
+  .cardSurface {
+    transition: none;
+  }
+
+  .cardGroupingPending::before,
+  .cardGroupingTarget::before {
+    transform: none;
+  }
+
+  :global([data-drag-active='true']) .card:not(.cardDragging) .cardSurface,
+  .cardGroupingPending .cardSurface,
+  .cardGroupingTarget .cardSurface {
+    transform: none;
+  }
+}
 
 .card:active {
   cursor: grabbing;
-  transform: scale(0.98);
 }
 
 .cardDragging {

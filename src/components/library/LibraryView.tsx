@@ -20,9 +20,16 @@ import {
 import { countLibraryFilters, DEFAULT_LIBRARY_FILTERS, filterLibraryBooks, type LibraryFilters } from '../../features/library/library-filters';
 import { getLibrarySortField } from '../../features/library/library-sort-options';
 import { displayedBookRange, sameSelection } from '../../features/library/library-selection';
-import { indexShelves, mergeLibraryOrder, sortLibraryEntries, type LibraryEntry } from '../../features/library/shelf-entries';
+import {
+  groupRootOrder,
+  indexShelves,
+  mergeLibraryOrder,
+  removeFromRootOrder,
+  sortLibraryEntries,
+  type LibraryEntry,
+} from '../../features/library/shelf-entries';
 import { bookEntryId, getShelfPath } from '../../features/library/shelf-path';
-import { Link, useNavigate, useOutletContext } from 'react-router-dom';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import type { WorkspaceContext } from '../../app/workspace-context';
 import {
   BookOpen,
@@ -32,7 +39,16 @@ import {
 } from 'lucide-react';
 import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { normalizeLibraryName } from '../../features/library/library-name';
-import { patchBook, reorderShelf, sortShelf, updateBookAndCover } from '../../core/storage/database';
+import {
+  addBookToShelfFromRoot,
+  dissolveShelf,
+  groupBooksIntoShelf,
+  patchBook,
+  removeBooksFromShelf,
+  reorderShelf,
+  sortShelf,
+  updateBookAndCover,
+} from '../../core/storage/database';
 import type { LibraryBook } from '../../hooks/useBooks';
 import { downloadOriginalBook } from '../../features/export/backup-service';
 import type {
@@ -49,11 +65,13 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { EmptyState } from '../common/EmptyState';
 import { useFilterCategoryExpansion } from '../common/useFilterCategoryExpansion';
 import { AddToSeriesDialog } from '../series/AddToSeriesDialog';
+import { ShelfBreadcrumb } from './ShelfBreadcrumb';
 import { ShelfCard, ShelfCover } from './ShelfCard';
 import { ShelfDialog, type ShelfDialogRequest } from './ShelfDialog';
 import type { ShelfMenuActions } from './shelf-menu-items';
 
 import { BookReorderPreview, ReorderCoverPreview } from './BookReorderPreview';
+import { DEFAULT_DRAG_THRESHOLDS } from './drag-thresholds';
 import { useBookReorder } from './useBookReorder';
 import styles from './LibraryView.module.css';
 
@@ -174,8 +192,80 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     return sortLibraryEntries(items, sortField, sortDirection, customOrder);
   }, [filteredBooks, showRootShelves, shelvesError, shelfIndex.byId, sortField, sortDirection, customOrder]);
 
+  const groupingInFlightRef = useRef(false);
+  const canGroupEntries = useCallback((sourceEntryId: string, targetEntryId: string) => {
+    if (!showRootShelves || shelvesError || groupingInFlightRef.current) return false;
+    if (!sourceEntryId.startsWith('book:') || sourceEntryId === targetEntryId) return false;
+    const sourceBookId = sourceEntryId.slice('book:'.length);
+    if (!shelfIndex.booksById.has(sourceBookId) || shelfIndex.byBook.has(sourceBookId)) return false;
+    if (targetEntryId.startsWith('shelf:')) {
+      return shelfIndex.byId.has(targetEntryId.slice('shelf:'.length));
+    }
+    if (targetEntryId.startsWith('book:')) {
+      const targetBookId = targetEntryId.slice('book:'.length);
+      return shelfIndex.booksById.has(targetBookId) && !shelfIndex.byBook.has(targetBookId);
+    }
+    return false;
+  }, [showRootShelves, shelvesError, shelfIndex]);
+
+  const handleGroupEntries = useCallback(async (sourceEntryId: string, targetEntryId: string) => {
+    if (!canGroupEntries(sourceEntryId, targetEntryId)) return;
+    groupingInFlightRef.current = true;
+    setShelfError('');
+    const sourceBookId = sourceEntryId.slice('book:'.length);
+    const previousLibraryOrder = settings.customLibraryOrder;
+    const previousBookOrder = settings.customBookOrder;
+    const visibleIds = entries.map((entry) => entry.id);
+    const canonicalVisible = sortDirection === 'desc' ? [...visibleIds].reverse() : visibleIds;
+    let createdShelfId: string | null = null;
+    let addedShelfId: string | null = null;
+    try {
+      if (targetEntryId.startsWith('shelf:')) {
+        const targetShelfId = targetEntryId.slice('shelf:'.length);
+        await addBookToShelfFromRoot(targetShelfId, sourceBookId);
+        addedShelfId = targetShelfId;
+        if (previousLibraryOrder !== undefined || previousBookOrder !== undefined) {
+          const nextOrder = removeFromRootOrder(customOrder, sourceEntryId);
+          await updateSettings({
+            customLibraryOrder: nextOrder,
+            customBookOrder: nextOrder.filter((id) => id.startsWith('book:')).map((id) => id.slice('book:'.length)),
+          });
+        }
+      } else {
+        const targetBookId = targetEntryId.slice('book:'.length);
+        const created = await groupBooksIntoShelf(targetBookId, sourceBookId);
+        createdShelfId = created.id;
+        const nextOrder = groupRootOrder(customOrder, canonicalVisible, sortField, targetEntryId, sourceEntryId, created.id);
+        await updateSettings({
+          customLibraryOrder: nextOrder,
+          customBookOrder: nextOrder.filter((id) => id.startsWith('book:')).map((id) => id.slice('book:'.length)),
+        });
+      }
+      await refreshShelves();
+    } catch (error) {
+      if (createdShelfId) {
+        await dissolveShelf(createdShelfId).catch(() => {});
+      }
+      if (addedShelfId) {
+        await removeBooksFromShelf(addedShelfId, [sourceBookId]).catch(() => {});
+      }
+      if (previousLibraryOrder !== undefined || previousBookOrder !== undefined) {
+        await updateSettings({
+          customLibraryOrder: previousLibraryOrder,
+          customBookOrder: previousBookOrder,
+        }).catch(() => {});
+      }
+      await refreshShelves().catch(() => {});
+      setShelfError(error instanceof Error ? error.message : 'Could not update shelf.');
+    } finally {
+      groupingInFlightRef.current = false;
+    }
+  }, [canGroupEntries, customOrder, entries, refreshShelves, settings.customBookOrder, settings.customLibraryOrder, sortDirection, sortField, updateSettings]);
+
   const reorder = useBookReorder({
     books: entries, layout, enabled: !selectionMode,
+    canGroup: canGroupEntries,
+    onGroup: (sourceId, targetId) => { void handleGroupEntries(sourceId, targetId); },
     onCommit: (order) => {
       const canonical = sortDirection === 'desc' ? [...order].reverse() : order;
       if (shelf) {
@@ -482,7 +572,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
 
   const shelfActions = useMemo<ShelfMenuActions>(() => ({
     onOpen: openShelf,
-    onRename: (id) => setShelfDialog({ kind: 'rename', shelfId: id }),
+    onEdit: (id) => setShelfDialog({ kind: 'edit', shelfId: id }),
     onAddBooks: (id) => setShelfDialog({ kind: 'add', shelfId: id }),
     onDetails: (id) => setShelfDialog({ kind: 'details', shelfId: id }),
     onDissolve: (id) => setShelfDialog({ kind: 'dissolve', shelfId: id }),
@@ -533,6 +623,8 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       onToggleSortDirection={toggleSortDirection}
       onSelectBooks={startSelection}
       onSelectAll={() => { selectVisibleBooks('replace'); startSelection(); }}
+      onDeselectAll={exitSelectionMode}
+      allSelected={!loading && allVisibleBooksSelected}
       selectedIds={selectedBookIds}
       onSelectionChange={setSelectedBookIds}
       onModifiedBookClick={handleModifiedBookClick}
@@ -585,11 +677,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         }}
       >
         {shelf ? (
-          <nav className={styles.breadcrumb} aria-label="Library location">
-            <Link to="/" onClick={recordLibraryScroll}>Library</Link>
-            <span aria-hidden="true">/</span>
-            <h1 dir="auto" aria-current="page">{shelf.name}</h1>
-          </nav>
+          <ShelfBreadcrumb shelfName={shelf.name} onNavigateRoot={recordLibraryScroll} />
         ) : libraryName && (
           <h1 className={styles.libraryTitle} dir="auto">
             {libraryName}
@@ -651,16 +739,22 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
             ref={reorder.bookItemsRef}
             className={grid ? `${styles.bookGrid} ${styles.libraryBookGrid}` : styles.bookList}
             data-columns={grid ? gridColumns : undefined}
-            style={grid ? { '--library-columns': String(gridColumns) } as CSSProperties : undefined}
+            data-drag-active={reorder.draggingBookId ? 'true' : undefined}
+            style={{
+              ...(grid ? { '--library-columns': String(gridColumns) } : {}),
+              '--drag-surrounding-scale': String(DEFAULT_DRAG_THRESHOLDS.surroundingItemScale),
+            } as CSSProperties}
             role="feed"
             aria-label="Book library"
           >
             {reorder.orderedBooks.map((entry) => {
               const dragging = reorder.draggingBookId === entry.id;
+              const groupingPending = reorder.groupingPendingTargetId === entry.id;
+              const groupingTarget = reorder.groupingTargetId === entry.id;
               const onPointerDown = selectionMode ? undefined : handleBookPointerDown;
               if (entry.kind === 'shelf') {
                 return <ShelfCard key={entry.id} entry={entry} layout={layout} actions={shelfActions} dragging={dragging}
-                  onPointerDown={onPointerDown} shouldSuppressClick={reorder.shouldSuppressBookClick} />;
+                  isGroupingPending={groupingPending} isGroupingTarget={groupingTarget} onPointerDown={onPointerDown} shouldSuppressClick={reorder.shouldSuppressBookClick} />;
               }
               const { book } = entry;
               const owner = !shelfId && !showRootShelves ? shelfIndex.byBook.get(book.id) : undefined;
@@ -677,6 +771,8 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
                   selected={selectedBookIds.has(book.id)}
                   onToggleSelection={toggleBookSelection}
                   isDragging={dragging}
+                  isGroupingPending={groupingPending}
+                  isGroupingTarget={groupingTarget}
                   onPointerDown={onPointerDown}
                   shouldSuppressClick={reorder.shouldSuppressBookClick}
                 />

@@ -27,6 +27,8 @@ export interface BookItemProps {
   showSourceDetails?: boolean;
   onToggleSelection?: (id: string) => void;
   isDragging?: boolean;
+  isGroupingPending?: boolean;
+  isGroupingTarget?: boolean;
   onPointerDown?: (event: PointerEvent<HTMLDivElement>, id: string) => void;
   shouldSuppressClick?: () => boolean;
 }

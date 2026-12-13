@@ -430,6 +430,7 @@ export interface BookSeries {
 export interface BookShelf {
   id: string;
   name: string;
+  label?: string;
   createdAt: number;
   /** Membership in custom display order. */
   bookIds: string[];

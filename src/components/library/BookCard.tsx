@@ -28,6 +28,8 @@ export const BookCard = memo(function BookCard({
   showSourceDetails,
   onToggleSelection,
   isDragging,
+  isGroupingPending,
+  isGroupingTarget,
   onPointerDown,
   shouldSuppressClick,
 }: BookItemProps) {
@@ -47,9 +49,11 @@ export const BookCard = memo(function BookCard({
 
   return (
     <div
-      className={`${styles.card} ${selected ? styles.cardSelected : ''} ${isDragging ? styles.cardDragging : ''} ${showSourceDetails ? styles.sourceDetails : ''}`}
+      className={`${styles.card} ${selected ? styles.cardSelected : ''} ${isDragging ? styles.cardDragging : ''} ${isGroupingPending && !isGroupingTarget ? styles.cardGroupingPending : ''} ${isGroupingTarget ? styles.cardGroupingTarget : ''} ${showSourceDetails ? styles.sourceDetails : ''}`}
       data-book-id={book.id}
       data-reorder-id={reorderId}
+      data-grouping-candidate={isGroupingPending ? 'true' : undefined}
+      data-grouping-target={isGroupingTarget ? 'true' : undefined}
       onPointerDown={onPointerDown && ((event) => onPointerDown(event, reorderId ?? book.id))}
       onClick={handleCardClick}
       role={selectionMode ? 'checkbox' : 'button'}
@@ -66,7 +70,8 @@ export const BookCard = memo(function BookCard({
       aria-checked={selectionMode ? selected : undefined}
       aria-description={selectionIndex === undefined ? undefined : `Selection position ${selectionIndex}`}
     >
-      <div className={styles.coverContainer} data-drag-preview>
+      <div className={styles.cardSurface}>
+        <div className={styles.coverContainer} data-drag-preview>
         <BookCoverImage
           book={book}
           alt=""
@@ -140,6 +145,7 @@ export const BookCard = memo(function BookCard({
               dropdownClassName={styles.dropdown} iconSize={16} />
           )}
         </div>
+      </div>
       </div>
     </div>
   );

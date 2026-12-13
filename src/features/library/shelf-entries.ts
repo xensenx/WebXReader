@@ -54,3 +54,34 @@ export function mergeLibraryOrder(previous: readonly string[], shown: readonly s
   const order = visible.values();
   return [...new Set([...previous, ...shown])].map((id) => visible.has(id) ? order.next().value! : id);
 }
+
+export function groupRootOrder(
+  previousOrder: readonly string[],
+  visibleOrder: readonly string[],
+  sortField: SortField,
+  targetEntryId: string,
+  draggedEntryId: string,
+  newShelfId: string,
+): string[] {
+  const base = sortField === 'custom'
+    ? mergeLibraryOrder(previousOrder, visibleOrder)
+    : [...new Set([...previousOrder, ...visibleOrder])];
+  const shelfId = shelfEntryId(newShelfId);
+  const next: string[] = [];
+  let inserted = false;
+  for (const id of base) {
+    if (id === draggedEntryId) continue;
+    if (id === targetEntryId) {
+      next.push(shelfId);
+      inserted = true;
+    } else {
+      next.push(id);
+    }
+  }
+  if (!inserted) next.push(shelfId);
+  return next;
+}
+
+export function removeFromRootOrder(previousOrder: readonly string[], draggedEntryId: string): string[] {
+  return previousOrder.filter((id) => id !== draggedEntryId);
+}

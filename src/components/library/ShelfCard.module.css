@@ -37,4 +37,4 @@
   color: var(--color-text-secondary);
 }
 
-.listCount { margin-top: var(--space-2); }
+.listCount { margin-top: 0; }

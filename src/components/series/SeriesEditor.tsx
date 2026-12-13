@@ -5,12 +5,18 @@ import type { LibraryBook } from '../../hooks/useBooks';
 import { useSettingsContext } from '../../app/providers/useSettingsContext';
 import { SERIES_DESCRIPTION_LIMIT, SERIES_TAGS_LIMIT, SERIES_TITLE_LIMIT } from '../../features/series/series';
 import { suggestSeriesMetadata } from '../../features/series/series-metadata';
+import { getBookVolumeNumber } from '../../features/series/volume-order';
 import { prepareCoverFile } from '../../utils/cover-image';
+import { BookPicker } from '../common/BookPicker';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
-import { SeriesBookPicker } from './SeriesBookPicker';
 import { SeriesCover } from './SeriesCover';
 import styles from './SeriesView.module.css';
+
+function getSeriesVolumeBadge(book: LibraryBook): string | undefined {
+  const volume = getBookVolumeNumber(book);
+  return volume === undefined ? undefined : `Volume ${volume}`;
+}
 
 interface SeriesEditorProps {
   initial: BookSeries;
@@ -114,8 +120,8 @@ export function SeriesEditor({ initial, isNew, options, onSave, onClose }: Serie
         </div>
       )}
       {stage === 'picker' && (
-        <SeriesBookPicker books={options} selectedIds={bookIds} initialLayout={settings.libraryLayout}
-          requireSelection={isNew} onApply={applySelection} onCancel={cancelPicker} />
+        <BookPicker books={options} selectedIds={bookIds} initialLayout={settings.libraryLayout}
+          requireSelection={isNew} onApply={applySelection} onCancel={cancelPicker} getBadgeLabel={getSeriesVolumeBadge} />
       )}
       {stage === 'details' && (
         <form className={styles.editor} onSubmit={submit}>
