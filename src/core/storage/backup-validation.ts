@@ -283,6 +283,7 @@ export function validateBackupEnvelope(value: unknown): BackupData {
   const bookSettings = readOwn(value, 'bookSettings');
   const contents = readOwn(value, 'contents');
   const series = readOwn(value, 'series');
+  const shelves = readOwn(value, 'shelves');
   const settings = readOwn(value, 'settings');
 
   if (
@@ -297,6 +298,7 @@ export function validateBackupEnvelope(value: unknown): BackupData {
     !Array.isArray(bookSettings) ||
     (contents !== undefined && !Array.isArray(contents)) ||
     (series !== undefined && !Array.isArray(series)) ||
+    (shelves !== undefined && !Array.isArray(shelves)) ||
     (settings !== undefined && settings !== null && !isPlainObject(settings))
   ) {
     throw new Error('Invalid or unsupported backup format');
@@ -309,7 +311,8 @@ export function validateBackupEnvelope(value: unknown): BackupData {
     annotations.length > BACKUP_LIMITS.maxAnnotations ||
     bookSettings.length > BACKUP_LIMITS.maxBookSettings ||
     (contents?.length ?? 0) > BACKUP_LIMITS.maxContents ||
-    (series?.length ?? 0) > BACKUP_LIMITS.maxSeries
+    (series?.length ?? 0) > BACKUP_LIMITS.maxSeries ||
+    (shelves?.length ?? 0) > BACKUP_LIMITS.maxShelves
   ) {
     throw new Error('Backup contains too many records.');
   }
@@ -327,6 +330,7 @@ export function validateBackupEnvelope(value: unknown): BackupData {
     bookSettings: bookSettings as BookSettings[],
     contents: contents as BackupBookContent[] | undefined,
     series: series as BackupData['series'],
+    shelves: shelves as BackupData['shelves'],
   };
 }
 

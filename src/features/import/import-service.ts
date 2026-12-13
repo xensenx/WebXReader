@@ -40,6 +40,7 @@ export interface ImportOptions {
   forceImport?: boolean;
   /** Optional decoder label for text-based imports. */
   textEncoding?: string;
+  shelfId?: string;
 }
 
 /** Successful import result */
@@ -246,7 +247,7 @@ export async function importFile(
     // 10. Persist to local IndexedDB
     try {
       const currentLimit = (await getSettings())?.librarySizeLimitBytes;
-      await saveBookBundle(book, content, parsed.coverImage, currentLimit ?? null);
+      await saveBookBundle(book, content, parsed.coverImage, currentLimit ?? null, opts.shelfId);
     } catch (saveError) {
       return {
         success: false,

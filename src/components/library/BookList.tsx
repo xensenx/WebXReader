@@ -2,32 +2,28 @@
  * BookList component for list view in the library.
  */
 
-import { useState, useRef, useEffect, type MouseEvent } from 'react';
+import { memo } from 'react';
 import {
-  MoreVertical,
-  Layers,
-  Info,
   Star,
-  CheckCircle,
-  Archive,
-  Download,
-  Trash2,
   Check,
   Clock,
 } from 'lucide-react';
 import type { BookItemProps } from './book-item-props';
 import { formatDate } from '../../utils';
+import { BookActionButton } from './BookActionButton';
 import { BookCoverImage } from './BookCoverImage';
 import styles from './BookList.module.css';
 
 const MAX_LIST_TAGS = 2;
 
-export function BookList({
+export const BookList = memo(function BookList({
   book,
   progress,
   onOpen,
   actions,
   volumeLabel,
+  shelfLabel,
+  reorderId,
   selectionMode,
   selected,
   selectionIndex,
@@ -37,42 +33,6 @@ export function BookList({
   onPointerDown,
   shouldSuppressClick,
 }: BookItemProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    function handleClickOutside(e: globalThis.MouseEvent) {
-      if (
-        menuRef.current &&
-        !menuRef.current.contains(e.target as Node) &&
-        buttonRef.current &&
-        !buttonRef.current.contains(e.target as Node)
-      ) {
-        setMenuOpen(false);
-      }
-    }
-    if (menuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [menuOpen]);
-
-  useEffect(() => {
-    if (selectionMode) setMenuOpen(false);
-  }, [selectionMode]);
-
-  const handleMenuClick = (e: MouseEvent) => {
-    e.stopPropagation();
-    setMenuOpen((prev) => !prev);
-  };
-
-  const handleAction = (e: MouseEvent, action: () => void) => {
-    e.stopPropagation();
-    setMenuOpen(false);
-    action();
-  };
-
   const handleRowClick = () => {
     if (shouldSuppressClick?.()) return;
     if (selectionMode) {
@@ -110,11 +70,12 @@ export function BookList({
     <div
       className={`${styles.row} ${selected ? styles.rowSelected : ''} ${isDragging ? styles.rowDragging : ''} ${showSourceDetails ? styles.sourceDetails : ''}`}
       data-book-id={book.id}
-      onPointerDown={onPointerDown}
+      data-reorder-id={reorderId}
+      onPointerDown={onPointerDown && ((event) => onPointerDown(event, reorderId ?? book.id))}
       onClick={handleRowClick}
-      onContextMenu={(e) => e.preventDefault()}
       role={selectionMode ? 'checkbox' : 'button'}
       tabIndex={0}
+      aria-keyshortcuts={actions ? "Shift+F10 ContextMenu" : undefined}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
@@ -122,7 +83,7 @@ export function BookList({
           handleRowClick();
         }
       }}
-      aria-label={`${book.title} by ${book.author || 'Unknown'}${showSourceDetails && book.originalFilename ? `, ${book.originalFilename}` : ''}`}
+      aria-label={`${book.title} by ${book.author || 'Unknown'}${showSourceDetails && book.originalFilename ? `, ${book.originalFilename}` : ''}${shelfLabel ? `, ${shelfLabel}` : ''}`}
       aria-checked={selectionMode ? selected : undefined}
       aria-description={selectionIndex === undefined ? undefined : `Selection position ${selectionIndex}`}
     >
@@ -178,6 +139,7 @@ export function BookList({
           {showSourceDetails && book.originalFilename && (
             <span className={styles.filename}>{book.originalFilename}</span>
           )}
+          {shelfLabel && <span className={styles.filename} title={shelfLabel}>{shelfLabel}</span>}
         </div>
 
         <div className={styles.metaGroup}>
@@ -218,112 +180,10 @@ export function BookList({
 
       {actions && !selectionMode && (
         <div className={styles.actionsCol}>
-          <button
-            ref={buttonRef}
-            className={styles.menuButton}
-            onClick={handleMenuClick}
-            aria-label={`Actions for ${book.title}`}
-            aria-expanded={menuOpen}
-            type="button"
-          >
-            <MoreVertical size={17} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {actions && menuOpen && !selectionMode && (
-        <div ref={menuRef} className={styles.dropdown} role="menu">
-          <button
-            className={styles.menuItem}
-            onClick={(e) => handleAction(e, () => {
-              buttonRef.current?.focus();
-              actions.onAddToSeries(book.id);
-            })}
-            role="menuitem"
-            type="button"
-          >
-            <Layers size={14} />
-            <span>Add to series</span>
-          </button>
-
-          <button
-            className={styles.menuItem}
-            onClick={(e) => handleAction(e, () => actions.onEdit(book))}
-            role="menuitem"
-            type="button"
-          >
-            <Info size={14} />
-            <span>Edit Details</span>
-          </button>
-
-          <button
-            className={styles.menuItem}
-            onClick={(e) => handleAction(e, () => actions.onToggleFavorite(book.id))}
-            role="menuitem"
-            type="button"
-          >
-            <Star
-              size={14}
-              fill={book.favorite ? '#f59e0b' : 'none'}
-              color={book.favorite ? '#f59e0b' : 'currentColor'}
-            />
-            <span>{book.favorite ? 'Remove Favorite' : 'Favorite'}</span>
-          </button>
-
-          <button
-            className={styles.menuItem}
-            onClick={(e) =>
-              handleAction(e, () =>
-                actions.onUpdateStatus(
-                  book.id,
-                  isCompleted ? 'unread' : 'completed'
-                )
-              )
-            }
-            role="menuitem"
-            type="button"
-          >
-            <CheckCircle size={14} />
-            <span>
-              {isCompleted
-                ? 'Mark as Unread'
-                : 'Mark as Completed'}
-            </span>
-          </button>
-
-          <button
-            className={styles.menuItem}
-            onClick={(e) => handleAction(e, () => actions.onToggleArchive(book.id))}
-            role="menuitem"
-            type="button"
-          >
-            <Archive size={14} />
-            <span>{book.archived ? 'Unarchive' : 'Archive'}</span>
-          </button>
-
-          <button
-            className={styles.menuItem}
-            onClick={(e) => handleAction(e, () => actions.onExport(book.id))}
-            role="menuitem"
-            type="button"
-          >
-            <Download size={14} />
-            <span>Export File</span>
-          </button>
-
-          <div className={styles.menuDivider} />
-
-          <button
-            className={`${styles.menuItem} ${styles.menuItemDanger}`}
-            onClick={(e) => handleAction(e, () => actions.onDelete(book))}
-            role="menuitem"
-            type="button"
-          >
-            <Trash2 size={14} />
-            <span>Delete</span>
-          </button>
+          <BookActionButton book={book} actions={actions} buttonClassName={styles.menuButton}
+            dropdownClassName={styles.dropdown} iconSize={17} />
         </div>
       )}
     </div>
   );
-}
+});

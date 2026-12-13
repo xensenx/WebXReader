@@ -9,6 +9,7 @@ export const BACKUP_LIMITS = {
   maxProgress: 10_000,
   maxBookSettings: 10_000,
   maxSeries: 10_000,
+  maxShelves: 10_000,
   maxBookmarks: 100_000,
   maxAnnotations: 100_000,
   maxTocDepth: 32,

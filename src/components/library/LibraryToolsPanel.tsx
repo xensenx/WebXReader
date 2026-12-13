@@ -5,6 +5,9 @@ import {
   CheckCircle,
   CheckSquare,
   Circle,
+  FolderInput,
+  FolderOutput,
+  FolderPlus,
   Layers,
   LayoutGrid,
   List,
@@ -19,6 +22,7 @@ import {
   type LibraryFilters,
 } from '../../features/library/library-filters';
 import type { Book, LibraryLayout, SortDirection, SortField } from '../../types/book';
+import { getSortDirectionLabel, LIBRARY_SORT_OPTIONS } from '../../features/library/library-sort-options';
 import { Button } from '../common/Button';
 import { DropdownSelect } from '../common/DropdownSelect';
 import {
@@ -64,17 +68,13 @@ interface LibraryToolsPanelProps {
   onMarkCompleted: () => void;
   onMarkUnread: () => void;
   onAddSelectedToSeries: () => void;
+  onCreateShelf?: () => void;
+  onMoveToShelf: () => void;
+  onRemoveFromShelf?: () => void;
   onDeleteSelected: () => void;
   onClearSelection: () => void;
   filterExpansion: FilterExpansionProps;
 }
-
-const SORT_OPTIONS = [
-  { value: 'custom', label: 'Custom Order' },
-  { value: 'importedAt', label: 'Recently Added' },
-  { value: 'title', label: 'Title' },
-  { value: 'author', label: 'Author' },
-];
 
 const ARCHIVE_OPTIONS = [
   { value: 'active', label: 'All books' },
@@ -116,6 +116,9 @@ export function LibraryToolsPanel({
   onMarkCompleted,
   onMarkUnread,
   onAddSelectedToSeries,
+  onCreateShelf,
+  onMoveToShelf,
+  onRemoveFromShelf,
   onDeleteSelected,
   onClearSelection,
   filterExpansion,
@@ -125,9 +128,7 @@ export function LibraryToolsPanel({
   const set = <K extends keyof LibraryFilters>(key: K, value: LibraryFilters[K]) =>
     onFilterChange({ ...filters, [key]: value });
 
-  const sortDirectionLabel = sortField === 'custom'
-    ? sortDirection === 'asc' ? 'Reverse Custom Order' : 'Use Custom Order'
-    : `Sort ${sortDirection === 'asc' ? 'Descending' : 'Ascending'}`;
+  const sortDirectionLabel = getSortDirectionLabel(sortField, sortDirection);
 
   const collectionSummary = ARCHIVE_OPTIONS.find((item) => item.value === filters.archive)?.label ?? 'All books';
   const statusSummary = summarizeMultiSelection(filters.statuses, READING_STATUSES);
@@ -175,7 +176,7 @@ export function LibraryToolsPanel({
             <DropdownSelect
               className={styles.sortSelect}
               value={sortField}
-              options={SORT_OPTIONS}
+              options={LIBRARY_SORT_OPTIONS}
               onChange={(value) => onSortFieldChange(value as SortField)}
               ariaLabel="Sort books by"
             />
@@ -266,6 +267,12 @@ export function LibraryToolsPanel({
               >
                 Add to series
               </Button>
+              {onCreateShelf && <Button className={styles.selectionActionBtn} size="sm" variant="secondary"
+                icon={<FolderPlus size={14} />} onClick={onCreateShelf} disabled={!selectedCount}>Create shelf</Button>}
+              <Button className={styles.selectionActionBtn} size="sm" variant="secondary"
+                icon={<FolderInput size={14} />} onClick={onMoveToShelf} disabled={!selectedCount}>Move to shelf</Button>
+              {onRemoveFromShelf && <Button className={styles.selectionActionBtn} size="sm" variant="secondary"
+                icon={<FolderOutput size={14} />} onClick={onRemoveFromShelf} disabled={!selectedCount}>Remove from shelf</Button>}
               <Button
                 className={styles.selectionActionBtn}
                 size="sm"

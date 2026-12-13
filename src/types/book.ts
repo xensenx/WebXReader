@@ -340,6 +340,7 @@ export interface UserSettings {
   librarySortDirection: SortDirection;
   /** Custom persistent order of book IDs */
   customBookOrder?: string[];
+  customLibraryOrder?: string[];
   /** Auto-detect chapters for TXT */
   autoDetectChapters: boolean;
   /** Auto-detect chapters for RTF */
@@ -426,6 +427,16 @@ export interface BookSeries {
   volumeOrder?: 'custom';
 }
 
+export interface BookShelf {
+  id: string;
+  name: string;
+  createdAt: number;
+  /** Membership in custom display order. */
+  bookIds: string[];
+  sortField: SortField;
+  sortDirection: SortDirection;
+}
+
 /** Backup data format. */
 export interface BackupData {
   /** Backup format version */
@@ -453,6 +464,7 @@ export interface BackupData {
   /** Content payloads. Optional for backwards-compatible v1 backups. */
   contents?: BackupBookContent[];
   series?: BookSeries[];
+  shelves?: BookShelf[];
 }
 
 /** Default user settings */

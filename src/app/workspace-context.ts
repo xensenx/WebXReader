@@ -1,7 +1,8 @@
 import { useOutletContext } from 'react-router-dom';
 import type { useBooks } from '../hooks/useBooks';
+import type { useShelves } from '../hooks/useShelves';
 
-export interface WorkspaceContext {
+export interface WorkspaceContext extends ReturnType<typeof useShelves> {
   library: ReturnType<typeof useBooks>;
   librarySearch: string;
   setLibrarySearch: (query: string) => void;
@@ -11,8 +12,10 @@ export interface WorkspaceContext {
   openBook: (id: string) => void;
   toolsHost: HTMLElement | null;
   toolsOpen: boolean;
+  openTools: () => void;
   closeTools: (options?: { restoreFocus?: boolean }) => void;
   setToolsActiveFilters: (active: boolean) => void;
+  setToolsHasSelectedBooks: (selected: boolean) => void;
   registerSeriesCreate: (handler: (() => void) | null, enabled?: boolean) => void;
 }
 

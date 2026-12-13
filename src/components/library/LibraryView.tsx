@@ -3,12 +3,14 @@
  */
 
 import {
+  useCallback,
   useState,
   useMemo,
   useEffect,
   useLayoutEffect,
   useRef,
   type CSSProperties,
+  type PointerEvent,
 } from 'react';
 import {
   getLibraryViewState,
@@ -16,45 +18,65 @@ import {
   updateLibraryScroll,
 } from '../../features/library/library-state';
 import { countLibraryFilters, DEFAULT_LIBRARY_FILTERS, filterLibraryBooks, type LibraryFilters } from '../../features/library/library-filters';
-import { useNavigate, useOutletContext } from 'react-router-dom';
+import { getLibrarySortField } from '../../features/library/library-sort-options';
+import { displayedBookRange, sameSelection } from '../../features/library/library-selection';
+import { indexShelves, mergeLibraryOrder, sortLibraryEntries, type LibraryEntry } from '../../features/library/shelf-entries';
+import { bookEntryId, getShelfPath } from '../../features/library/shelf-path';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import type { WorkspaceContext } from '../../app/workspace-context';
 import {
   BookOpen,
   BookX,
+  FolderOpen,
   SearchX,
 } from 'lucide-react';
 import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { normalizeLibraryName } from '../../features/library/library-name';
-import { patchBook, updateBookAndCover } from '../../core/storage/database';
+import { patchBook, reorderShelf, sortShelf, updateBookAndCover } from '../../core/storage/database';
+import type { LibraryBook } from '../../hooks/useBooks';
 import { downloadOriginalBook } from '../../features/export/backup-service';
 import type {
   Book,
+  SortField,
 } from '../../types/book';
 
 import { BookCard } from './BookCard';
 import { BookList } from './BookList';
+import { LibraryCanvas } from './LibraryCanvas';
 import { LibraryToolsPanel } from './LibraryToolsPanel';
 import { BookDetailsDialog } from './BookDetailsDialog';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { EmptyState } from '../common/EmptyState';
 import { useFilterCategoryExpansion } from '../common/useFilterCategoryExpansion';
 import { AddToSeriesDialog } from '../series/AddToSeriesDialog';
+import { ShelfCard, ShelfCover } from './ShelfCard';
+import { ShelfDialog, type ShelfDialogRequest } from './ShelfDialog';
+import type { ShelfMenuActions } from './shelf-menu-items';
 
-import { BookReorderPreview } from './BookReorderPreview';
+import { BookReorderPreview, ReorderCoverPreview } from './BookReorderPreview';
 import { useBookReorder } from './useBookReorder';
 import styles from './LibraryView.module.css';
 
-export function LibraryView({ onReady }: { onReady?: () => void }) {
+export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfId?: string }) {
   const navigate = useNavigate();
   const {
     library,
+    shelves,
+    shelvesLoading,
+    shelvesError,
+    refreshShelves,
     librarySearch: searchQuery,
     setLibrarySearch,
     openImport,
     openBook,
+    openTools,
     setToolsActiveFilters,
+    setToolsHasSelectedBooks,
   } = useOutletContext<WorkspaceContext>();
-  const { books, loading, refreshBooks, removeBook, removeBooks, toggleFavorite, updateReadingStatus, toggleArchive } = library;
+  const { books, refreshBooks, removeBook, removeBooks, toggleFavorite, updateReadingStatus, toggleArchive } = library;
+  const loading = library.loading || shelvesLoading;
+  const shelfIndex = useMemo(() => indexShelves(books, shelves), [books, shelves]);
+  const shelf = shelfId ? shelfIndex.byId.get(shelfId)?.shelf : undefined;
   const { settings, updateSettings } = useSettingsContext();
 
   useEffect(() => {
@@ -77,16 +99,19 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   };
 
   // Synchronously load saved library state (survives reader visits, format switches & page refreshes)
-  const initialSavedStateRef = useRef(getLibraryViewState());
+  const [initialView] = useState(() => getLibraryViewState(shelfId));
   const isRestoredRef = useRef(false);
   const isNavigatingRef = useRef(false);
   const scrollRafRef = useRef<number | null>(null);
+  const marqueeActiveRef = useRef(false);
+  const deferredScrollRef = useRef(false);
 
   // Search, filter, and sort state
-  const [filters, setFilters] = useState(() => initialSavedStateRef.current.filters);
+  const [filters, setFilters] = useState(initialView.filters);
   const activeFilterCount = countLibraryFilters(filters);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedBookIds, setSelectedBookIds] = useState<Set<string>>(() => new Set());
+  const selectionAnchorRef = useRef<string | null>(null);
 
   useEffect(() => {
     setToolsActiveFilters(activeFilterCount > 0);
@@ -99,17 +124,33 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [seriesBookIds, setSeriesBookIds] = useState<string[] | null>(null);
   const [seriesNotice, setSeriesNotice] = useState('');
+  const [shelfDialog, setShelfDialog] = useState<ShelfDialogRequest | null>(null);
+  const [shelfError, setShelfError] = useState('');
 
-  const sortField = settings.librarySortField === 'lastOpenedAt' ? 'custom' : settings.librarySortField;
-  const sortDirection = settings.librarySortDirection;
-
-  // Custom book ordering state for drag-and-drop
-  const [customOrder, setCustomOrder] = useState<string[]>(() => settings.customBookOrder ?? []);
-  useEffect(() => {
-    if (settings.customBookOrder && settings.customBookOrder.length > 0) {
-      setCustomOrder(settings.customBookOrder);
+  const sortField = getLibrarySortField(shelf?.sortField ?? settings.librarySortField);
+  const sortDirection = shelf?.sortDirection ?? settings.librarySortDirection;
+  const updateShelfOrder = async (update: Promise<void>) => {
+    try {
+      setShelfError('');
+      await update;
+      await refreshShelves();
+    } catch (error) {
+      setShelfError(error instanceof Error ? error.message : 'Could not update shelf ordering.');
     }
-  }, [settings.customBookOrder]);
+  };
+  const handleSortFieldChange = (field: SortField) => {
+    if (shelf) void updateShelfOrder(sortShelf(shelf.id, field, sortDirection));
+    else applySettings({ librarySortField: field });
+  };
+  const toggleSortDirection = () => {
+    const direction = sortDirection === 'asc' ? 'desc' : 'asc';
+    if (shelf) void updateShelfOrder(sortShelf(shelf.id, sortField, direction));
+    else applySettings({ librarySortDirection: direction });
+  };
+  const customOrder = useMemo(() => shelf
+    ? shelf.bookIds.map(bookEntryId)
+    : settings.customLibraryOrder ?? (settings.customBookOrder ?? []).map(bookEntryId),
+  [shelf, settings.customLibraryOrder, settings.customBookOrder]);
 
   // Layout & density preferences
   const libraryName = normalizeLibraryName(settings.libraryName);
@@ -119,61 +160,58 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     applySettings({ libraryLayout: newLayout });
   };
 
-  // Filtered & sorted book collection
+  const scopedBooks = useMemo(() => shelfId ? books.filter(({ id }) => shelfIndex.byBook.get(id)?.id === shelfId) : books,
+    [books, shelfId, shelfIndex.byBook]);
+  const showRootShelves = !shelfId && !activeFilterCount && !searchQuery.trim();
+  const matchingBooks = useMemo(() => filterLibraryBooks(scopedBooks, filters, searchQuery), [scopedBooks, filters, searchQuery]);
   const filteredBooks = useMemo(() => {
-    const result = filterLibraryBooks(books, filters, searchQuery);
-
-    // Sorting
-    if (sortField === 'custom') {
-      const orderMap = new Map(customOrder.map((id, index) => [id, index]));
-      result.sort((a, b) => {
-        const orderA = orderMap.has(a.id) ? orderMap.get(a.id)! : 999999;
-        const orderB = orderMap.has(b.id) ? orderMap.get(b.id)! : 999999;
-        const comparison = orderA !== orderB ? orderA - orderB : b.importedAt - a.importedAt;
-        return sortDirection === 'desc'
-          ? -comparison
-          : comparison;
-      });
-    } else {
-      result.sort((a, b) => {
-        let comparison = 0;
-        switch (sortField) {
-          case 'title':
-            comparison = a.title.localeCompare(b.title);
-            break;
-          case 'author':
-            comparison = (a.author || '').localeCompare(b.author || '');
-            break;
-          case 'importedAt':
-          default:
-            comparison = a.importedAt - b.importedAt;
-            break;
-        }
-        return sortDirection === 'asc' ? comparison : -comparison;
-      });
-    }
-
-    return result;
-  }, [books, filters, searchQuery, sortField, sortDirection, customOrder]);
+    if (!showRootShelves) return matchingBooks;
+    return shelvesError ? [] : matchingBooks.filter(({ id }) => !shelfIndex.byBook.has(id));
+  }, [matchingBooks, showRootShelves, shelfIndex.byBook, shelvesError]);
+  const entries = useMemo(() => {
+    const items: LibraryEntry<LibraryBook>[] = filteredBooks.map((book) => ({ id: bookEntryId(book.id), kind: 'book', book }));
+    if (showRootShelves && !shelvesError) for (const entry of shelfIndex.byId.values()) items.push(entry);
+    return sortLibraryEntries(items, sortField, sortDirection, customOrder);
+  }, [filteredBooks, showRootShelves, shelvesError, shelfIndex.byId, sortField, sortDirection, customOrder]);
 
   const reorder = useBookReorder({
-    books: filteredBooks, layout, enabled: !selectionMode,
+    books: entries, layout, enabled: !selectionMode,
     onCommit: (order) => {
-      const nextCustomOrder = sortDirection === 'desc' ? [...order].reverse() : order;
-      setCustomOrder(nextCustomOrder);
-      applySettings({ librarySortField: 'custom', customBookOrder: nextCustomOrder });
+      const canonical = sortDirection === 'desc' ? [...order].reverse() : order;
+      if (shelf) {
+        void updateShelfOrder(reorderShelf(shelf.id, canonical.map((id) => id.slice('book:'.length))));
+      } else {
+        const nextOrder = mergeLibraryOrder(customOrder, canonical);
+        applySettings({ librarySortField: 'custom', customLibraryOrder: nextOrder,
+          customBookOrder: nextOrder.filter((id) => id.startsWith('book:')).map((id) => id.slice('book:'.length)) });
+      }
     },
   });
 
-  const selectedBooks = useMemo(
-    () => books.filter((book) => selectedBookIds.has(book.id)),
-    [books, selectedBookIds]
-  );
+  const handleReorderPointerDown = reorder.handleBookPointerDown;
+  const handleBookPointerDown = useCallback((event: PointerEvent<HTMLDivElement>, id: string) => {
+    if (!event.shiftKey && !event.ctrlKey && !event.metaKey) handleReorderPointerDown(id, event);
+  }, [handleReorderPointerDown]);
+
+  // The Series action appends volumes in the order the books were selected.
+  const selectedBooks = useMemo(() => {
+    const selected: LibraryBook[] = [];
+    for (const id of selectedBookIds) {
+      const book = shelfIndex.booksById.get(id);
+      if (book && (!shelfId || shelfIndex.byBook.get(id)?.id === shelfId)) selected.push(book);
+    }
+    return selected;
+  }, [selectedBookIds, shelfId, shelfIndex]);
+  const hasSelectedBooks = selectionMode && selectedBooks.length > 0;
+  useEffect(() => {
+    setToolsHasSelectedBooks(hasSelectedBooks);
+    return () => setToolsHasSelectedBooks(false);
+  }, [hasSelectedBooks, setToolsHasSelectedBooks]);
   const allVisibleBooksSelected = filteredBooks.length > 0 &&
     filteredBooks.every((book) => selectedBookIds.has(book.id));
   const hasFilterTags = useMemo(
-    () => filters.tags.length > 0 || books.some((book) => (book.userTags?.length ?? 0) > 0),
-    [books, filters.tags.length]
+    () => filters.tags.length > 0 || scopedBooks.some((book) => (book.userTags?.length ?? 0) > 0),
+    [scopedBooks, filters.tags.length]
   );
   const filterCategoryKeys = useMemo(
     () => [
@@ -192,36 +230,67 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   );
   const filterExpansion = useFilterCategoryExpansion(filterCategoryKeys);
 
-  const toggleSelectionMode = () => {
-    const nextMode = !selectionMode;
-    setSelectionMode(nextMode);
-    if (!nextMode) clearSelection();
+  const clearSelection = useCallback(() => {
+    selectionAnchorRef.current = null;
+    setSelectedBookIds((previous) => previous.size ? new Set() : previous);
+  }, []);
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    clearSelection();
   };
 
-  const toggleBookSelection = (id: string) => {
+  const toggleSelectionMode = () => {
+    if (selectionMode) exitSelectionMode();
+    else setSelectionMode(true);
+  };
+
+  const toggleBookSelection = useCallback((id: string) => {
+    selectionAnchorRef.current = id;
     setSelectedBookIds((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  }, []);
+
+  const handleModifiedBookClick = (id: string, range: boolean, additive: boolean) => {
+    setSelectionMode(true);
+    if (!range) {
+      toggleBookSelection(id);
+      return;
+    }
+    const anchor = selectionAnchorRef.current;
+    const rangeIds = displayedBookRange(reorder.orderedBooks.flatMap((entry) => entry.kind === 'book' ? [entry.book] : []), anchor, id);
+    if (!rangeIds.length) return;
+    if (!anchor || !rangeIds.includes(anchor)) selectionAnchorRef.current = id;
+    setSelectedBookIds((previous) => {
+      const next = new Set(additive ? previous : undefined);
+      rangeIds.forEach((bookId) => next.add(bookId));
+      return sameSelection(previous, next) ? previous : next;
+    });
   };
 
-  const toggleVisibleSelection = () => {
+  const selectVisibleBooks = (mode: 'toggle' | 'replace') => {
+    if (mode === 'replace') selectionAnchorRef.current = null;
     setSelectedBookIds((previous) => {
-      const next = new Set(previous);
-      if (allVisibleBooksSelected) filteredBooks.forEach((book) => next.delete(book.id));
+      const next = mode === 'replace' ? new Set<string>() : new Set(previous);
+      if (mode === 'toggle' && allVisibleBooksSelected) filteredBooks.forEach((book) => next.delete(book.id));
       else filteredBooks.forEach((book) => next.add(book.id));
       return next;
     });
   };
 
-  const clearSelection = () => setSelectedBookIds(new Set());
+  const startSelection = () => {
+    setSelectionMode(true);
+    openTools();
+  };
 
-  const openSeriesPicker = (bookIds: string[]) => {
+  const openSeriesPicker = useCallback((bookIds: string[]) => {
     setSeriesNotice('');
     setSeriesBookIds(bookIds);
-  };
+  }, []);
 
   const updateSelectedBooks = async (
     changes: Partial<Pick<Book, 'archived' | 'readingStatus'>>,
@@ -241,6 +310,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
   const handleDeleteSelected = async () => {
     try {
       await removeBooks(selectedBooks.map((book) => book.id));
+      await refreshShelves();
       clearSelection();
     } catch (err) {
       alert(`Could not delete selected books: ${err instanceof Error ? err.message : String(err)}`);
@@ -254,24 +324,36 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     }
   }, []);
 
+  const recordLibraryScroll = useCallback(() => {
+    if (isNavigatingRef.current || !isRestoredRef.current) return;
+    if (marqueeActiveRef.current) {
+      deferredScrollRef.current = true;
+      return;
+    }
+    deferredScrollRef.current = false;
+    updateLibraryScroll(Math.max(window.scrollY || 0, document.documentElement.scrollTop || 0, document.body.scrollTop || 0), shelfId);
+  }, [shelfId]);
+
+  const handleMarqueeActivityChange = (active: boolean) => {
+    marqueeActiveRef.current = active;
+    if (!active && deferredScrollRef.current) recordLibraryScroll();
+  };
+
   // Track window scroll position after restoration has completed
   useEffect(() => {
     isNavigatingRef.current = false;
 
     const onScroll = () => {
       if (isNavigatingRef.current || !isRestoredRef.current) return;
+      if (marqueeActiveRef.current) {
+        deferredScrollRef.current = true;
+        return;
+      }
       if (scrollRafRef.current !== null) return;
 
       scrollRafRef.current = window.requestAnimationFrame(() => {
         scrollRafRef.current = null;
-        if (!isNavigatingRef.current && isRestoredRef.current) {
-          const currentY = Math.max(
-            window.scrollY || 0,
-            document.documentElement.scrollTop || 0,
-            document.body.scrollTop || 0
-          );
-          updateLibraryScroll(currentY);
-        }
+        recordLibraryScroll();
       });
     };
 
@@ -284,22 +366,22 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
       }
       window.removeEventListener('scroll', onScroll);
     };
-  }, []);
+  }, [recordLibraryScroll]);
 
   // Restore scroll position when books are ready
   useLayoutEffect(() => {
     if (loading) return;
     if (isRestoredRef.current) return;
 
-    const targetY = initialSavedStateRef.current.scrollY;
-    const targetBookId = initialSavedStateRef.current.lastOpenedBookId;
+    const targetY = initialView.scrollY;
+    const targetBookId = initialView.lastOpenedBookId;
 
     // If target position is at the top (scrollY <= 0), stay at the top and do not scroll down
     if (targetY <= 0) {
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       isRestoredRef.current = true;
       if (targetBookId) {
-        saveLibraryViewState({ lastOpenedBookId: null });
+        saveLibraryViewState({ lastOpenedBookId: null }, shelfId);
       }
       return;
     }
@@ -312,16 +394,11 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
       attempts++;
       const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
 
-      // Find target book card if available for dual-anchoring
-      const targetCard = targetBookId
-        ? document.querySelector<HTMLElement>(`[data-book-id="${targetBookId}"]`)
-        : null;
-
       if (maxScroll >= targetY) {
         window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
         isRestoredRef.current = true;
         if (targetBookId) {
-          saveLibraryViewState({ lastOpenedBookId: null });
+          saveLibraryViewState({ lastOpenedBookId: null }, shelfId);
         }
         return;
       }
@@ -333,16 +410,17 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
       if (attempts < maxAttempts) {
         frameId = requestAnimationFrame(attemptRestore);
       } else {
-        if (maxScroll >= targetY) {
-          window.scrollTo({ top: targetY, behavior: 'instant' as ScrollBehavior });
-        } else if (targetCard) {
+        const targetCard = targetBookId && Array.from(
+          reorder.bookItemsRef.current?.querySelectorAll<HTMLElement>('[data-book-id]') ?? [],
+        ).find((card) => card.dataset.bookId === targetBookId);
+        if (targetCard) {
           targetCard.scrollIntoView({ block: 'center', behavior: 'instant' });
         } else {
           window.scrollTo({ top: Math.min(targetY, maxScroll), behavior: 'instant' as ScrollBehavior });
         }
         isRestoredRef.current = true;
         if (targetBookId) {
-          saveLibraryViewState({ lastOpenedBookId: null });
+          saveLibraryViewState({ lastOpenedBookId: null }, shelfId);
         }
       }
     };
@@ -354,15 +432,15 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
         cancelAnimationFrame(frameId);
       }
     };
-  }, [loading, filteredBooks.length]);
+  }, [loading, entries.length, initialView, shelfId, reorder.bookItemsRef]);
 
   const handleFilterChange = (next: LibraryFilters) => {
     setFilters(next);
-    saveLibraryViewState({ filters: next, scrollY: 0, lastOpenedBookId: null });
+    saveLibraryViewState({ filters: next, scrollY: 0, lastOpenedBookId: null }, shelfId);
   };
 
   // Book action handlers
-  const handleOpenBook = (id: string) => {
+  const handleOpenBook = useCallback((id: string) => {
     isNavigatingRef.current = true;
     isRestoredRef.current = false;
     if (scrollRafRef.current !== null) {
@@ -371,11 +449,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     }
 
     openBook(id);
-  };
-
-  const handleEditBook = (book: Book) => {
-    setDetailsBook(book);
-  };
+  }, [openBook]);
 
   const handleSaveBookDetails = async (updated: Book) => {
     const storedBook = { ...updated } as Book & { readingProgress?: number };
@@ -384,45 +458,101 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
     await refreshBooks();
   };
 
-  const handleExportBook = async (id: string) => {
+  const handleExportBook = useCallback(async (id: string) => {
     try {
       await downloadOriginalBook(id);
     } catch (err) {
       alert(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  };
+  }, []);
 
   const handleDeleteConfirm = async () => {
     if (deleteTarget) {
       await removeBook(deleteTarget.id);
+      await refreshShelves();
       setDeleteTarget(null);
     }
   };
 
-  const bookActions = {
+  const openShelf = useCallback((id: string) => {
+    recordLibraryScroll();
+    isNavigatingRef.current = true;
+    navigate(getShelfPath(id));
+  }, [navigate, recordLibraryScroll]);
+
+  const shelfActions = useMemo<ShelfMenuActions>(() => ({
+    onOpen: openShelf,
+    onRename: (id) => setShelfDialog({ kind: 'rename', shelfId: id }),
+    onAddBooks: (id) => setShelfDialog({ kind: 'add', shelfId: id }),
+    onDetails: (id) => setShelfDialog({ kind: 'details', shelfId: id }),
+    onDissolve: (id) => setShelfDialog({ kind: 'dissolve', shelfId: id }),
+  }), [openShelf]);
+
+  const bookActions = useMemo(() => ({
     onAddToSeries: (id: string) => openSeriesPicker([id]),
-    onEdit: handleEditBook,
+    onEdit: setDetailsBook,
     onToggleFavorite: toggleFavorite,
     onUpdateStatus: updateReadingStatus,
     onToggleArchive: toggleArchive,
     onExport: handleExportBook,
     onDelete: setDeleteTarget,
-  };
+    onMoveToShelf: (id: string) => setShelfDialog({ kind: 'move', bookIds: [id] }),
+    onRemoveFromShelf: shelfId ? (id: string) => setShelfDialog({ kind: 'remove', shelfId, bookIds: [id] }) : undefined,
+  }), [openSeriesPicker, toggleFavorite, updateReadingStatus, toggleArchive, handleExportBook, shelfId]);
+
+  if (shelfId && !loading && !shelf) {
+    return <main className={styles.main} aria-label="Library">
+      <EmptyState icon={FolderOpen} title="Shelf unavailable"
+        description="This shelf could not be found in your library."
+        action={{ label: 'Back to Library', onClick: () => navigate('/', { replace: true }) }} />
+    </main>;
+  }
+
+  const grid = layout === 'grid';
+  const BookItem = grid ? BookCard : BookList;
+  const preview = reorder.dragPreview;
 
   return (
-    <div className={styles.container} {...reorder.pointerHandlers}>
+    <LibraryCanvas
+      className={styles.container}
+      pointerHandlers={reorder.pointerHandlers}
+      bookItemsRef={reorder.bookItemsRef}
+      books={loading ? [] : filteredBooks}
+      bookActions={bookActions}
+      shelfEntries={shelfIndex.byId}
+      shelfActions={shelfActions}
+      shelfId={shelfId}
+      onCreateShelf={() => setShelfDialog({ kind: 'create', bookIds: [] })}
+      layout={layout}
+      gridColumns={gridColumns}
+      sortField={sortField}
+      sortDirection={sortDirection}
+      onLayoutChange={handleLayoutChange}
+      onGridColumnsChange={(columns) => applySettings({ libraryGridColumns: columns })}
+      onSortFieldChange={handleSortFieldChange}
+      onToggleSortDirection={toggleSortDirection}
+      onSelectBooks={startSelection}
+      onSelectAll={() => { selectVisibleBooks('replace'); startSelection(); }}
+      selectedIds={selectedBookIds}
+      onSelectionChange={setSelectedBookIds}
+      onModifiedBookClick={handleModifiedBookClick}
+      onClearSelection={clearSelection}
+      onExitSelection={exitSelectionMode}
+      onMarqueeSelect={() => { selectionAnchorRef.current = null; startSelection(); }}
+      onMarqueeActivityChange={handleMarqueeActivityChange}
+      openImport={openImport}
+      openTools={openTools}
+    >
       <LibraryToolsPanel
         filters={filters}
-        books={books}
-        resultCount={filteredBooks.length}
+        books={scopedBooks}
+        resultCount={matchingBooks.length}
         activeFilterCount={activeFilterCount}
         onFilterChange={handleFilterChange}
         sortField={sortField}
-        onSortFieldChange={(field) => applySettings({ librarySortField: field })}
+        onSortFieldChange={handleSortFieldChange}
         sortDirection={sortDirection}
-        onToggleSortDirection={() =>
-          applySettings({ librarySortDirection: sortDirection === 'asc' ? 'desc' : 'asc' })
-        }
+        onToggleSortDirection={toggleSortDirection}
         layout={layout}
         onLayoutChange={handleLayoutChange}
         selectionMode={selectionMode}
@@ -433,25 +563,44 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
         allSelectedArchived={selectedBooks.length > 0 && selectedBooks.every((book) => book.archived)}
         canMarkCompleted={selectedBooks.some((book) => book.readingStatus !== 'completed')}
         canMarkUnread={selectedBooks.some((book) => book.readingStatus !== 'unread')}
-        onToggleVisibleSelection={toggleVisibleSelection}
+        onToggleVisibleSelection={() => selectVisibleBooks('toggle')}
         onArchiveSelected={() => void updateSelectedBooks({ archived: !selectedBooks.every((book) => book.archived) })}
         onMarkCompleted={() => void updateSelectedBooks({ readingStatus: 'completed' }, false)}
         onMarkUnread={() => void updateSelectedBooks({ readingStatus: 'unread' }, false)}
-        onAddSelectedToSeries={() => openSeriesPicker([...selectedBookIds])}
+        onAddSelectedToSeries={() => openSeriesPicker(selectedBooks.map(({ id }) => id))}
+        onCreateShelf={() => setShelfDialog({ kind: 'create', bookIds: selectedBooks.map(({ id }) => id) })}
+        onMoveToShelf={() => setShelfDialog({ kind: 'move', bookIds: selectedBooks.map(({ id }) => id) })}
+        onRemoveFromShelf={shelfId ? () => setShelfDialog({ kind: 'remove', shelfId, bookIds: selectedBooks.map(({ id }) => id) }) : undefined}
         onDeleteSelected={() => setBulkDeleteOpen(true)}
         onClearSelection={clearSelection}
         filterExpansion={filterExpansion}
       />
-      <main className={styles.main} aria-label="Library">
-        {libraryName && (
+      <main
+        className={styles.main}
+        aria-label="Library"
+        tabIndex={0}
+        aria-keyshortcuts="Shift+F10 ContextMenu"
+        onClick={(event) => {
+          if (event.detail > 0 && document.activeElement === event.currentTarget) event.currentTarget.blur();
+        }}
+      >
+        {shelf ? (
+          <nav className={styles.breadcrumb} aria-label="Library location">
+            <Link to="/" onClick={recordLibraryScroll}>Library</Link>
+            <span aria-hidden="true">/</span>
+            <h1 dir="auto" aria-current="page">{shelf.name}</h1>
+          </nav>
+        ) : libraryName && (
           <h1 className={styles.libraryTitle} dir="auto">
             {libraryName}
           </h1>
         )}
         {seriesNotice && <p className={styles.seriesNotice} role="status">{seriesNotice}</p>}
+        {shelfError && <p role="alert">{shelfError}</p>}
+        {shelvesError && <p role="alert">Could not load shelves.</p>}
 
         {/* Books Content / Empty States */}
-        {!loading && books.length === 0 && (
+        {!loading && !shelvesError && !shelfId && books.length === 0 && entries.length === 0 && (
           <EmptyState
             icon={BookOpen}
             title="Your Library is Empty"
@@ -463,7 +612,13 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
           />
         )}
 
-        {!loading && books.length > 0 && filteredBooks.length === 0 && searchQuery.trim() && (
+        {!loading && shelf && scopedBooks.length === 0 && (
+          <EmptyState icon={FolderOpen} title="This shelf is empty"
+            description="Add books from your library or import files into this shelf."
+            action={{ label: 'Add books', onClick: () => shelfActions.onAddBooks(shelf.id) }} />
+        )}
+
+        {!loading && scopedBooks.length > 0 && entries.length === 0 && searchQuery.trim() && (
           <EmptyState
             icon={SearchX}
             title="No Results Found"
@@ -477,7 +632,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
           />
         )}
 
-        {!loading && books.length > 0 && filteredBooks.length === 0 && !searchQuery.trim() && (
+        {!loading && !(showRootShelves && shelvesError) && scopedBooks.length > 0 && entries.length === 0 && !searchQuery.trim() && (
           <EmptyState
             icon={BookX}
             title={activeFilterCount ? 'No Matching Books' : 'No Active Books'}
@@ -491,57 +646,62 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
           />
         )}
 
-        {!loading && filteredBooks.length > 0 && (
-          <>
-            {layout === 'grid' ? (
-              <div
-                ref={reorder.bookItemsRef}
-                className={`${styles.bookGrid} ${styles.libraryBookGrid}`}
-                data-columns={gridColumns}
-                style={{ '--library-columns': String(gridColumns) } as CSSProperties}
-                role="feed"
-                aria-label="Book library"
-              >
-                {reorder.orderedBooks.map((book) => (
-                  <BookCard
-                    key={book.id}
-                    book={book}
-                    progress={book.readingProgress}
-                    onOpen={handleOpenBook}
-                    actions={bookActions}
-                    selectionMode={selectionMode}
-                    selected={selectedBookIds.has(book.id)}
-                    onToggleSelection={toggleBookSelection}
-                    isDragging={reorder.draggingBookId === book.id}
-                    onPointerDown={selectionMode ? undefined : (e) => reorder.handleBookPointerDown(book.id, e)}
-                    shouldSuppressClick={reorder.shouldSuppressBookClick}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div ref={reorder.bookItemsRef} className={styles.bookList} role="feed" aria-label="Book library">
-                {reorder.orderedBooks.map((book) => (
-                  <BookList
-                    key={book.id}
-                    book={book}
-                    progress={book.readingProgress}
-                    onOpen={handleOpenBook}
-                    actions={bookActions}
-                    selectionMode={selectionMode}
-                    selected={selectedBookIds.has(book.id)}
-                    onToggleSelection={toggleBookSelection}
-                    isDragging={reorder.draggingBookId === book.id}
-                    onPointerDown={selectionMode ? undefined : (e) => reorder.handleBookPointerDown(book.id, e)}
-                    shouldSuppressClick={reorder.shouldSuppressBookClick}
-                  />
-                ))}
-              </div>
-            )}
-          </>
+        {!loading && entries.length > 0 && (
+          <div
+            ref={reorder.bookItemsRef}
+            className={grid ? `${styles.bookGrid} ${styles.libraryBookGrid}` : styles.bookList}
+            data-columns={grid ? gridColumns : undefined}
+            style={grid ? { '--library-columns': String(gridColumns) } as CSSProperties : undefined}
+            role="feed"
+            aria-label="Book library"
+          >
+            {reorder.orderedBooks.map((entry) => {
+              const dragging = reorder.draggingBookId === entry.id;
+              const onPointerDown = selectionMode ? undefined : handleBookPointerDown;
+              if (entry.kind === 'shelf') {
+                return <ShelfCard key={entry.id} entry={entry} layout={layout} actions={shelfActions} dragging={dragging}
+                  onPointerDown={onPointerDown} shouldSuppressClick={reorder.shouldSuppressBookClick} />;
+              }
+              const { book } = entry;
+              const owner = !shelfId && !showRootShelves ? shelfIndex.byBook.get(book.id) : undefined;
+              return (
+                <BookItem
+                  key={entry.id}
+                  book={book}
+                  reorderId={entry.id}
+                  shelfLabel={owner ? `Shelf: ${owner.name}` : undefined}
+                  progress={book.readingProgress}
+                  onOpen={handleOpenBook}
+                  actions={bookActions}
+                  selectionMode={selectionMode}
+                  selected={selectedBookIds.has(book.id)}
+                  onToggleSelection={toggleBookSelection}
+                  isDragging={dragging}
+                  onPointerDown={onPointerDown}
+                  shouldSuppressClick={reorder.shouldSuppressBookClick}
+                />
+              );
+            })}
+          </div>
         )}
       </main>
 
-      <BookReorderPreview preview={reorder.dragPreview} previewRef={reorder.dragPreviewElementRef} />
+      {preview?.book.kind === 'shelf' ? (
+        <ReorderCoverPreview preview={preview} previewRef={reorder.dragPreviewElementRef}>
+          <ShelfCover entry={preview.book} />
+        </ReorderCoverPreview>
+      ) : preview?.book.kind === 'book' && (
+        <BookReorderPreview preview={{ ...preview, book: preview.book.book }} previewRef={reorder.dragPreviewElementRef} />
+      )}
+
+      {shelfDialog && (
+        <ShelfDialog request={shelfDialog} books={books} membership={shelfIndex.byBook} shelves={shelves} layout={layout}
+          onClose={() => setShelfDialog(null)}
+          onSaved={async () => {
+            if (shelfDialog.kind === 'move' || shelfDialog.kind === 'remove' || shelfDialog.kind === 'create') clearSelection();
+            await refreshShelves();
+          }} />
+      )}
 
       {/* Book Details Dialog */}
       <BookDetailsDialog
@@ -578,7 +738,7 @@ export function LibraryView({ onReady }: { onReady?: () => void }) {
         confirmLabel="Delete Permanently"
         variant="danger"
       />
-    </div>
+    </LibraryCanvas>
   );
 }
 

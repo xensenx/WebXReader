@@ -684,7 +684,7 @@ describe('Backup Validation & Remediation (WXR-2026-09)', () => {
   });
 
   it('reports partial success when preferences cannot be persisted after the library commits', async () => {
-    const request = indexedDB.open('webxreader', 3);
+    const request = indexedDB.open('webxreader');
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);

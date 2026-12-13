@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Book, LibraryLayout } from '../../types/book';
 
 interface BookPointerDrag {
@@ -17,8 +17,8 @@ interface BookPointerDrag {
   startOrder: string[];
 }
 
-export interface BookDragPreview {
-  book: Book;
+export interface BookDragPreview<T extends { id: string } = Book> {
+  book: T;
   width: number;
   height: number;
   left: number;
@@ -27,6 +27,8 @@ export interface BookDragPreview {
 
 const TOUCH_SLOP_PX = 14;
 const TOUCH_HOLD_DELAY_MS = 180;
+const REORDER_ITEMS = '[data-reorder-id], [data-book-id]';
+const reorderId = (element: HTMLElement) => element.dataset.reorderId ?? element.dataset.bookId;
 
 interface BookLayoutRect {
   left: number;
@@ -62,7 +64,7 @@ function getBookLayoutRect(element: HTMLElement): BookLayoutRect {
   return { left, top, right: left + width, bottom: top + height, width, height };
 }
 
-interface BookReorderOptions<T extends Book> {
+interface BookReorderOptions<T extends { id: string }> {
   books: T[];
   layout: LibraryLayout;
   onCommit: (order: string[]) => void;
@@ -70,7 +72,7 @@ interface BookReorderOptions<T extends Book> {
 }
 
 /** Shared pointer-based reordering for library books and series volumes. */
-export function useBookReorder<T extends Book>({ books, layout, onCommit, enabled = true }: BookReorderOptions<T>) {
+export function useBookReorder<T extends { id: string }>({ books, layout, onCommit, enabled = true }: BookReorderOptions<T>) {
   const [draggingBookId, setDraggingBookId] = useState<string | null>(null);
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
   const draggedIdRef = useRef<string | null>(null);
@@ -78,7 +80,7 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
   const longPressTimerRef = useRef<number | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
   const autoScrollSpeedRef = useRef<number>(0);
-  const [dragPreview, setDragPreview] = useState<BookDragPreview | null>(null);
+  const [dragPreview, setDragPreview] = useState<BookDragPreview<T> | null>(null);
   const dragPreviewElementRef = useRef<HTMLDivElement | null>(null);
   const suppressBookClickRef = useRef(false);
   const suppressBookClickTimerRef = useRef<number | null>(null);
@@ -99,8 +101,9 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
     if (!previousPositions || !container || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const elementsById = new Map<string, HTMLElement>();
-    container.querySelectorAll<HTMLElement>('[data-book-id]').forEach((element) => {
-      if (element.dataset.bookId) elementsById.set(element.dataset.bookId, element);
+    container.querySelectorAll<HTMLElement>(REORDER_ITEMS).forEach((element) => {
+      const id = reorderId(element);
+      if (id) elementsById.set(id, element);
     });
 
     for (const [bookId, previousRect] of previousPositions) {
@@ -125,16 +128,16 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
 
   const captureBookPositions = (bookIds?: ReadonlySet<string>) => {
     const positions = new Map<string, DOMRect>();
-    bookItemsRef.current?.querySelectorAll<HTMLElement>('[data-book-id]').forEach((element) => {
-      const id = element.dataset.bookId;
+    bookItemsRef.current?.querySelectorAll<HTMLElement>(REORDER_ITEMS).forEach((element) => {
+      const id = reorderId(element);
       if (id && (!bookIds || bookIds.has(id))) positions.set(id, element.getBoundingClientRect());
     });
     return positions;
   };
 
   const cancelBookReorderAnimations = (bookIds?: ReadonlySet<string>) => {
-    bookItemsRef.current?.querySelectorAll<HTMLElement>('[data-book-id]').forEach((element) => {
-      const id = element.dataset.bookId;
+    bookItemsRef.current?.querySelectorAll<HTMLElement>(REORDER_ITEMS).forEach((element) => {
+      const id = reorderId(element);
       if (!id || (bookIds && !bookIds.has(id))) return;
       reorderAnimationsRef.current.get(element)?.cancel();
       reorderAnimationsRef.current.delete(element);
@@ -147,8 +150,8 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
 
     let closestElement: HTMLElement | null = null;
     let closestDistance = Number.POSITIVE_INFINITY;
-    container.querySelectorAll<HTMLElement>('[data-book-id]').forEach((element) => {
-      if (element.dataset.bookId === draggedIdRef.current) return;
+    container.querySelectorAll<HTMLElement>(REORDER_ITEMS).forEach((element) => {
+      if (reorderId(element) === draggedIdRef.current) return;
       const rect = getBookLayoutRect(element);
       const dx = Math.max(rect.left - clientX, 0, clientX - rect.right);
       const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
@@ -165,7 +168,7 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
   const getReorderForDropTarget = (targetElement: HTMLElement, clientX: number, clientY: number) => {
     const drag = pointerDragRef.current;
     const sourceId = drag?.bookId;
-    const targetId = targetElement.dataset.bookId;
+    const targetId = reorderId(targetElement);
     if (!drag?.active || !sourceId || !targetId || sourceId === targetId) return null;
 
     const currentOrder = drag.order;
@@ -229,20 +232,20 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
     setDragOrder(reorder.nextOrder);
   };
 
-  const clearLongPressTimer = () => {
+  const clearLongPressTimer = useCallback(() => {
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-  };
+  }, []);
 
-  const stopAutoScroll = () => {
+  const stopAutoScroll = useCallback(() => {
     autoScrollSpeedRef.current = 0;
     if (autoScrollRafRef.current !== null) {
       window.cancelAnimationFrame(autoScrollRafRef.current);
       autoScrollRafRef.current = null;
     }
-  };
+  }, []);
 
   const triggerAutoScroll = (clientY: number) => {
     const edgeThreshold = 80;
@@ -282,7 +285,7 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
     }
   };
 
-  const handleBookPointerDown = (id: string, e: ReactPointerEvent<HTMLDivElement>) => {
+  const handleBookPointerDown = useCallback((id: string, e: ReactPointerEvent<HTMLDivElement>) => {
     if (!enabled || e.button !== 0 || pointerDragRef.current) return;
     if ((e.target as HTMLElement).closest('button, a, input, [role="menu"]')) return;
 
@@ -363,7 +366,7 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
         pointerDragRef.current = null;
       }
     }
-  };
+  }, [enabled, books, clearLongPressTimer, stopAutoScroll]);
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = pointerDragRef.current;
@@ -411,19 +414,19 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
     triggerAutoScroll(e.clientY);
   };
 
-  const clearBookClickSuppression = () => {
+  const clearBookClickSuppression = useCallback(() => {
     suppressBookClickRef.current = false;
     if (suppressBookClickTimerRef.current !== null) {
       window.clearTimeout(suppressBookClickTimerRef.current);
       suppressBookClickTimerRef.current = null;
     }
-  };
+  }, []);
 
-  const shouldSuppressBookClick = () => {
+  const shouldSuppressBookClick = useCallback(() => {
     if (!suppressBookClickRef.current) return false;
     clearBookClickSuppression();
     return true;
-  };
+  }, [clearBookClickSuppression]);
 
   const finishBookPointerDrag = (e: ReactPointerEvent<HTMLDivElement>, canceled = false) => {
     const drag = pointerDragRef.current;
@@ -519,7 +522,7 @@ export function useBookReorder<T extends Book>({ books, layout, onCommit, enable
       window.removeEventListener('touchmove', handleWindowTouchMove);
       window.removeEventListener('blur', handleGlobalCancel);
     };
-  }, []);
+  }, [clearBookClickSuppression, clearLongPressTimer, stopAutoScroll]);
 
   return {
     orderedBooks,

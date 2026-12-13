@@ -283,45 +283,7 @@
   position: absolute;
   bottom: 36px;
   right: 8px;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  padding: var(--space-1) 0;
-  z-index: var(--z-dropdown);
   min-width: min(170px, calc(100% - var(--space-2)));
   max-width: calc(100% - var(--space-2));
-  display: flex;
-  flex-direction: column;
-}
-
-.menuItem {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-xs);
-  color: var(--color-text);
-  text-align: left;
-  width: 100%;
-  transition: background-color var(--transition-fast);
-}
-
-.menuItem:hover {
-  background-color: var(--color-surface-hover);
-}
-
-.menuItemDanger {
-  color: var(--color-danger);
-}
-
-.menuItemDanger:hover {
-  background-color: var(--color-danger-light);
-}
-
-.menuDivider {
-  height: 1px;
-  background-color: var(--color-border-light);
-  margin: var(--space-1) 0;
 }
 

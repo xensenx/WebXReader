@@ -1,0 +1,64 @@
+.surface {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: var(--space-1) 0;
+  z-index: var(--z-dropdown);
+  display: flex;
+  flex-direction: column;
+}
+
+.item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-text);
+  text-align: left;
+  width: 100%;
+  transition: background-color var(--transition-fast);
+}
+
+.item svg {
+  flex: none;
+}
+
+.label {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.item:is(:hover, :focus-visible, [aria-expanded='true']):not([aria-disabled='true']) {
+  background-color: var(--color-surface-hover);
+}
+
+.item:focus-visible {
+  outline-offset: -2px;
+}
+
+.danger {
+  color: var(--color-danger);
+}
+
+.danger:is(:hover, :focus-visible):not([aria-disabled='true']) {
+  background-color: var(--color-danger-light);
+}
+
+.item[aria-disabled='true'] {
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+
+.check {
+  color: var(--color-accent);
+}
+
+.divider {
+  flex: none;
+  height: 1px;
+  background-color: var(--color-border-light);
+  margin: var(--space-1) 0;
+}

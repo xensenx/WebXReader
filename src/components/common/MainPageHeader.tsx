@@ -25,6 +25,7 @@ interface MainPageHeaderProps {
   onToggleTools?: () => void;
   toolsToggleRef?: Ref<HTMLButtonElement>;
   toolsHasActiveFilters?: boolean;
+  toolsHasSelectedBooks?: boolean;
 }
 
 export function MainPageHeader({
@@ -42,6 +43,7 @@ export function MainPageHeader({
   onToggleTools,
   toolsToggleRef,
   toolsHasActiveFilters = false,
+  toolsHasSelectedBooks = false,
 }: MainPageHeaderProps) {
   const [betaOpen, setBetaOpen] = useState(false);
   const ToggleIcon = mobile ? Menu : expanded ? PanelLeftClose : PanelLeftOpen;
@@ -51,7 +53,7 @@ export function MainPageHeader({
     : toolsHasActiveFilters
       ? 'Open tools (filters active)'
       : 'Open tools';
-  const showToolsDot = Boolean(onToggleTools && !toolsExpanded && toolsHasActiveFilters);
+  const showToolsDot = !toolsExpanded && (toolsHasActiveFilters || toolsHasSelectedBooks);
 
   return (
     <header className={styles.header}>
@@ -114,6 +116,7 @@ export function MainPageHeader({
               onClick={onToggleTools}
               title={toolsLabel}
               aria-label={toolsLabel}
+              aria-description={!toolsExpanded && toolsHasSelectedBooks ? 'Books selected' : undefined}
               aria-expanded={toolsExpanded}
               aria-controls={toolsExpanded ? toolsId : undefined}
               type="button"

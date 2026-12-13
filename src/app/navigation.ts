@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from 'react-router-dom';
 import { WELCOME_PATH } from './legal';
+import { getPathShelfId } from '../features/library/shelf-path';
 
 const pageNames: Record<string, string> = {
   '/': 'Library',
@@ -17,6 +18,7 @@ const pageNames: Record<string, string> = {
 const tabs = ['/', '/series', '/stats', '/private-mode'];
 
 export function getAppTab(path: string): string | undefined {
+  if (getPathShelfId(path)) return '/';
   return tabs.find((tab) => path === tab || (tab !== '/' && path.startsWith(`${tab}/`)));
 }
 

@@ -1,0 +1,16 @@
+.pane {
+  position: fixed;
+  width: max-content;
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: calc(var(--z-overlay) - 1);
+}
+
+.pane[data-covered] {
+  visibility: hidden;
+}
+
+/* Pointer invocation keeps focus on the pane so arrow keys work before an item is focused. */
+.pane[data-pointer-focus]:focus {
+  outline: none;
+}

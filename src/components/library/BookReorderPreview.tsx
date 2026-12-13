@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { BookCoverImage } from './BookCoverImage';
 import type { BookDragPreview } from './useBookReorder';
 import styles from './LibraryView.module.css';
@@ -9,16 +9,7 @@ export function BookReorderPreview({ preview, previewRef }: {
 }) {
   if (!preview) return null;
   return (
-    <div
-      ref={previewRef}
-      className={styles.bookDragPreview}
-      style={{
-        width: `${preview.width}px`,
-        height: `${preview.height}px`,
-        transform: `translate3d(${preview.left}px, ${preview.top}px, 0)`,
-      }}
-      aria-hidden="true"
-    >
+    <ReorderCoverPreview preview={preview} previewRef={previewRef}>
       <BookCoverImage
         book={preview.book}
         alt="" className={styles.bookDragPreviewImage} draggable={false}
@@ -29,6 +20,19 @@ export function BookReorderPreview({ preview, previewRef }: {
           </div>
         }
       />
+    </ReorderCoverPreview>
+  );
+}
+
+export function ReorderCoverPreview({ preview, previewRef, children }: {
+  preview: Omit<BookDragPreview, 'book'>;
+  previewRef: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+}) {
+  return (
+    <div ref={previewRef} className={styles.bookDragPreview} aria-hidden="true"
+      style={{ width: preview.width, height: preview.height, transform: `translate3d(${preview.left}px, ${preview.top}px, 0)` }}>
+      {children}
     </div>
   );
 }

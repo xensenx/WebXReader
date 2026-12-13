@@ -1,4 +1,5 @@
 import { normalizeLibraryName } from '../../features/library/library-name';
+import { isShelfId } from '../../features/library/shelf-path';
 import {
   APP_THEME_OPTIONS,
   DEFAULT_SETTINGS,
@@ -154,6 +155,16 @@ export function normalizeSafeUserSettings(input: unknown): UserSettings {
   }
 
   const rawWarningMb = readOwn(raw, 'importSizeWarningMB');
+  const rawMixedOrder = readOwn(raw, 'customLibraryOrder');
+  const mixedOrder = new Set<string>();
+  if (Array.isArray(rawMixedOrder)) {
+    for (const key of rawMixedOrder) {
+      if (typeof key !== 'string') continue;
+      if ((key.startsWith('book:') && key.length > 5 && key.length <= BACKUP_LIMITS.maxIdLength + 5) ||
+          (key.startsWith('shelf:') && isShelfId(key.slice(6)))) mixedOrder.add(key);
+      if (mixedOrder.size >= BACKUP_LIMITS.maxBooks + BACKUP_LIMITS.maxShelves) break;
+    }
+  }
   const importSizeWarningMB =
     typeof rawWarningMb === 'number' && Number.isFinite(rawWarningMb) && rawWarningMb >= 1 && rawWarningMb <= 10240
       ? rawWarningMb
@@ -188,6 +199,7 @@ export function normalizeSafeUserSettings(input: unknown): UserSettings {
     librarySortField,
     librarySortDirection,
     customBookOrder,
+    ...(mixedOrder.size ? { customLibraryOrder: [...mixedOrder] } : {}),
     autoDetectChapters:
       typeof readOwn(raw, 'autoDetectChapters') === 'boolean'
         ? Boolean(readOwn(raw, 'autoDetectChapters'))

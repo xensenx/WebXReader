@@ -21,6 +21,7 @@ interface ImportDialogProps {
   onImportSuccess: (book: Book, openDirectly?: boolean) => void | Promise<void>;
   onOpenExisting: (bookId: string) => void;
   initialFiles?: File[] | null;
+  shelfId?: string;
 }
 
 interface BatchImportItem {
@@ -37,6 +38,7 @@ export function ImportDialog({
   onImportSuccess,
   onOpenExisting,
   initialFiles,
+  shelfId,
 }: ImportDialogProps) {
   const { settings } = useSettingsContext();
   const [loading, setLoading] = useState(false);
@@ -71,6 +73,7 @@ export function ImportDialog({
     autoDetectChapters,
     textEncoding: textEncoding === 'auto' ? undefined : textEncoding,
     forceImport: force,
+    shelfId,
   });
 
   const processFile = async (file: File, force = false) => {

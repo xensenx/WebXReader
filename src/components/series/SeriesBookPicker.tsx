@@ -20,9 +20,14 @@ interface SeriesBookPickerProps {
   requireSelection: boolean;
   onApply: (ids: string[]) => void;
   onCancel: () => void;
+  shelfLabels?: ReadonlyMap<string, string>;
+  applyLabel?: string;
+  autoFocusSearch?: boolean;
+  saving?: boolean;
 }
 
-export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSelection, onApply, onCancel }: SeriesBookPickerProps) {
+export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSelection, onApply, onCancel,
+  shelfLabels, applyLabel = 'Use selected books', autoFocusSearch = true, saving = false }: SeriesBookPickerProps) {
   const [layout, setLayout] = useState(initialLayout);
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState(() => [...selectedIds]);
@@ -32,8 +37,8 @@ export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSel
   const visibleBooks = useMemo(() => filterLibraryBooks(books, pickerFilters, query), [books, query]);
 
   useLayoutEffect(() => {
-    searchRef.current?.focus();
-  }, []);
+    if (autoFocusSearch) searchRef.current?.focus();
+  }, [autoFocusSearch]);
 
   function toggleBook(id: string) {
     setSelection((current) => current.includes(id) ? current.filter((bookId) => bookId !== id) : [...current, id]);
@@ -59,16 +64,16 @@ export function SeriesBookPicker({ books, selectedIds, initialLayout, requireSel
               const volume = getBookVolumeNumber(book);
               return <Item key={book.id} book={book} progress={book.readingProgress} onOpen={toggleBook}
                 volumeLabel={volume === undefined ? undefined : `Volume ${volume}`} selectionMode selected={position !== undefined}
-                selectionIndex={position} showSourceDetails onToggleSelection={toggleBook} />;
+                selectionIndex={position} showSourceDetails shelfLabel={shelfLabels?.get(book.id)} onToggleSelection={toggleBook} />;
             })}
           </div>
         ) : <p className={styles.empty}>{query.trim() ? 'No matching books.' : 'No books available to select.'}</p>}
       </div>
       <div className={styles.footer}>
         <span className={styles.count} role="status">{selection.length} selected</span>
-        <Button type="button" onClick={onCancel}>Cancel</Button>
-        <Button type="button" variant="primary" disabled={requireSelection && selection.length === 0}
-          onClick={() => onApply(selection)}>Use selected books</Button>
+        <Button type="button" onClick={onCancel} disabled={saving}>Cancel</Button>
+        <Button type="button" variant="primary" disabled={requireSelection && selection.length === 0} loading={saving}
+          onClick={() => onApply(selection)}>{applyLabel}</Button>
       </div>
     </div>
   );

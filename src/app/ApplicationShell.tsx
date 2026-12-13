@@ -12,10 +12,12 @@ import { ContinueReadingStrip, type ContinueReadingTransition } from '../compone
 import { ImportDialog } from '../components/library/ImportDialog';
 import { hasBookContent } from '../core/storage/database';
 import { getLibraryViewState, saveLibraryViewState } from '../features/library/library-state';
+import { getPathShelfId } from '../features/library/shelf-path';
 import { addSearchHistoryEntry } from '../features/search/search-history';
 import { readSeriesBrowserState, saveSeriesBrowserState } from '../features/series/series-browser';
 import { useBooks } from '../hooks/useBooks';
 import { useResumeBook } from '../hooks/useResumeBook';
+import { useShelves } from '../hooks/useShelves';
 import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 import { getAppNavigationState } from './navigation';
 import { useSettingsContext } from './providers/useSettingsContext';
@@ -68,12 +70,13 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   const closeMobileMenu = useCallback(() => setOverlay((current) => current === 'donate' ? current : null), []);
   const { mobile, overlayTools, wide } = useWorkspaceViewport(closeMobileMenu);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const [importFiles, setImportFiles] = useState<File[] | null | undefined>();
-  const [librarySearch, setSearch] = useState(() => getLibraryViewState().searchQuery);
+  const [importRequest, setImportRequest] = useState<{ files: File[] | null; shelfId?: string }>();
+  const [search, setSearch] = useState(() => ({ shelfId: getPathShelfId(pathname), query: getLibraryViewState(getPathShelfId(pathname)).searchQuery }));
   const [seriesSearch, setSeriesSearchState] = useState(() => readSeriesBrowserState().query);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolsClosing, setToolsClosing] = useState(false);
   const [toolsActiveFilters, setToolsActiveFiltersState] = useState(false);
+  const [toolsHasSelectedBooks, setToolsHasSelectedBooks] = useState(false);
   const [inlineToolsHost, setInlineToolsHost] = useState<HTMLElement | null>(null);
   const [drawerToolsHost, setDrawerToolsHost] = useState<HTMLElement | null>(null);
   const seriesCreateHandlerRef = useRef<(() => void) | null>(null);
@@ -87,7 +90,10 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   const toolsToggleRef = useRef<HTMLButtonElement>(null);
   const donateRef = useRef<HTMLButtonElement>(null);
 
-  const isLibrary = pathname === '/' || pathname === WELCOME_PATH;
+  const shelfId = getPathShelfId(pathname);
+  const isLibrary = pathname === '/' || pathname === WELCOME_PATH || shelfId !== undefined;
+  const librarySearch = search.shelfId === shelfId ? search.query : getLibraryViewState(shelfId).searchQuery;
+  const { shelves, shelvesLoading, shelvesError, refreshShelves } = useShelves(isLibrary);
   const isSeriesBrowser = pathname === '/series';
   const isPrivate = pathname === '/private-mode';
   const hasTools = isLibrary || isSeriesBrowser;
@@ -130,9 +136,9 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   }, [hasTools]);
 
   const setLibrarySearch = useCallback((query: string) => {
-    setSearch(query);
-    saveLibraryViewState({ searchQuery: query, scrollY: 0, lastOpenedBookId: null });
-  }, []);
+    setSearch({ shelfId, query });
+    saveLibraryViewState({ searchQuery: query, scrollY: 0, lastOpenedBookId: null }, shelfId);
+  }, [shelfId]);
 
   const setSeriesSearch = useCallback((query: string) => {
     setSeriesSearchState(query);
@@ -145,10 +151,10 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
       saveLibraryViewState({
         scrollY: Math.max(0, window.scrollY, document.scrollingElement?.scrollTop ?? 0),
         lastOpenedBookId: id,
-      });
+      }, shelfId);
     }
-    navigate(`/read/${id}`, { state: isLibrary ? undefined : getAppNavigationState(pathname) });
-  }, [isLibrary, navigate, pathname]);
+    navigate(`/read/${id}`, { state: shelfId ? { fromShelf: shelfId } : isLibrary ? undefined : getAppNavigationState(pathname) });
+  }, [isLibrary, navigate, pathname, shelfId]);
 
   const clearToolsCloseTimer = useCallback(() => {
     if (toolsCloseTimerRef.current !== null) {
@@ -159,7 +165,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
 
   useEffect(() => clearToolsCloseTimer, [clearToolsCloseTimer]);
 
-  const openImport = useCallback(() => setImportFiles(null), []);
+  const openImport = useCallback(() => setImportRequest({ files: null, shelfId }), [shelfId]);
   const setToolsVisibility = useCallback((nextOpen: boolean, options?: { restoreFocus?: boolean }) => {
     clearToolsCloseTimer();
     if (nextOpen) {
@@ -182,6 +188,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
       toolsToggleRef.current?.focus();
     }
   }, [clearToolsCloseTimer, hasTools, overlayTools]);
+  const openTools = useCallback(() => setToolsVisibility(true), [setToolsVisibility]);
   const closeTools = useCallback((options?: { restoreFocus?: boolean }) => {
     setToolsVisibility(false, options);
   }, [setToolsVisibility]);
@@ -249,6 +256,10 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
 
   const workspaceContext = useMemo<WorkspaceContext>(() => ({
     library,
+    shelves,
+    shelvesLoading,
+    shelvesError,
+    refreshShelves,
     librarySearch,
     setLibrarySearch,
     seriesSearch,
@@ -257,11 +268,17 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
     openBook,
     toolsHost,
     toolsOpen: hasTools && (toolsOpen || effectiveToolsClosing),
+    openTools,
     closeTools,
     setToolsActiveFilters,
+    setToolsHasSelectedBooks,
     registerSeriesCreate,
   }), [
     library,
+    shelves,
+    shelvesLoading,
+    shelvesError,
+    refreshShelves,
     librarySearch,
     setLibrarySearch,
     seriesSearch,
@@ -272,6 +289,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
     hasTools,
     toolsOpen,
     effectiveToolsClosing,
+    openTools,
     closeTools,
     setToolsActiveFilters,
     registerSeriesCreate,
@@ -349,7 +367,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
         inert={shellInert}
         aria-hidden={shellInert || undefined}
         onDragOver={(event) => {
-          if (!canImport || importFiles !== undefined || !isFileDrop(event)) return;
+          if (!canImport || importRequest || !isFileDrop(event)) return;
           event.preventDefault();
           setDraggingFiles(true);
         }}
@@ -358,9 +376,9 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
         }}
         onDrop={(event) => {
           setDraggingFiles(false);
-          if (!canImport || importFiles !== undefined || !isFileDrop(event)) return;
+          if (!canImport || importRequest || !isFileDrop(event)) return;
           event.preventDefault();
-          if (event.dataTransfer.files.length) setImportFiles(Array.from(event.dataTransfer.files));
+          if (event.dataTransfer.files.length) setImportRequest({ files: Array.from(event.dataTransfer.files), shelfId });
         }}
       >
         <MainPageHeader
@@ -380,6 +398,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
           toolsId={TOOLS_PANEL_ID}
           toolsToggleRef={toolsToggleRef}
           toolsHasActiveFilters={hasTools && toolsActiveFilters}
+          toolsHasSelectedBooks={isLibrary && toolsHasSelectedBooks}
           onToggleTools={hasTools ? () => setToolsVisibility(!toolsOpen) : undefined}
         />
 
@@ -469,12 +488,13 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
       {canImport && draggingFiles && <FileDropOverlay />}
       {canImport && (
         <ImportDialog
-          isOpen={importFiles !== undefined}
-          initialFiles={importFiles}
-          onClose={() => setImportFiles(undefined)}
+          isOpen={importRequest !== undefined}
+          initialFiles={importRequest?.files}
+          shelfId={importRequest?.shelfId}
+          onClose={() => setImportRequest(undefined)}
           onOpenExisting={openBook}
           onImportSuccess={async (book, openDirectly) => {
-            await library.refreshBooks();
+            await Promise.all([library.refreshBooks(), importRequest?.shelfId ? refreshShelves() : undefined]);
             if (openDirectly) openBook(book.id);
           }}
         />

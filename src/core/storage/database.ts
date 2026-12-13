@@ -6,9 +6,12 @@
 import { normalizeReaderTypography } from '../security/reader-typography';
 import type { TermsAcceptance } from '../../app/legal';
 import { appendSeriesBooks, BOOK_COMPLETION_THRESHOLD, normalizeSeries, reorderSeriesVolumes } from '../../features/series/series';
+import { bookEntryId } from '../../features/library/shelf-path';
+import { normalizeShelfName, validateShelfRecord } from './shelf-record';
 import type {
   Book,
   BookSeries,
+  BookShelf,
   BookContent,
   ReadingProgress,
   Bookmark,
@@ -25,7 +28,7 @@ import { isPlainObject, readOwn } from './record-validation';
 import { BROWSER_QUOTA_ERROR, isStorageQuotaError, libraryLimitError, normalizeStorageLimit } from './storage-limits';
 
 const DB_NAME = 'webxreader';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const SETTINGS_STORAGE_KEY = 'webxreader.preferences.v1';
 const TERMS_ACCEPTANCE_ID = 'terms-acceptance';
 
@@ -51,6 +54,7 @@ const STORES = {
   bookSettings: 'bookSettings',
   covers: 'covers',
   series: 'series',
+  shelves: 'shelves',
 } as const;
 
 type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -116,6 +120,10 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (oldVersion < 3) {
         request.transaction!.objectStore(STORES.books).createIndex('fileSize', 'fileSize');
+      }
+      if (oldVersion < 4) {
+        db.createObjectStore(STORES.shelves, { keyPath: 'id' })
+          .createIndex('bookId', 'bookIds', { multiEntry: true, unique: true });
       }
     };
   });
@@ -382,21 +390,37 @@ export async function saveBookBundle(
   content: StoredBookContent,
   coverData?: string,
   libraryLimit: number | null = null,
+  shelfId?: string,
 ): Promise<void> {
   const db = await getDb();
   const storeNames: StoreName[] = coverData
     ? [STORES.books, STORES.bookContent, STORES.covers]
     : [STORES.books, STORES.bookContent];
+  if (shelfId) storeNames.push(STORES.shelves);
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeNames, 'readwrite');
+    let missingShelf = false;
     const getError = writeWithinLibraryLimit(tx, book.fileSize, libraryLimit, () => {
       tx.objectStore(STORES.books).add(book);
       tx.objectStore(STORES.bookContent).add(content);
       if (coverData) tx.objectStore(STORES.covers).put({ bookId: book.id, data: coverData });
+      if (shelfId) {
+        const shelves = tx.objectStore(STORES.shelves);
+        const request = shelves.get(shelfId);
+        request.onsuccess = () => {
+          const shelf = request.result as BookShelf | undefined;
+          if (!shelf) {
+            missingShelf = true;
+            tx.abort();
+          } else {
+            shelves.put({ ...shelf, bookIds: [...shelf.bookIds, book.id] });
+          }
+        };
+      }
     });
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(getError());
+    tx.onabort = () => reject(missingShelf ? new Error('This shelf is no longer available.') : getError());
   });
 }
 
@@ -405,7 +429,7 @@ export async function deleteBooks(ids: string[]): Promise<void> {
   const db = await getDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(
-      [STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations, STORES.bookSettings, STORES.covers, STORES.series],
+      [STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations, STORES.bookSettings, STORES.covers, STORES.series, STORES.shelves],
       'readwrite'
     );
 
@@ -414,6 +438,15 @@ export async function deleteBooks(ids: string[]): Promise<void> {
     const annotationStore = tx.objectStore(STORES.annotations);
     const annotationIndex = annotationStore.index('bookId');
     const deletedIds = new Set(ids);
+    const shelfRequest = tx.objectStore(STORES.shelves).openCursor();
+    shelfRequest.onsuccess = () => {
+      const cursor = shelfRequest.result;
+      if (!cursor) return;
+      const shelf = cursor.value as BookShelf;
+      const bookIds = shelf.bookIds.filter((id) => !deletedIds.has(id));
+      if (bookIds.length !== shelf.bookIds.length) cursor.update({ ...shelf, bookIds });
+      cursor.continue();
+    };
     const seriesRequest = tx.objectStore(STORES.series).openCursor();
     seriesRequest.onsuccess = () => {
       const cursor = seriesRequest.result;
@@ -460,6 +493,115 @@ export async function deleteBooks(ids: string[]): Promise<void> {
 
 export async function deleteBook(id: string): Promise<void> {
   return deleteBooks([id]);
+}
+
+export function listShelves(): Promise<BookShelf[]> {
+  return getAllFromStore<BookShelf>(STORES.shelves);
+}
+
+function writeShelfMembership(target: BookShelf | string, bookIds: readonly string[], approvedMoves: ReadonlyMap<string, string>) {
+  return getDb().then((db) => new Promise<BookShelf>((resolve, reject) => {
+    const tx = db.transaction([STORES.books, STORES.shelves], 'readwrite');
+    const store = tx.objectStore(STORES.shelves);
+    const books = tx.objectStore(STORES.books).getAllKeys();
+    const request = store.getAll();
+    let saved: BookShelf;
+    let reason = '';
+    request.onsuccess = () => {
+      const shelves = request.result as BookShelf[];
+      const destination = typeof target === 'string' ? shelves.find(({ id }) => id === target) : target;
+      if (!destination) {
+        reason = 'This shelf is no longer available.';
+        tx.abort();
+        return;
+      }
+      const available = new Set(books.result);
+      const incoming = new Set(bookIds.filter((id) => available.has(id)));
+      for (const shelf of shelves) {
+        if (shelf.id === destination.id) continue;
+        const keep = shelf.bookIds.filter((id) => !incoming.has(id));
+        if (keep.length === shelf.bookIds.length) continue;
+        if (shelf.bookIds.some((id) => incoming.has(id) && approvedMoves.get(id) !== shelf.id)) {
+          reason = 'Shelf membership changed. Close the dialog and review the current locations before moving books.';
+          tx.abort();
+          return;
+        }
+        store.put({ ...shelf, bookIds: keep });
+      }
+      const members = [...new Set([...destination.bookIds, ...incoming])];
+      saved = { ...destination, bookIds: members };
+      if (typeof target !== 'string') store.add(saved);
+      else if (members.length !== destination.bookIds.length) store.put(saved);
+    };
+    tx.oncomplete = () => resolve(saved);
+    tx.onabort = () => reject(new Error(reason || tx.error?.message || 'Could not save shelf membership.'));
+  }));
+}
+
+export function createShelf(name: string, bookIds: readonly string[] = [], approvedMoves: ReadonlyMap<string, string> = new Map()) {
+  return writeShelfMembership({ id: crypto.randomUUID(), name: normalizeShelfName(name), createdAt: Date.now(),
+    bookIds: [], sortField: 'custom', sortDirection: 'asc' }, bookIds, approvedMoves);
+}
+
+export function moveBooksToShelf(shelfId: string, bookIds: readonly string[], approvedMoves: ReadonlyMap<string, string> = new Map()) {
+  return writeShelfMembership(shelfId, bookIds, approvedMoves);
+}
+
+async function changeShelf(id: string, change: (shelf: BookShelf) => BookShelf) {
+  const db = await getDb();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORES.shelves, 'readwrite');
+    const store = tx.objectStore(STORES.shelves);
+    const request = store.get(id);
+    let failure: unknown;
+    request.onsuccess = () => {
+      try {
+        const shelf = request.result as BookShelf | undefined;
+        if (!shelf) throw new Error('This shelf is no longer available.');
+        const next = change(shelf);
+        if (next !== shelf) store.put(next);
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('Could not update the shelf.'));
+  });
+}
+
+export function renameShelf(id: string, name: string) {
+  return changeShelf(id, (shelf) => {
+    const normalized = normalizeShelfName(name);
+    return shelf.name === normalized ? shelf : { ...shelf, name: normalized };
+  });
+}
+
+export function sortShelf(id: string, field: BookShelf['sortField'], direction: BookShelf['sortDirection']) {
+  return changeShelf(id, (shelf) => shelf.sortField === field && shelf.sortDirection === direction
+    ? shelf : { ...shelf, sortField: field, sortDirection: direction });
+}
+
+export function reorderShelf(id: string, order: readonly string[]) {
+  return changeShelf(id, (shelf) => {
+    const members = new Set(shelf.bookIds);
+    const visible = new Set(order.filter((bookId) => members.has(bookId)));
+    const reordered = visible.values();
+    const bookIds = shelf.bookIds.map((bookId) => visible.has(bookId) ? reordered.next().value! : bookId);
+    return { ...shelf, bookIds, sortField: 'custom' };
+  });
+}
+
+export function removeBooksFromShelf(id: string, bookIds: readonly string[]) {
+  const removed = new Set(bookIds);
+  return changeShelf(id, (shelf) => {
+    const keep = shelf.bookIds.filter((bookId) => !removed.has(bookId));
+    return keep.length === shelf.bookIds.length ? shelf : { ...shelf, bookIds: keep };
+  });
+}
+
+export async function dissolveShelf(id: string) {
+  await withTransaction(STORES.shelves, 'readwrite', (store) => store.delete(id));
 }
 
 export async function findBookByHash(contentHash: string): Promise<Book | undefined> {
@@ -773,7 +915,8 @@ function validateExportChild(validation: BackupValidation, key: string, value: u
   const valid = key === 'progress' ? validation.validateRestoredProgress(value)
     : key === 'bookmarks' ? validation.validateRestoredBookmark(value)
       : key === 'annotations' ? validation.validateRestoredAnnotation(value)
-        : key === 'bookSettings' ? validation.validateRestoredBookSettings(value) : true;
+        : key === 'bookSettings' ? validation.validateRestoredBookSettings(value)
+          : key === 'shelves' ? validateShelfRecord(value, BACKUP_LIMITS.maxBooks) : true;
   if (!valid) throw new Error('Stored reading data cannot be backed up safely.');
 }
 
@@ -787,6 +930,7 @@ function classifyExport(validation: BackupValidation, backup: BackupData): void 
     return book as Book;
   });
   if (omitted.length) backup.omittedTableOfContents = omitted;
+  for (const shelf of backup.shelves ?? []) validateExportChild(validation, 'shelves', shelf);
   const chapterState = { count: 0, maxTotal: BACKUP_LIMITS.maxTotalChapters };
   for (const content of backup.contents ?? []) validation.validateExportContentStructure(content, chapterState);
   for (const [key, records] of [
@@ -828,7 +972,7 @@ export async function exportBackup(): Promise<BackupData> {
   
   return new Promise((resolve, reject) => {
     const tx = db.transaction(
-      [STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations, STORES.bookSettings, STORES.series],
+      [STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations, STORES.bookSettings, STORES.series, STORES.shelves],
       'readonly'
     );
 
@@ -846,6 +990,7 @@ export async function exportBackup(): Promise<BackupData> {
       { store: STORES.annotations, key: 'annotations' as const },
       { store: STORES.bookSettings, key: 'bookSettings' as const },
       { store: STORES.series, key: 'series' as const },
+      { store: STORES.shelves, key: 'shelves' as const },
     ];
 
     let completed = 0;
@@ -910,7 +1055,7 @@ export async function exportBackupStream(
       const stores = [
         [STORES.books, 'books'], [STORES.progress, 'progress'],
         [STORES.bookmarks, 'bookmarks'], [STORES.annotations, 'annotations'],
-        [STORES.bookSettings, 'bookSettings'], [STORES.bookContent, 'contents'], [STORES.series, 'series'],
+        [STORES.bookSettings, 'bookSettings'], [STORES.bookContent, 'contents'], [STORES.series, 'series'], [STORES.shelves, 'shelves'],
       ] as const;
       const tx = db.transaction(stores.map(([name]) => name), 'readonly');
       let emittedBytes = 0;
@@ -923,6 +1068,7 @@ export async function exportBackupStream(
         bookmarks: BACKUP_LIMITS.maxBookmarks, annotations: BACKUP_LIMITS.maxAnnotations,
         bookSettings: BACKUP_LIMITS.maxBookSettings, contents: BACKUP_LIMITS.maxContents,
         series: BACKUP_LIMITS.maxSeries,
+        shelves: BACKUP_LIMITS.maxShelves,
       };
       let failed = false;
       const emit = (value: string) => {
@@ -1034,6 +1180,7 @@ export interface BackupRestoreResult {
   bookmarksRestored: number;
   annotationsRestored: number;
   seriesRestored: number;
+  shelvesRestored: number;
   duplicateBooks: number;
   missingContent: number;
   metadataOnlyBooks: number;
@@ -1059,7 +1206,7 @@ export async function restoreBackup(backup: BackupData): Promise<BackupRestoreRe
 
   const errors: string[] = [];
   const result: BackupRestoreResult = {
-    booksRestored: 0, bookmarksRestored: 0, annotationsRestored: 0, seriesRestored: 0,
+    booksRestored: 0, bookmarksRestored: 0, annotationsRestored: 0, seriesRestored: 0, shelvesRestored: 0,
     duplicateBooks: 0, missingContent: 0, metadataOnlyBooks: 0, duplicateRecords: 0, conflictingRecords: 0, orphanedRecords: 0,
     invalidRecords: 0, invalidOptionalMetadata: 0,
     preferencesRestored: false, preferencesFailed: false, errors,
@@ -1216,6 +1363,7 @@ export async function restoreBackup(backup: BackupData): Promise<BackupRestoreRe
         STORES.annotations,
         STORES.bookSettings,
         STORES.series,
+        STORES.shelves,
       ],
       'readwrite',
     );
@@ -1243,10 +1391,16 @@ export async function restoreBackup(backup: BackupData): Promise<BackupRestoreRe
         tx.objectStore(STORES.bookSettings).put(bookSetting);
       }
       if (validBackup.series?.length) restoreSeriesRecords(tx, validBackup.series, bookIdRemap, result);
+      if (validBackup.shelves?.length) restoreShelfRecords(tx, validBackup.shelves, bookIdRemap, result);
     });
     tx.oncomplete = () => {
       result.booksRestored = booksToRestore.length;
       if (normalizedSettings) {
+        normalizedSettings.customBookOrder = normalizedSettings.customBookOrder?.map((id) => bookIdRemap.get(id) ?? id);
+        normalizedSettings.customLibraryOrder = normalizedSettings.customLibraryOrder?.map((key) => {
+          const remapped = key.startsWith('book:') && bookIdRemap.get(key.slice(5));
+          return remapped ? bookEntryId(remapped) : key;
+        });
         saveSettings(normalizedSettings)
           .then(() => { result.preferencesRestored = true; resolve(result); })
           .catch(() => {
@@ -1284,6 +1438,44 @@ function addNonConflictingRecord(
     store.add(record);
     if (kind === 'bookmark') result.bookmarksRestored++;
     else result.annotationsRestored++;
+  };
+}
+
+function restoreShelfRecords(tx: IDBTransaction, candidates: BookShelf[], remap: Map<string, string>, result: BackupRestoreResult) {
+  const store = tx.objectStore(STORES.shelves);
+  const books = tx.objectStore(STORES.books).getAllKeys();
+  const request = store.getAll();
+  request.onsuccess = () => {
+    const existing = request.result as BookShelf[];
+    const ids = new Set(existing.map(({ id }) => id));
+    const occupied = new Set(existing.flatMap(({ bookIds }) => bookIds));
+    const available = new Set(books.result);
+    for (const candidate of candidates) {
+      const shelf = validateShelfRecord(candidate, BACKUP_LIMITS.maxBooks);
+      if (!shelf) {
+        result.invalidRecords++;
+        result.errors.push('Skipped an invalid shelf record.');
+        continue;
+      }
+      if (ids.has(shelf.id)) {
+        result.conflictingRecords++;
+        result.errors.push('Skipped a conflicting shelf identifier.');
+        continue;
+      }
+      const bookIds: string[] = [];
+      for (const originalId of shelf.bookIds) {
+        const bookId = remap.get(originalId) ?? originalId;
+        if (!available.has(bookId)) result.orphanedRecords++;
+        else if (occupied.has(bookId)) result.conflictingRecords++;
+        else {
+          bookIds.push(bookId);
+          occupied.add(bookId);
+        }
+      }
+      store.add({ ...shelf, bookIds });
+      ids.add(shelf.id);
+      result.shelvesRestored++;
+    }
   };
 }
 
@@ -1374,6 +1566,7 @@ export async function clearDatabase(): Promise<void> {
       STORES.bookSettings,
       STORES.covers,
       STORES.series,
+      STORES.shelves,
     ].filter((name) => db.objectStoreNames.contains(name));
     const tx = db.transaction(storeNames, 'readwrite');
     for (const name of storeNames) {
