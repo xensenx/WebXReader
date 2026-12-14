@@ -119,7 +119,9 @@
   :global([data-drag-active='true']) .card:not(.cardDragging):hover .cardSurface,
   :global([data-drag-active='true']) .card:not(.cardDragging):active .cardSurface,
   .cardGroupingPending .cardSurface,
-  .cardGroupingTarget .cardSurface {
+  :global([data-drag-active='true']) .cardGroupingPending:hover .cardSurface,
+  .cardGroupingTarget .cardSurface,
+  :global([data-drag-active='true']) .cardGroupingTarget:hover .cardSurface {
     transform: none;
   }
 }

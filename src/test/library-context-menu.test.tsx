@@ -857,6 +857,11 @@ describe('Library marquee and modifier selection', () => {
     expect(card()).not.toHaveClass(cardStyles.cardSelected);
     fireEvent.click(action);
     expect(item('Edit Details')).toBeInTheDocument();
+    expect(screen.getByRole('menu', { name: 'Actions for Alpha' }).contains(document.activeElement)).toBe(true);
+    act(() => { main.focus(); });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.click(action);
+    expect(item('Edit Details')).toBeInTheDocument();
     expect(fireEvent.pointerDown(main, pointer(30, 40))).toBe(true);
     fireEvent.mouseDown(main);
     expect(screen.queryByRole('menu')).toBeNull();

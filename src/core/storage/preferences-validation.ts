@@ -199,7 +199,7 @@ export function normalizeSafeUserSettings(input: unknown): UserSettings {
     librarySortField,
     librarySortDirection,
     customBookOrder,
-    ...(mixedOrder.size ? { customLibraryOrder: [...mixedOrder] } : {}),
+    customLibraryOrder: mixedOrder.size ? [...mixedOrder] : undefined,
     autoDetectChapters:
       typeof readOwn(raw, 'autoDetectChapters') === 'boolean'
         ? Boolean(readOwn(raw, 'autoDetectChapters'))

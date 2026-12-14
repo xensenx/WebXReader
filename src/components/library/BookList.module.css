@@ -512,7 +512,9 @@
   :global([data-drag-active='true']) .row:not(.rowDragging) .rowSurface,
   :global([data-drag-active='true']) .row:not(.rowDragging):hover .rowSurface,
   .rowGroupingPending .rowSurface,
-  .rowGroupingTarget .rowSurface {
+  :global([data-drag-active='true']) .rowGroupingPending:hover .rowSurface,
+  .rowGroupingTarget .rowSurface,
+  :global([data-drag-active='true']) .rowGroupingTarget:hover .rowSurface {
     transform: none;
   }
 }

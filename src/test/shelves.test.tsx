@@ -262,6 +262,8 @@ describe('Shelf storage', () => {
     const restored = await restoreBackup({ ...backup, settings: { ...DEFAULT_SETTINGS, customBookOrder: ['a'] } });
     expect(restored.preferencesRestored).toBe(true);
     const preferences = await getSettings();
+    expect(Object.prototype.hasOwnProperty.call(preferences, 'customLibraryOrder')).toBe(true);
+    expect({ ...DEFAULT_SETTINGS, customLibraryOrder: [bookEntryId('a')], ...preferences }.customLibraryOrder).toBeUndefined();
     expect(preferences?.customLibraryOrder).toBeUndefined();
     expect(preferences?.customBookOrder).toEqual(['a']);
   });
@@ -592,5 +594,28 @@ describe('Shelves in the library', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Deselect all' }));
     expect(screen.getByRole('button', { name: 'Alpha by Writer' })).toBeInTheDocument();
     expect(shelf.id).toBeTruthy();
+  });
+
+  it('preserves shelf return context when navigating to the next volume in a series', async () => {
+    await saveBookBundle(book('a', 'Volume 1', { readingStatus: 'completed' }), { bookId: 'a', format: 'txt', rawText: 'One' });
+    await saveBookBundle(book('b', 'Volume 2'), { bookId: 'b', format: 'txt', rawText: 'Two' });
+    await saveProgress({ bookId: 'a', chapterId: 'chapter', chapterProgress: 0.98, overallProgress: 0.98,
+      scrollPosition: 0, pageIndex: 0, readingMode: 'scroll', lastUpdatedAt: 1 });
+    await saveSeries({
+      id: 'series-1',
+      title: 'Chronicles',
+      bookIds: ['a', 'b'],
+      createdAt: 1,
+    });
+    const shelf = await createShelf('Reading Shelf', ['a']);
+
+    renderLibrary(getShelfPath(shelf.id));
+    fireEvent.click(await screen.findByRole('button', { name: 'Volume 1 by Writer' }));
+    const openNext = await screen.findByRole('link', { name: /Open next/i });
+    fireEvent.click(openNext);
+
+    const returnBtn = await screen.findByRole('button', { name: 'Return to shelf' });
+    fireEvent.click(returnBtn);
+    expect(await screen.findByRole('heading', { name: 'Reading Shelf' })).toBeInTheDocument();
   });
 });

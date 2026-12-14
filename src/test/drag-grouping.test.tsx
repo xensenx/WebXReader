@@ -20,12 +20,14 @@ import {
   clearDatabase,
   clearSettings,
   createShelf,
+  dissolveShelf,
   getBook,
   getProgress,
   getSettings,
   groupBooksIntoShelf,
   listBookmarks,
   listShelves,
+  moveBooksToShelf,
   saveBookmark,
   saveProgress,
   saveSettings,
@@ -513,6 +515,105 @@ describe('Drag-to-group and Shelf placement in LibraryView', () => {
     }
     expect(await listShelves()).toEqual([]);
     expect((await getSettings())?.customLibraryOrder).toEqual([bookEntryId('a'), bookEntryId('b')]);
+  });
+
+  it('preserves later membership changes and clears recovery if a pending shelf is dissolved before Retry', async () => {
+    await addBook(book('a', 'Alpha'));
+    await addBook(book('b', 'Beta'));
+    await addBook(book('c', 'Charlie'));
+    await saveSettings({
+      ...DEFAULT_SETTINGS,
+      libraryLayout: 'list',
+      librarySortField: 'custom',
+      librarySortDirection: 'asc',
+      customLibraryOrder: [bookEntryId('a'), bookEntryId('b'), bookEntryId('c')],
+    });
+
+    renderLibrary();
+    const alpha = await screen.findByRole('button', { name: 'Alpha by Writer' });
+    const beta = screen.getByRole('button', { name: 'Beta by Writer' });
+    const feed = screen.getByRole('feed');
+    mockLayoutBoxes(feed, {
+      [bookEntryId('a')]: new DOMRect(20, 20, 600, 120),
+      [bookEntryId('b')]: new DOMRect(20, 150, 600, 120),
+      [bookEntryId('c')]: new DOMRect(20, 280, 600, 120),
+    });
+
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('Quota exceeded');
+    });
+    const failedDelete = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementationOnce(() => {
+      throw new Error('Shelf write failed');
+    });
+
+    vi.useFakeTimers();
+    fireEvent.pointerDown(alpha, pointer(200, 80));
+    fireEvent.pointerMove(alpha, pointer(200, 210));
+    act(() => { vi.advanceTimersByTime(GROUPING_HOVER_DELAY_MS); });
+    expect(beta).toHaveAttribute('data-grouping-target', 'true');
+    vi.useRealTimers();
+    fireEvent.pointerUp(alpha, pointer(200, 210));
+
+    expect(await screen.findByText(/book membership may still be changed/i)).toBeInTheDocument();
+    failedDelete.mockRestore();
+
+    const [created] = await listShelves();
+    await moveBooksToShelf(created.id, ['c']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry undoing shelf change' }));
+    await waitFor(() => expect(screen.queryByText(/book membership may still be changed/i)).toBeNull());
+    expect(await listShelves()).toContainEqual(expect.objectContaining({
+      id: created.id,
+      bookIds: ['b', 'a', 'c'],
+    }));
+  });
+
+  it('clears add-to-shelf recovery when the destination shelf was already dissolved', async () => {
+    await addBook(book('a', 'Alpha'));
+    await addBook(book('b', 'Beta'));
+    const target = await createShelf('Reading', ['b']);
+    await saveSettings({
+      ...DEFAULT_SETTINGS,
+      libraryLayout: 'list',
+      librarySortField: 'custom',
+      librarySortDirection: 'asc',
+      customLibraryOrder: [bookEntryId('a'), shelfEntryId(target.id)],
+    });
+
+    renderLibrary();
+    const alpha = await screen.findByRole('button', { name: 'Alpha by Writer' });
+    const shelfBtn = await screen.findByRole('button', { name: 'Open shelf Reading, 1 book' });
+    const feed = screen.getByRole('feed');
+    mockLayoutBoxes(feed, {
+      [bookEntryId('a')]: new DOMRect(20, 20, 600, 120),
+      [shelfEntryId(target.id)]: new DOMRect(20, 150, 600, 120),
+    });
+
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('Quota exceeded');
+    });
+    let shelfPuts = 0;
+    const realPut = IDBObjectStore.prototype.put;
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === 'shelves' && ++shelfPuts === 2) throw new Error('Rollback write failed');
+      return realPut.apply(this, args);
+    });
+
+    vi.useFakeTimers();
+    fireEvent.pointerDown(alpha, pointer(200, 80));
+    fireEvent.pointerMove(alpha, pointer(200, 210));
+    act(() => { vi.advanceTimersByTime(GROUPING_HOVER_DELAY_MS); });
+    expect(shelfBtn).toHaveAttribute('data-grouping-target', 'true');
+    vi.useRealTimers();
+    fireEvent.pointerUp(alpha, pointer(200, 210));
+
+    expect(await screen.findByText(/book membership may still be changed/i)).toBeInTheDocument();
+    putSpy.mockRestore();
+
+    await dissolveShelf(target.id);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry undoing shelf change' }));
+    await waitFor(() => expect(screen.queryByText(/book membership may still be changed/i)).toBeNull());
+    expect(await listShelves()).toEqual([]);
   });
 
   it('holds targets stationary during diagonal, upward, and downward entry, while preserving edge dwell and flick reorders', async () => {

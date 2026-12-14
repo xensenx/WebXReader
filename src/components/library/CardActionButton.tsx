@@ -19,17 +19,19 @@ export function CardActionButton({ label, getEntries, buttonClassName, dropdownC
   useLayoutEffect(() => {
     if (!host) return;
     const dismiss = () => setHost(null);
-    const closeOutside = (event: MouseEvent) => {
+    const closeOutside = (event: Event) => {
       const target = event.target as Node;
       if (!menuRef.current?.contains(target) && !buttonRef.current?.contains(target)) dismiss();
     };
     const release = claimMenu(dismiss);
     if (menuRef.current) focusFirst(menuRef.current);
     document.addEventListener('mousedown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
     document.addEventListener('contextmenu', dismiss);
     return () => {
       release();
       document.removeEventListener('mousedown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
       document.removeEventListener('contextmenu', dismiss);
     };
   }, [host]);

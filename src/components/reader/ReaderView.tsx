@@ -1008,7 +1008,7 @@ export function ReaderView() {
       {nextVolume && (
         <aside className={styles.nextVolume} aria-label="Next in series">
           <span className={styles.nextVolumeDetails}><small>Next in series</small><strong>{nextVolume.title}</strong></span>
-          <Link className={styles.nextVolumeLink} to={`/read/${nextVolume.id}`} state={{ fromSeries }} onClick={flush}>
+          <Link className={styles.nextVolumeLink} to={`/read/${nextVolume.id}`} state={{ fromSeries, fromShelf }} onClick={flush}>
             Open next <ArrowRight size={15} aria-hidden="true" />
           </Link>
           <Button size="sm" variant="ghost" type="button" icon={<X size={16} />} aria-label="Dismiss next book"

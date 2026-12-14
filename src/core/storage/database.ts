@@ -674,6 +674,72 @@ export function removeBooksFromShelf(id: string, bookIds: readonly string[]) {
   });
 }
 
+export async function removeBooksFromShelfIfPresent(id: string, bookIds: readonly string[]): Promise<'reverted' | 'absent'> {
+  const removed = new Set(bookIds);
+  const db = await getDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.shelves, 'readwrite');
+    const store = tx.objectStore(STORES.shelves);
+    const request = store.get(id);
+    let status: 'reverted' | 'absent' = 'absent';
+    let failure: unknown;
+    request.onsuccess = () => {
+      try {
+        const shelf = request.result as BookShelf | undefined;
+        if (!shelf) {
+          status = 'absent';
+          return;
+        }
+        const keep = shelf.bookIds.filter((bookId) => !removed.has(bookId));
+        if (keep.length !== shelf.bookIds.length) store.put({ ...shelf, bookIds: keep });
+        status = 'reverted';
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    };
+    tx.oncomplete = () => resolve(status);
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('Could not update the shelf.'));
+  });
+}
+
+export async function revertCreatedShelf(
+  created: Pick<BookShelf, 'id' | 'name' | 'label' | 'bookIds'>,
+): Promise<'reverted' | 'absent' | 'changed'> {
+  const db = await getDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.shelves, 'readwrite');
+    const store = tx.objectStore(STORES.shelves);
+    const request = store.get(created.id);
+    let status: 'reverted' | 'absent' | 'changed' = 'absent';
+    let failure: unknown;
+    request.onsuccess = () => {
+      try {
+        const shelf = request.result as BookShelf | undefined;
+        if (!shelf) {
+          status = 'absent';
+          return;
+        }
+        const unchanged = shelf.name === created.name
+          && shelf.label === created.label
+          && shelf.bookIds.length === created.bookIds.length
+          && shelf.bookIds.every((id, index) => id === created.bookIds[index]);
+        if (!unchanged) {
+          status = 'changed';
+          return;
+        }
+        store.delete(created.id);
+        status = 'reverted';
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    };
+    tx.oncomplete = () => resolve(status);
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('Could not undo the shelf.'));
+  });
+}
+
 export async function dissolveShelf(id: string) {
   await withTransaction(STORES.shelves, 'readwrite', (store) => store.delete(id));
 }

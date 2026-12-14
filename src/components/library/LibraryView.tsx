@@ -41,11 +41,11 @@ import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { normalizeLibraryName } from '../../features/library/library-name';
 import {
   addBookToShelfFromRoot,
-  dissolveShelf,
   groupBooksIntoShelf,
   patchBook,
-  removeBooksFromShelf,
+  removeBooksFromShelfIfPresent,
   reorderShelf,
+  revertCreatedShelf,
   sortShelf,
   updateBookAndCover,
 } from '../../core/storage/database';
@@ -53,6 +53,7 @@ import type { LibraryBook } from '../../hooks/useBooks';
 import { downloadOriginalBook } from '../../features/export/backup-service';
 import type {
   Book,
+  BookShelf,
   SortField,
 } from '../../types/book';
 
@@ -145,7 +146,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
   const [shelfDialog, setShelfDialog] = useState<ShelfDialogRequest | null>(null);
   const shelfDialogReturnFocus = useRef<HTMLElement | null>(null);
   const [shelfError, setShelfError] = useState('');
-  const [groupingRecovery, setGroupingRecovery] = useState<{ retry: () => Promise<unknown> } | null>(null);
+  const [groupingRecovery, setGroupingRecovery] = useState<{ retry: () => Promise<'reverted' | 'absent' | 'changed'> } | null>(null);
   const [recoveringGrouping, setRecoveringGrouping] = useState(false);
   const cancelMarqueeRef = useRef<(() => void) | null>(null);
   const openShelfDialog = useCallback((request: ShelfDialogRequest) => {
@@ -232,7 +233,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     const previousBookOrder = settings.customBookOrder;
     const visibleIds = entries.map((entry) => entry.id);
     const canonicalVisible = sortDirection === 'desc' ? [...visibleIds].reverse() : visibleIds;
-    let createdShelfId: string | null = null;
+    let createdShelf: BookShelf | null = null;
     let addedShelfId: string | null = null;
     let wroteOrder = false;
     try {
@@ -251,7 +252,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       } else {
         const targetBookId = targetEntryId.slice('book:'.length);
         const created = await groupBooksIntoShelf(targetBookId, sourceBookId);
-        createdShelfId = created.id;
+        createdShelf = created;
         const nextOrder = groupRootOrder(customOrder, canonicalVisible, sortField, targetEntryId, sourceEntryId, created.id);
         wroteOrder = true;
         await updateSettings({
@@ -261,10 +262,12 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       }
       await refreshShelves();
     } catch (error) {
-      const rollback = createdShelfId
-        ? { retry: dissolveShelf.bind(null, createdShelfId) }
-        : addedShelfId
-          ? { retry: removeBooksFromShelf.bind(null, addedShelfId, [sourceBookId]) }
+      const shelfToRevert = createdShelf;
+      const targetShelfId = addedShelfId;
+      const rollback = shelfToRevert
+        ? { retry: () => revertCreatedShelf(shelfToRevert) }
+        : targetShelfId
+          ? { retry: () => removeBooksFromShelfIfPresent(targetShelfId, [sourceBookId]) }
           : null;
       if (rollback) {
         try {
@@ -291,8 +294,9 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     groupingInFlightRef.current = true;
     setRecoveringGrouping(true);
     try {
-      await groupingRecovery.retry();
+      const outcome = await groupingRecovery.retry();
       setGroupingRecovery(null);
+      if (outcome === 'changed') setShelfError('This shelf was changed after grouping and was kept.');
     } catch {
       // Keep recovery available until the shelf write succeeds.
     } finally {
