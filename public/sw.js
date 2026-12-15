@@ -1,6 +1,6 @@
 // WebXReader Offline Application Shell Service Worker
 const CACHE_PREFIX = 'webxreader-';
-const CACHE_NAME = `${CACHE_PREFIX}shell-v10`;
+const CACHE_NAME = `${CACHE_PREFIX}shell-v11`;
 const CACHE_SIZE_HEADER = 'X-WebXReader-Cache-Bytes';
 const MAX_CACHE_ENTRY_BYTES = 5 * 1024 * 1024;
 const MAX_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -22,6 +22,7 @@ const SHELL_FILES = new Set([
   'icons.svg',
   'manifest.json',
   'webxreader.svg',
+  'webxreader-lock.svg',
   'fonts/rajdhani/Rajdhani-SemiBold.woff2',
   'covers/azw3-default-cover.svg',
   'covers/cb7-default-cover.svg',
@@ -176,7 +177,12 @@ async function discoverWorkspaceAssets() {
     // implementations out of the startup graph. Reader engines remain on demand.
     const deferredParsers = Object.keys(manifest).filter((key) =>
       /^src\/core\/parsing\/(?:[a-z0-9-]+-parser|epub-cover|html-encoding|zip-budget)\.ts$/.test(key));
-    const pending = [...deferredParsers, 'src/core/storage/backup-validation.ts', 'src/app/WorkspaceRoutes.tsx'];
+    const credentialWorkers = Object.keys(manifest).filter((key) =>
+      manifest[key]?.isWorkerEntry === true && manifest[key].src === 'src/core/crypto/argon2id.worker.ts');
+    const pending = [
+      ...deferredParsers, ...credentialWorkers, 'src/core/storage/backup-validation.ts', 'src/app/WorkspaceRoutes.tsx',
+      'src/components/private-mode/PrivateModePage.tsx', 'src/components/settings/PrivateModeSettings.tsx',
+    ];
     const visited = new Set();
     const assets = new Set();
     while (pending.length > 0) {

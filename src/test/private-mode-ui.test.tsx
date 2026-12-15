@@ -1,0 +1,313 @@
+import { webcrypto } from 'node:crypto';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { IDBFactory } from 'fake-indexeddb';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WorkspaceRoutes from '../app/WorkspaceRoutes';
+import { SettingsProvider } from '../app/providers/SettingsContext';
+import { openIndexedDbVault } from '../core/private-storage/indexeddb-vault';
+import { VaultSession } from '../core/private-storage/vault-session';
+import { RECOVERY_QUESTIONS } from '../features/private-mode/credentials';
+import { configurePrivateMode, unlockPrivateMode } from '../features/private-mode/vault-access';
+import { CredentialWorker } from './private-vault-test-worker';
+
+const PASSWORD = 'Ab 123';
+const NEW_PASSWORD = 'Longer password! 47';
+const ANSWERS = [
+  { questionId: 1, answer: 'Café' },
+  { questionId: 3, answer: 'My  first book!' },
+  { questionId: 5, answer: 'Straße' },
+] as const;
+
+class TestWorker extends CredentialWorker {
+  constructor() {
+    // The jsdom runner gives Vite's worker URL an HTTP origin. Run the same
+    // production worker entry directly in the Node worker bridge.
+    super(pathToFileURL(resolve('src/core/crypto/argon2id.worker.ts')));
+  }
+}
+
+function app(path = '/private-mode') {
+  return render(<MemoryRouter initialEntries={[path]}>
+    <SettingsProvider><WorkspaceRoutes /></SettingsProvider>
+  </MemoryRouter>);
+}
+
+const signal = () => new AbortController().signal;
+const setupButton = () => screen.getByRole('button', { name: 'Configure Private Mode' });
+const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const field = (name: string) => screen.getByLabelText(name, { exact: true });
+const waitPrompt = () => screen.findByRole('button', { name: 'Forgot password?' });
+
+async function beginSetup() {
+  const configure = await screen.findByRole('button', { name: 'Configure' });
+  fireEvent.click(configure);
+  fill('Password', PASSWORD);
+  fill('Confirm password', PASSWORD);
+  click('Continue');
+  for (const { questionId, answer } of ANSWERS) {
+    fireEvent.click(screen.getByRole('checkbox', { name: RECOVERY_QUESTIONS[questionId] }));
+    fill(`Answer for ${RECOVERY_QUESTIONS[questionId]}`, answer);
+  }
+}
+
+async function seed(title?: string) {
+  const connection = await configurePrivateMode(PASSWORD, ANSWERS, signal());
+  try {
+    const bytes = new TextEncoder().encode('encrypted document');
+    return title ? await connection.session.createDocument({
+      size: bytes.length, read: async (offset, length) => bytes.slice(offset, offset + length),
+    }, { title }) : undefined;
+  } finally {
+    connection.dispose();
+  }
+}
+
+async function readHeader() {
+  const storage = await openIndexedDbVault();
+  try {
+    return await storage.readHeader();
+  } finally {
+    storage.close();
+  }
+}
+
+function enterRecoveryAnswers(wrong = false) {
+  fill(RECOVERY_QUESTIONS[1], wrong ? 'Wrong answer' : ' CAFE\u0301 ');
+  fill(RECOVERY_QUESTIONS[3], 'my  FIRST BOOK!');
+  fill(RECOVERY_QUESTIONS[5], 'STRASSE');
+}
+
+describe('Private Mode routes and settings', () => {
+  let locksDescriptor: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('Worker', TestWorker);
+    // Node's worker structured clone and fake IndexedDB share the host typed
+    // array realm, just as these results share the document realm in a browser.
+    vi.stubGlobal('Uint8Array', Object.getPrototypeOf(Buffer.prototype).constructor);
+    locksDescriptor = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: async (_name: string, options: { signal: AbortSignal }, operation: () => Promise<unknown>) => {
+        options.signal.throwIfAborted();
+        return operation();
+      } },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    if (locksDescriptor) Object.defineProperty(navigator, 'locks', locksDescriptor);
+    else Reflect.deleteProperty(navigator, 'locks');
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the unconfigured route, validates both password fields and supports long or six-character passwords', async () => {
+    app();
+    expect(await screen.findByRole('heading', { name: 'Private Mode' })).toBeInTheDocument();
+    expect(await screen.findByText(/separate, encrypted library/i)).toBeInTheDocument();
+    expect(screen.getByRole('main').querySelector('img')).toHaveAttribute('src', '/webxreader-lock.svg');
+    click('Configure');
+    expect(field('Password')).toHaveFocus();
+    expect(field('Password')).toHaveAttribute('autocomplete', 'new-password');
+    fill('Password', 'abcde');
+    fill('Confirm password', 'abcde');
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    fill('Password', PASSWORD);
+    fill('Confirm password', 'ab 123');
+    expect(screen.getByText('Passwords do not match.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    click('Show password');
+    expect(field('Password')).toHaveAttribute('type', 'text');
+    click('Hide password');
+    expect(field('Password')).toHaveAttribute('type', 'password');
+    fill('Password', 'Longer passphrase '.repeat(16));
+    fill('Confirm password', 'Longer passphrase '.repeat(16));
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+    fill('Password', 'abcdef');
+    fill('Confirm password', 'abcdef');
+    click('Continue');
+    expect(screen.getByText('0 of 3 questions selected')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox').map((checkbox) => checkbox.parentElement?.textContent)).toEqual(Object.values(RECOVERY_QUESTIONS));
+    const question = (id: keyof typeof RECOVERY_QUESTIONS) => screen.getByRole('checkbox', { name: RECOVERY_QUESTIONS[id] });
+    for (const id of [1, 3, 5] as const) fireEvent.click(question(id));
+    expect(screen.getByText('3 of 3 questions selected')).toBeInTheDocument();
+    expect(question(2)).toBeDisabled();
+    expect(setupButton()).toBeDisabled();
+    const name = `Answer for ${RECOVERY_QUESTIONS[1]}`;
+    fill(name, 'temporary answer');
+    expect(field(name)).toHaveAttribute('autocomplete', 'off');
+    fireEvent.click(question(1));
+    expect(question(2)).toBeEnabled();
+    expect(screen.queryByLabelText(name, { exact: true })).not.toBeInTheDocument();
+    fireEvent.click(question(1));
+    expect(field(name)).toHaveValue('');
+  });
+
+  it('configures once, opens the placeholder, and unlocks a subsequent visit by Enter', async () => {
+    const first = app();
+    await beginSetup();
+    expect(screen.getByText(/clearing browser storage/i)).toBeInTheDocument();
+    click('Configure Private Mode');
+    expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
+    expect(await readHeader()).toMatchObject({ revision: 1, recovery: { questionIds: [1, 3, 5] } });
+    first.unmount();
+
+    app();
+    await waitPrompt();
+    expect(screen.queryByText(/separate, encrypted library/i)).not.toBeInTheDocument();
+    expect(field('Password')).toHaveAttribute('autocomplete', 'current-password');
+    expect(field('Password')).toHaveValue('');
+    fill('Password', 'incorrect');
+    click('Unlock');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Incorrect password');
+    expect(field('Password')).toHaveValue('');
+    const user = userEvent.setup();
+    fill('Password', PASSWORD);
+    await user.type(field('Password'), '{Enter}');
+    expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
+  }, 15000);
+
+  it('keeps the vault unconfigured on failure, prevents duplicate submissions and cancels in-flight setup', async () => {
+    app();
+    await beginSetup();
+    const initialize = vi.spyOn(VaultSession, 'initialize');
+    initialize.mockRejectedValueOnce(new DOMException('simulated', 'QuotaExceededError'));
+    click('Configure Private Mode');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Browser storage is full.');
+    expect(await readHeader()).toBeUndefined();
+
+    const post = vi.spyOn(TestWorker.prototype, 'postMessage').mockImplementationOnce(() => {});
+    const terminated = CredentialWorker.terminated;
+    const form = setupButton().closest('form')!;
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(initialize).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    click('Cancel');
+    expect(await screen.findByRole('button', { name: 'Configure' })).toBeInTheDocument();
+    expect(CredentialWorker.terminated).toBe(terminated + 1);
+    expect(await readHeader()).toBeUndefined();
+    click('Configure');
+    expect(field('Password')).toHaveValue('');
+    expect(field('Confirm password')).toHaveValue('');
+  });
+
+  it('shows only selected recovery questions and revokes temporary authorization on cancellation', async () => {
+    await seed();
+    const lock = vi.spyOn(VaultSession.prototype, 'lock');
+    app();
+    await waitPrompt();
+    click('Forgot password?');
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(RECOVERY_QUESTIONS[2], { exact: true })).not.toBeInTheDocument();
+    expect(field(RECOVERY_QUESTIONS[1])).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    enterRecoveryAnswers(true);
+    click('Continue');
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answers did not match');
+    expect(field(RECOVERY_QUESTIONS[1])).toHaveValue('');
+    expect((await readHeader())?.revision).toBe(1);
+
+    enterRecoveryAnswers();
+    click('Continue');
+    expect(await screen.findByLabelText('New password', { exact: true })).toHaveFocus();
+    fill('New password', 'unsaved password');
+    click('Cancel');
+    await waitPrompt();
+    expect(lock).toHaveBeenCalled();
+    expect((await readHeader())?.revision).toBe(1);
+    expect(field('Password')).toHaveValue('');
+    expect(screen.queryByDisplayValue('unsaved password')).not.toBeInTheDocument();
+  }, 15000);
+
+  it('replaces the password after recovery while preserving ciphertext and hiding metadata while locked', async () => {
+    const title = 'sensitive metadata that must never be rendered';
+    const id = (await seed(title))!;
+    const storage = await openIndexedDbVault();
+    try {
+      const before = (await storage.readHeader())!;
+      const record = await storage.readDocument(before, id, signal());
+      app();
+      await waitPrompt();
+      expect(screen.queryByText(title)).not.toBeInTheDocument();
+      click('Forgot password?');
+      enterRecoveryAnswers();
+      click('Continue');
+      await screen.findByLabelText('New password', { exact: true });
+      fill('New password', NEW_PASSWORD);
+      fill('Confirm password', NEW_PASSWORD);
+      click('Save password');
+      await waitPrompt();
+      expect(screen.getByRole('status')).toHaveTextContent('Password updated.');
+      const updated = (await storage.readHeader())!;
+      expect(updated.revision).toBe(2);
+      expect(updated.recovery).toEqual(before.recovery);
+      expect(updated.password).not.toEqual(before.password);
+      expect(await storage.readDocument(updated, id, signal())).toEqual(record);
+      await expect(unlockPrivateMode({ kind: 'password', password: PASSWORD }, signal())).rejects.toThrow();
+      const verified = await unlockPrivateMode({ kind: 'password', password: NEW_PASSWORD }, signal());
+      try {
+        expect(await verified.session.getDocumentInfo(id)).toMatchObject({ metadata: { title } });
+      } finally {
+        verified.dispose();
+      }
+      expect(screen.queryByText(title)).not.toBeInTheDocument();
+    } finally {
+      storage.close();
+    }
+  }, 15000);
+
+  it('reports configuration status in Settings and offers the existing route for setup', async () => {
+    app('/settings?section=private-mode');
+    expect(await screen.findByText('Private Mode is not configured.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Configure Private Mode' })).toHaveAttribute('href', '/private-mode');
+    expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+  });
+
+  it('changes passwords and recovery questions in ordinary Settings through authenticated dialogs', async () => {
+    await seed('hidden private title');
+    app('/settings?section=private-mode');
+    expect(await screen.findByText('Private Mode is configured on this device.')).toBeInTheDocument();
+    expect(screen.queryByText('hidden private title')).not.toBeInTheDocument();
+    click('Change password');
+    expect(within(screen.getByRole('dialog')).getByLabelText('Password', { exact: true })).toBeInTheDocument();
+    fill('Password', PASSWORD);
+    click('Unlock');
+    await screen.findByLabelText('New password', { exact: true });
+    fill('New password', NEW_PASSWORD);
+    fill('Confirm password', NEW_PASSWORD);
+    click('Save password');
+    expect(await screen.findByText('Private Mode password updated.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    click('Change recovery questions');
+    click('Use recovery questions');
+    enterRecoveryAnswers();
+    click('Continue');
+    await screen.findByRole('checkbox', { name: RECOVERY_QUESTIONS[1] });
+    fireEvent.click(screen.getByRole('checkbox', { name: RECOVERY_QUESTIONS[1] }));
+    fireEvent.click(screen.getByRole('checkbox', { name: RECOVERY_QUESTIONS[2] }));
+    fill(`Answer for ${RECOVERY_QUESTIONS[2]}`, 'A different book');
+    fill(`Answer for ${RECOVERY_QUESTIONS[3]}`, 'New first book');
+    fill(`Answer for ${RECOVERY_QUESTIONS[5]}`, 'New favorite');
+    click('Save recovery questions');
+    expect(await screen.findByText('Recovery questions updated.')).toBeInTheDocument();
+    expect(await readHeader()).toMatchObject({ revision: 3, recovery: { questionIds: [2, 3, 5] } });
+    const authorized = await unlockPrivateMode({ kind: 'recovery', answers: [
+      { questionId: 2, answer: 'A DIFFERENT BOOK' }, { questionId: 3, answer: 'new first book' }, { questionId: 5, answer: 'new favorite' },
+    ] }, signal());
+    authorized.dispose();
+    expect(screen.queryByText('hidden private title')).not.toBeInTheDocument();
+  }, 15000);
+});

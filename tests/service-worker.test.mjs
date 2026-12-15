@@ -116,7 +116,7 @@ test('hashed JS bundles reach the shell handler while development modules bypass
   assert.equal(handled.length, 2);
 });
 
-test('caches the workspace, import parsers and backup validation without prefetching optional reader engines', async () => {
+test('caches the workspace, import parsers, backup validation and Private Mode authentication', async () => {
   const sw = worker();
   sw.context.fetch = async (url) => {
     if (url === scope + 'index.html') return new Response('<script src="assets/index-Ab12_cd3.js"></script>');
@@ -133,13 +133,28 @@ test('caches the workspace, import parsers and backup validation without prefetc
       'src/formats/engines/EpubReader.tsx': { file: 'assets/EpubReader-0112ccab.js' },
       'src/core/parsing/epub-parser.ts': { file: 'assets/epub-parser-55caca21.js', imports: ['_common'] },
       'src/core/storage/backup-validation.ts': { file: 'assets/backup-validation-453ab981.js' },
+      'src/components/private-mode/PrivateModePage.tsx': {
+        file: 'assets/PrivateModePage-12345678.js', imports: ['_private-auth'],
+      },
+      'src/components/settings/PrivateModeSettings.tsx': {
+        file: 'assets/PrivateModeSettings-12345678.js', imports: ['_private-auth'],
+      },
+      '_private-auth': { file: 'assets/private-auth-12345678.js' },
+      '_credential-worker': {
+        src: 'src/core/crypto/argon2id.worker.ts', isWorkerEntry: true, file: 'assets/argon2id.worker-12345678.js',
+      },
+      '_pdf-worker': {
+        src: 'src/core/parsing/pdf.worker.ts', isWorkerEntry: true, file: 'assets/pdf.worker-12345678.js',
+      },
     });
   };
   const assets = Array.from(await sw.run('discoverShellAssets()'));
-  for (const path of ['webxreader.svg', 'assets/index-Ab12_cd3.js', 'assets/WorkspaceRoutes-077fdb13.js',
+  for (const path of ['webxreader.svg', 'webxreader-lock.svg', 'assets/index-Ab12_cd3.js', 'assets/WorkspaceRoutes-077fdb13.js',
     'assets/WorkspaceRoutes-2476acde.css', 'assets/common-45ab21ef.js',
-    'assets/epub-parser-55caca21.js', 'assets/backup-validation-453ab981.js']) assert.ok(assets.includes(scope + path));
-  assert.ok(!assets.some((url) => url.includes('EpubReader') || url.includes('outside.test')));
+    'assets/epub-parser-55caca21.js', 'assets/backup-validation-453ab981.js',
+    'assets/PrivateModePage-12345678.js', 'assets/PrivateModeSettings-12345678.js',
+    'assets/private-auth-12345678.js', 'assets/argon2id.worker-12345678.js']) assert.ok(assets.includes(scope + path));
+  assert.ok(!assets.some((url) => url.includes('EpubReader') || url.includes('pdf.worker') || url.includes('outside.test')));
 });
 
 test('serves a precached same-origin module when its request has an Origin header', async () => {

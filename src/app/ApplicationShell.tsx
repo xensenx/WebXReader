@@ -47,8 +47,6 @@ function getHeaderPageTitle(pathname: string): string | undefined {
       return 'About WebXReader';
     case '/stats':
       return 'Stats';
-    case '/private-mode':
-      return 'Private mode';
     default:
       return undefined;
   }
@@ -391,6 +389,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
             else void updateSettings({ sidebarExpanded: !expanded }).catch(() => {});
           }}
           pageTitle={pageTitle}
+          showBrand={!isPrivate}
           search={headerSearch}
           searchLabel={isSeriesBrowser ? 'Series' : 'Library'}
           actions={headerActions}

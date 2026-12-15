@@ -3,7 +3,7 @@
  * reading defaults, keyboard shortcuts, local storage & privacy, and backup/restoration.
  */
 
-import { useState, useEffect, useId, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useState, useEffect, useId, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -11,6 +11,7 @@ import {
   BookOpen,
   Keyboard,
   ShieldCheck,
+  LockKeyhole,
   Database,
   Download,
   Upload,
@@ -42,11 +43,14 @@ import { StorageSettings } from './StorageSettings';
 import { ThemePicker } from './ThemePicker';
 import styles from './SettingsView.module.css';
 
+const PrivateModeSettings = lazy(() => import('./PrivateModeSettings'));
+
 export type SettingsSectionId =
   | 'appearance'
   | 'reading-options'
   | 'keyboard-shortcuts'
   | 'storage-privacy'
+  | 'private-mode'
   | 'backup-restoration';
 
 export interface SettingsSectionItem {
@@ -80,6 +84,12 @@ export const SETTINGS_SECTIONS: SettingsSectionItem[] = [
     label: 'Local storage and privacy',
     icon: ShieldCheck,
     description: 'Browser quota, persistence status, and local data policy',
+  },
+  {
+    id: 'private-mode',
+    label: 'Private Mode',
+    icon: LockKeyhole,
+    description: 'Manage your private vault credentials',
   },
   {
     id: 'backup-restoration',
@@ -564,6 +574,9 @@ export function SettingsView() {
 
           {/* 4. Local storage and privacy */}
           {activeSection === 'storage-privacy' && <StorageSettings />}
+          {activeSection === 'private-mode' && (
+            <Suspense fallback={<p role="status">Opening Private Mode settings…</p>}><PrivateModeSettings /></Suspense>
+          )}
 
           {/* 5. Backup and restoration */}
           {activeSection === 'backup-restoration' && (

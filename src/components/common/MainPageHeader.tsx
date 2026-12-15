@@ -17,6 +17,7 @@ interface MainPageHeaderProps {
   onToggleNavigation: () => void;
   toggleRef: Ref<HTMLButtonElement>;
   pageTitle?: string;
+  showBrand?: boolean;
   search?: ReactNode;
   searchLabel?: string;
   actions?: ReactNode;
@@ -35,6 +36,7 @@ export function MainPageHeader({
   onToggleNavigation,
   toggleRef,
   pageTitle,
+  showBrand = true,
   search,
   searchLabel = 'Search',
   actions,
@@ -74,7 +76,7 @@ export function MainPageHeader({
 
         {pageTitle ? (
           <h1 className={styles.pageTitle}>{pageTitle}</h1>
-        ) : (
+        ) : showBrand && (
           <div className={styles.brand}>
             <img
               src={`${import.meta.env.BASE_URL}webxreader.svg`}
