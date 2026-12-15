@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { Plus, Upload } from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { FileDropOverlay } from '../components/common/FileDropOverlay';
@@ -24,6 +24,7 @@ import { useSettingsContext } from './providers/useSettingsContext';
 import { useWorkspaceViewport } from './use-workspace-viewport';
 import type { WorkspaceContext } from './workspace-context';
 import styles from './ApplicationShell.module.css';
+import privateModeTheme from '../components/private-mode/PrivateModeTheme.module.css';
 
 const SIDEBAR_ID = 'workspace-sidebar';
 const MOBILE_MENU_ID = 'workspace-menu';
@@ -93,7 +94,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   const librarySearch = search.shelfId === shelfId ? search.query : getLibraryViewState(shelfId).searchQuery;
   const { shelves, shelvesLoading, shelvesError, refreshShelves } = useShelves(isLibrary);
   const isSeriesBrowser = pathname === '/series';
-  const isPrivate = pathname === '/private-mode';
+  const isPrivate = !!useMatch('/private-mode');
   const hasTools = isLibrary || isSeriesBrowser;
   const hasSearch = isLibrary || isSeriesBrowser;
   const canImport = !isPrivate && !blocked;
@@ -357,7 +358,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   return (
     <>
       <div
-        className={styles.shell}
+        className={isPrivate ? `${styles.shell} ${privateModeTheme.theme}` : styles.shell}
         data-search={hasSearch || undefined}
         data-resume={showBottomStrip || undefined}
         data-expanded={expanded || undefined}
@@ -447,6 +448,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
 
       <Modal
         isOpen={menuOpen || donating}
+        className={isPrivate ? privateModeTheme.theme : undefined}
         onClose={closeOverlay}
         restoreScroll={false}
         title={donating ? 'Donate' : 'Menu'}

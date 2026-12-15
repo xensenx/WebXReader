@@ -1,64 +1,138 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { RecoveryAnswer } from '../../core/crypto/vault-crypto';
+import type { VaultSession } from '../../core/private-storage/vault-session';
 import { configurePrivateMode, unlockPrivateMode } from '../../features/private-mode/vault-access';
 import { usePrivateConfiguration, useVaultTask } from '../../features/private-mode/use-private-mode';
 import { Button } from '../common/Button';
 import { NewPasswordForm, PasswordPrompt, PrivateModeLogo, RecoveryQuestionsForm } from './PrivateCredentialForms';
 import { PrivateCredentialChange } from './PrivateCredentialChange';
+import { PrivateEntryTransition } from './PrivateEntryTransition';
 import styles from './PrivateMode.module.css';
 
-function PrivateModeFrame({ children, wide, focusHeading }: { children: ReactNode; wide?: boolean; focusHeading?: boolean }) {
+function PrivateModeFrame({ children, wide, unlocked, step }: {
+  children: ReactNode;
+  wide?: boolean;
+  unlocked?: boolean;
+  step?: number;
+}) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (focusHeading) heading.current?.focus();
-  }, [focusHeading]);
+    if (unlocked) heading.current?.focus({ preventScroll: true });
+  }, [unlocked]);
   return (
-    <main className={styles.page} aria-labelledby="private-mode-heading">
+    <main className={unlocked ? `${styles.page} ${styles.unlocked}` : styles.page} aria-labelledby="private-mode-heading">
       <section className={wide ? styles.wide : styles.panel}>
         <div className={styles.brand}>
           <PrivateModeLogo />
           <h1 id="private-mode-heading" ref={heading} tabIndex={-1}>Private Mode</h1>
         </div>
+        {step && <p className={styles.step}>Step {step} of 3</p>}
         {children}
       </section>
     </main>
   );
 }
 
+function RiskAcknowledgement({ pending, error, onBack, onCancel, onSubmit }: {
+  pending: boolean;
+  error: string;
+  onBack: () => void;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  const [acknowledged, setAcknowledged] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  return (
+    <form className={styles.form} aria-labelledby="private-mode-risks" onSubmit={(event) => {
+      event.preventDefault();
+      if (acknowledged && !pending) onSubmit();
+    }}>
+      <h2 id="private-mode-risks" className={styles.legend} ref={heading} tabIndex={-1}>Before you finish</h2>
+      <ul className={styles.risks}>
+        <li>Private Mode encrypts your books and files and stores them in this browser. WebXReader keeps no external copy of your credentials or encrypted library.</li>
+        <li>If you lose both your password and recovery answers, your encrypted library will be inaccessible. There is no developer override or universal recovery password.</li>
+        <li>Clearing browser storage, losing your device, or storage corruption may permanently remove your library. You are responsible for keeping independent backups of important books and files.</li>
+      </ul>
+      <label className={styles.questionChoice}>
+        <input type="checkbox" required checked={acknowledged} disabled={pending}
+          onChange={(event) => setAcknowledged(event.target.checked)} />
+        <span>I understand the risks associated with Private Mode, including the possibility of permanent data loss.</span>
+      </label>
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      <div className={styles.actions}>
+        <Button type="button" variant="ghost" className={styles.cancelSetup} onClick={onCancel}>Cancel</Button>
+        <Button type="button" onClick={onBack} disabled={pending}>Back</Button>
+        <Button type="submit" variant="primary" loading={pending} disabled={!acknowledged}>
+          {pending ? 'Saving…' : 'Configure Private Mode'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export default function PrivateModePage() {
   const { state, refresh } = usePrivateConfiguration();
-  const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'recover' | 'authenticated'>('entry');
+  const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'acknowledge' | 'recover' | 'authenticated'>('entry');
+  const [openingSession, setOpeningSession] = useState<VaultSession>();
   const [message, setMessage] = useState('');
+  const [entryError, setEntryError] = useState('');
+  const [draftPassword, setDraftPassword] = useState('');
+  const [draftAnswers, setDraftAnswers] = useState<readonly RecoveryAnswer[]>([]);
   const task = useVaultTask();
-  const draftPassword = useRef('');
   const connection = useRef<Awaited<ReturnType<typeof unlockPrivateMode>> | null>(null);
 
-  useLayoutEffect(() => () => {
-    draftPassword.current = '';
-    connection.current?.dispose();
-    connection.current = null;
+  useLayoutEffect(() => {
+    document.title = 'WebXReader';
+    return () => {
+      const active = connection.current;
+      connection.current = null;
+      active?.dispose();
+    };
   }, []);
 
-  function authenticated(next: Awaited<ReturnType<typeof unlockPrivateMode>>) {
-    connection.current = next;
-    draftPassword.current = '';
-    setStep('authenticated');
+  function clearDraft() {
+    setDraftPassword('');
+    setDraftAnswers([]);
   }
 
-  function configure(answers: readonly RecoveryAnswer[]) {
-    void task.run('configure', (signal) => configurePrivateMode(draftPassword.current, answers, signal),
-      authenticated, (next) => next.dispose());
+  function startEntry(next: Awaited<ReturnType<typeof unlockPrivateMode>>) {
+    connection.current = next;
+    clearDraft();
+    setOpeningSession(next.session);
+  }
+
+  function configure() {
+    void task.run('configure', (signal) => configurePrivateMode(draftPassword, draftAnswers, signal),
+      startEntry, (next) => next.dispose());
   }
 
   function returnToEntry() {
     task.cancel();
-    draftPassword.current = '';
+    const active = connection.current;
+    connection.current = null;
+    active?.dispose();
+    clearDraft();
+    setOpeningSession(undefined);
     refresh();
     setStep('entry');
   }
 
+  if (openingSession) {
+    return <PrivateEntryTransition session={openingSession} onCancel={returnToEntry}
+      onReady={(session) => {
+        if (connection.current?.session !== session || session.signal.aborted) return;
+        setOpeningSession(undefined);
+        setStep('authenticated');
+      }}
+      onFailure={(session) => {
+        if (connection.current?.session !== session) return;
+        setEntryError('Could not open Private Mode. Unlock again to retry.');
+        returnToEntry();
+      }} />;
+  }
   if (step === 'authenticated') {
-    return <PrivateModeFrame focusHeading><p className={styles.centered} role="status">Private Mode is unlocked.</p></PrivateModeFrame>;
+    return <PrivateModeFrame unlocked><p className={styles.centered} role="status">Private Mode is unlocked.</p></PrivateModeFrame>;
   }
   if (state.kind === 'loading') {
     return <PrivateModeFrame><p className={styles.centered} role="status">Checking Private Mode…</p></PrivateModeFrame>;
@@ -80,47 +154,44 @@ export default function PrivateModePage() {
         : <>
           {message && <p className={styles.notice} role="status">{message}</p>}
           <p className={styles.centered}>Enter your password to unlock your private library.</p>
-          <PasswordPrompt pending={task.pending} error={task.error} onSubmit={(password) => {
+          <PasswordPrompt pending={task.pending} error={task.error || entryError} onSubmit={(password) => {
             setMessage('');
+            setEntryError('');
             void task.run('password', (signal) => unlockPrivateMode({ kind: 'password', password }, signal),
-              authenticated, (next) => next.dispose());
+              startEntry, (next) => next.dispose());
           }} alternative={{ label: 'Forgot password?', onClick: () => {
             task.cancel();
             setMessage('');
+            setEntryError('');
             setStep('recover');
           } }} />
         </>}
     </PrivateModeFrame>;
   }
   if (step === 'password') {
-    return <PrivateModeFrame>
-      <NewPasswordForm passwordLabel="Password" onBack={returnToEntry}
+    return <PrivateModeFrame step={1}>
+      <NewPasswordForm passwordLabel="Password" savedPassword={draftPassword} onBack={returnToEntry}
         onSubmit={(password) => {
-          draftPassword.current = password;
+          setDraftPassword(password);
           setStep('questionnaire');
         }} />
     </PrivateModeFrame>;
   }
   if (step === 'questionnaire') {
-    return <PrivateModeFrame wide>
-      <RecoveryQuestionsForm select pending={task.pending} error={task.error} onSubmit={configure}
-        onBack={() => {
-          if (task.pending) {
-            returnToEntry();
-          } else {
-            task.cancel();
-            draftPassword.current = '';
-            setStep('password');
-          }
-        }} backLabel={task.pending ? 'Cancel' : 'Back'} submitLabel="Configure Private Mode"
-        notice={<p className={styles.notice}>
-          Private documents are encrypted and stored on this device. WebXReader keeps no remote copy of the vault or its credentials.
-          Clearing browser storage may permanently remove private documents. If you lose both your password and recovery answers, you may lose access to your private library.
-        </p>} />
+    return <PrivateModeFrame wide step={2}>
+      <RecoveryQuestionsForm select draft={{ answers: draftAnswers, onChange: setDraftAnswers }}
+        onSubmit={() => setStep('acknowledge')} onBack={() => setStep('password')} onCancel={returnToEntry}
+        submitLabel="Continue" />
+    </PrivateModeFrame>;
+  }
+  if (step === 'acknowledge') {
+    return <PrivateModeFrame wide step={3}>
+      <RiskAcknowledgement pending={task.pending} error={task.error} onSubmit={configure} onCancel={returnToEntry}
+        onBack={() => { task.cancel(); setStep('questionnaire'); }} />
     </PrivateModeFrame>;
   }
   return <PrivateModeFrame>
-    <p className={styles.centered}>Keep your personal documents in a separate, encrypted library protected by your password. Your documents and credentials remain stored locally on your device.</p>
+    <p className={styles.centered}>Keep your personal books and files in a separate, encrypted library protected by your password. Your books and files stay in this browser.</p>
     <div className={styles.centered}>
       <Button type="button" variant="primary" size="lg" onClick={() => setStep('password')}>Configure</Button>
     </div>

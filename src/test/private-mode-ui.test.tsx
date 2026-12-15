@@ -38,6 +38,7 @@ function app(path = '/private-mode') {
 
 const signal = () => new AbortController().signal;
 const setupButton = () => screen.getByRole('button', { name: 'Configure Private Mode' });
+const acknowledgement = () => screen.getByRole('checkbox', { name: /^I understand the risks/ });
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label, { exact: true }), { target: { value } });
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const field = (name: string) => screen.getByLabelText(name, { exact: true });
@@ -53,6 +54,7 @@ async function beginSetup() {
     fireEvent.click(screen.getByRole('checkbox', { name: RECOVERY_QUESTIONS[questionId] }));
     fill(`Answer for ${RECOVERY_QUESTIONS[questionId]}`, answer);
   }
+  click('Continue');
 }
 
 async function seed(title?: string) {
@@ -91,6 +93,10 @@ describe('Private Mode routes and settings', () => {
     // Node's worker structured clone and fake IndexedDB share the host typed
     // array realm, just as these results share the document realm in a browser.
     vi.stubGlobal('Uint8Array', Object.getPrototypeOf(Buffer.prototype).constructor);
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query), matches: query === '(prefers-reduced-motion: reduce)',
+    }));
     locksDescriptor = Object.getOwnPropertyDescriptor(navigator, 'locks');
     Object.defineProperty(navigator, 'locks', {
       configurable: true,
@@ -140,7 +146,7 @@ describe('Private Mode routes and settings', () => {
     for (const id of [1, 3, 5] as const) fireEvent.click(question(id));
     expect(screen.getByText('3 of 3 questions selected')).toBeInTheDocument();
     expect(question(2)).toBeDisabled();
-    expect(setupButton()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
     const name = `Answer for ${RECOVERY_QUESTIONS[1]}`;
     fill(name, 'temporary answer');
     expect(field(name)).toHaveAttribute('autocomplete', 'off');
@@ -155,6 +161,11 @@ describe('Private Mode routes and settings', () => {
     const first = app();
     await beginSetup();
     expect(screen.getByText(/clearing browser storage/i)).toBeInTheDocument();
+    expect(setupButton()).toBeDisabled();
+    expect(acknowledgement()).not.toBeChecked();
+    fireEvent.submit(setupButton().closest('form')!);
+    expect(await readHeader()).toBeUndefined();
+    fireEvent.click(acknowledgement());
     click('Configure Private Mode');
     expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
     expect(await readHeader()).toMatchObject({ revision: 1, recovery: { questionIds: [1, 3, 5] } });
@@ -178,6 +189,7 @@ describe('Private Mode routes and settings', () => {
   it('keeps the vault unconfigured on failure, prevents duplicate submissions and cancels in-flight setup', async () => {
     app();
     await beginSetup();
+    fireEvent.click(acknowledgement());
     const initialize = vi.spyOn(VaultSession, 'initialize');
     initialize.mockRejectedValueOnce(new DOMException('simulated', 'QuotaExceededError'));
     click('Configure Private Mode');
@@ -201,6 +213,84 @@ describe('Private Mode routes and settings', () => {
     click('Configure');
     expect(field('Password')).toHaveValue('');
     expect(field('Confirm password')).toHaveValue('');
+  });
+
+  it('preserves passwords, selected questions and answers on Back and discards them on Cancel', async () => {
+    app();
+    await beginSetup();
+    expect(screen.getByText('Step 3 of 3')).toBeInTheDocument();
+    expect(screen.getByText(/no developer override or universal recovery password/i)).toBeInTheDocument();
+    expect(screen.getByText(/independent backups/i)).toBeInTheDocument();
+    fireEvent.click(acknowledgement());
+    click('Back');
+    expect(screen.getByText('Step 2 of 3')).toBeInTheDocument();
+    for (const { questionId, answer } of ANSWERS) {
+      expect(screen.getByRole('checkbox', { name: RECOVERY_QUESTIONS[questionId] })).toBeChecked();
+      expect(field(`Answer for ${RECOVERY_QUESTIONS[questionId]}`)).toHaveValue(answer);
+    }
+    click('Back');
+    expect(screen.getByText('Step 1 of 3')).toBeInTheDocument();
+    expect(field('Password')).toHaveValue(PASSWORD);
+    expect(field('Confirm password')).toHaveValue(PASSWORD);
+    click('Continue');
+    expect(screen.getByText('3 of 3 questions selected')).toBeInTheDocument();
+    click('Continue');
+    expect(acknowledgement()).not.toBeChecked();
+    expect(setupButton()).toBeDisabled();
+    click('Cancel');
+    expect(await screen.findByRole('button', { name: 'Configure' })).toBeInTheDocument();
+    expect(await readHeader()).toBeUndefined();
+    click('Configure');
+    expect(field('Password')).toHaveValue('');
+    fill('Password', PASSWORD);
+    fill('Confirm password', PASSWORD);
+    click('Continue');
+    expect(screen.getByText('0 of 3 questions selected')).toBeInTheDocument();
+  });
+
+  it('locks a cancelled or failed entry and ignores late initialization results', async () => {
+    await seed('hidden title while opening');
+    const lock = vi.spyOn(VaultSession.prototype, 'lock');
+    let initialize!: () => void;
+    const check = vi.spyOn(VaultSession.prototype, 'checkAccess').mockImplementationOnce(() =>
+      new Promise((resolve) => { initialize = resolve; }));
+    app();
+    await waitPrompt();
+    fill('Password', PASSWORD);
+    click('Unlock');
+    const overlay = await screen.findByRole('dialog', { name: 'Opening Private Mode' });
+    expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
+    expect(screen.queryByText('Private Mode is unlocked.')).not.toBeInTheDocument();
+    fireEvent.click(within(overlay).getByRole('button', { name: 'Cancel' }));
+    await waitPrompt();
+    await act(async () => { initialize(); });
+    expect(lock).toHaveBeenCalled();
+    expect(screen.queryByText('Private Mode is unlocked.')).not.toBeInTheDocument();
+
+    check.mockRejectedValueOnce(new Error('Simulated initialization failure'));
+    fill('Password', PASSWORD);
+    click('Unlock');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open Private Mode');
+    expect(screen.queryByRole('dialog', { name: 'Opening Private Mode' })).not.toBeInTheDocument();
+    expect(field('Password')).toHaveValue('');
+    fill('Password', PASSWORD);
+    click('Unlock');
+    expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
+  }, 15000);
+
+  it('scopes the fixed theme to Private Mode without changing the ordinary theme or tab title', async () => {
+    const preference = localStorage.getItem('webxreader.preferences.v1');
+    app('/private-mode/');
+    const heading = await screen.findByRole('heading', { name: 'Private Mode' });
+    expect(heading.closest('.theme')).not.toBeNull();
+    const theme = document.documentElement.dataset.theme;
+    expect(document.title).toBe('WebXReader');
+    const navigation = screen.getByRole('navigation', { name: 'Main navigation' });
+    fireEvent.click(within(navigation).getByRole('link', { name: 'Library' }));
+    expect(await screen.findByRole('button', { name: 'Import Book' })).not.toHaveClass('theme');
+    expect(screen.getByRole('banner').closest('.theme')).toBeNull();
+    expect(document.documentElement.dataset.theme).toBe(theme);
+    expect(localStorage.getItem('webxreader.preferences.v1')).toBe(preference);
   });
 
   it('shows only selected recovery questions and revokes temporary authorization on cancellation', async () => {

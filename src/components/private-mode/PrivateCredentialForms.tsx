@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { MAX_CREDENTIAL_LENGTH, RECOVERY_QUESTION_IDS, type RecoveryAnswer, type RecoveryQuestionId } from '../../core/crypto/vault-crypto';
 import { newPasswordError, RECOVERY_QUESTIONS } from '../../features/private-mode/credentials';
@@ -33,7 +33,7 @@ function SecretField({ label, accessibleLabel, value, onChange, autoComplete, in
           autoComplete={autoComplete} autoCapitalize="none" autoCorrect="off" spellCheck={false}
           aria-label={accessibleLabel} aria-describedby={describedBy} aria-invalid={invalid || undefined} disabled={disabled}
           onChange={(event) => onChange(event.target.value)} />
-        <Button type="button" variant="ghost" size="sm" icon={<Icon size={18} />}
+        <Button type="button" variant="ghost" size="sm" className={styles.visibilityToggle} icon={<Icon size={18} />}
           aria-label={`${visible ? 'Hide' : 'Show'} ${accessibleLabel ?? label.toLowerCase()}`}
           aria-controls={id} disabled={disabled} onClick={() => setVisible((shown) => !shown)} />
       </div>
@@ -46,6 +46,7 @@ interface FormState {
   error?: string;
   onBack?: () => void;
   backLabel?: string;
+  onCancel?: () => void;
 }
 
 function FormError({ error }: { error?: string }) {
@@ -88,14 +89,15 @@ export function PasswordPrompt({ pending, error, onBack, backLabel = 'Cancel', o
 }
 
 export function NewPasswordForm({
-  pending, error, onBack, backLabel = 'Back', onSubmit, submitLabel = 'Continue', passwordLabel = 'New password',
+  pending, error, onBack, backLabel = 'Back', onSubmit, submitLabel = 'Continue', passwordLabel = 'New password', savedPassword = '',
 }: FormState & {
   onSubmit: (password: string) => void;
   submitLabel?: string;
   passwordLabel?: string;
+  savedPassword?: string;
 }) {
-  const [password, setPassword] = useState('');
-  const [confirmation, setConfirmation] = useState('');
+  const [password, setPassword] = useState(savedPassword);
+  const [confirmation, setConfirmation] = useState(savedPassword);
   const input = useRef<HTMLInputElement>(null);
   const help = useId();
   const confirmationHelp = useId();
@@ -135,41 +137,44 @@ export function NewPasswordForm({
 }
 
 export function RecoveryQuestionsForm({
-  questionIds = [], select, pending, error, onBack, backLabel = 'Back', onSubmit, submitLabel, alternative, notice,
+  questionIds = [], select, pending, error, onBack, backLabel = 'Back', onCancel, onSubmit, submitLabel, alternative, draft,
 }: FormState & {
   questionIds?: readonly RecoveryQuestionId[];
   select?: boolean;
   onSubmit: (answers: readonly RecoveryAnswer[]) => void;
   submitLabel: string;
   alternative?: { label: string; onClick: () => void };
-  notice?: ReactNode;
+  draft?: { answers: readonly RecoveryAnswer[]; onChange: (answers: readonly RecoveryAnswer[]) => void };
 }) {
-  const [selected, setSelected] = useState(questionIds);
-  const [answers, setAnswers] = useState<Partial<Record<RecoveryQuestionId, string>>>({});
+  const [localAnswers, setLocalAnswers] = useState<readonly RecoveryAnswer[]>(() =>
+    questionIds.map((questionId) => ({ questionId, answer: '' })));
+  const answers = draft?.answers ?? localAnswers;
+  const setAnswers = draft?.onChange ?? setLocalAnswers;
   const firstQuestion = useRef<HTMLInputElement>(null);
   const help = useId();
   const order = select ? RECOVERY_QUESTION_IDS : questionIds;
-  const atLimit = selected.length === 3;
-  const tooLong = selected.some((id) => (answers[id]?.length ?? 0) > MAX_CREDENTIAL_LENGTH);
-  const valid = atLimit && !tooLong && selected.every((id) => !!answers[id]?.trim());
+  const atLimit = answers.length === 3;
+  const tooLong = answers.some(({ answer }) => answer.length > MAX_CREDENTIAL_LENGTH);
+  const valid = atLimit && !tooLong && answers.every(({ answer }) => !!answer.trim());
   useEffect(() => {
     if (!pending) firstQuestion.current?.focus();
   }, [pending]);
 
   function changeSelection(id: RecoveryQuestionId, checked: boolean) {
     if (checked) {
-      setSelected((ids) => ids.length < 3 && !ids.includes(id) ? [...ids, id] : ids);
+      if (!atLimit && !answers.some(({ questionId }) => id === questionId)) {
+        setAnswers([...answers, { questionId: id, answer: '' }]);
+      }
     } else {
-      setSelected((ids) => ids.filter((value) => value !== id));
-      setAnswers(({ [id]: _removed, ...remaining }) => remaining);
+      setAnswers(answers.filter(({ questionId }) => questionId !== id));
     }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!valid || pending) return;
-    onSubmit(selected.map((questionId) => ({ questionId, answer: answers[questionId] ?? '' })));
-    if (!select) setAnswers({});
+    onSubmit(answers);
+    if (!select) setAnswers(answers.map(({ questionId }) => ({ questionId, answer: '' })));
   }
 
   return (
@@ -179,29 +184,30 @@ export function RecoveryQuestionsForm({
         <p id={help} className={styles.help}>{select
           ? 'Choose three questions to help recover access to your private library if you forget your password. Your recovery information stays on your device and is cryptographically protected. Choose memorable answers that others cannot easily guess.'
           : 'Enter the answers you set when configuring Private Mode.'}</p>
-        {select && <p className={styles.counter} role="status">{selected.length} of 3 questions selected</p>}
+        {select && <p className={styles.counter} role="status">{answers.length} of 3 questions selected</p>}
         {order.map((id, index) => {
-          const checked = selected.includes(id);
+          const selected = answers.find(({ questionId }) => questionId === id);
           return (
             <div key={id} className={styles.question}>
               {select && <label className={styles.questionChoice}>
-                <input ref={index === 0 ? firstQuestion : undefined} type="checkbox" checked={checked}
-                  disabled={pending || (!checked && atLimit)}
+                <input ref={index === 0 ? firstQuestion : undefined} type="checkbox" checked={!!selected}
+                  disabled={pending || (!selected && atLimit)}
                   onChange={(event) => changeSelection(id, event.target.checked)} />
                 <span>{RECOVERY_QUESTIONS[id]}</span>
               </label>}
-              {checked && <SecretField label={select ? 'Answer' : RECOVERY_QUESTIONS[id]}
+              {selected && <SecretField label={select ? 'Answer' : RECOVERY_QUESTIONS[id]}
                 accessibleLabel={select ? `Answer for ${RECOVERY_QUESTIONS[id]}` : undefined}
-                value={answers[id] ?? ''} onChange={(value) => setAnswers((previous) => ({ ...previous, [id]: value }))}
+                value={selected.answer}
+                onChange={(value) => setAnswers(answers.map((entry) => entry.questionId === id ? { questionId: id, answer: value } : entry))}
                 autoComplete="off" disabled={pending} inputRef={!select && index === 0 ? firstQuestion : undefined}
-                invalid={(answers[id]?.length ?? 0) > MAX_CREDENTIAL_LENGTH} />}
+                invalid={selected.answer.length > MAX_CREDENTIAL_LENGTH} />}
             </div>
           );
         })}
       </fieldset>
-      {notice}
       <FormError error={tooLong ? 'One or more answers are too long. Use shorter answers.' : error} />
       <div className={styles.actions}>
+        {onCancel && <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>}
         {onBack && <Button type="button" onClick={onBack}>{backLabel}</Button>}
         <Button type="submit" variant="primary" loading={pending} disabled={!valid}>
           {pending ? (select ? 'Saving…' : 'Checking answers…') : submitLabel}

@@ -112,6 +112,12 @@ export class VaultSession {
     if (header !== this.#header) throw new VaultConflictError();
   }
 
+  async checkAccess(signal?: AbortSignal): Promise<void> {
+    const access = this.#access(signal);
+    await this.#storage.checkHeader(access.header, access.signal);
+    this.#check(access);
+  }
+
   async replaceCredential(
     expectedRevision: number, authorization: VaultCredential, replacement: VaultCredential, signal?: AbortSignal,
   ): Promise<number> {

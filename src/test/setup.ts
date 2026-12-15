@@ -63,4 +63,11 @@ if (typeof window !== 'undefined') {
       dispatchEvent: () => false,
     }),
   });
+  // jsdom does not implement native modal dialog visibility or its top layer.
+  if (typeof window.HTMLDialogElement.prototype.showModal !== 'function') {
+    Object.defineProperties(window.HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+    });
+  }
 }

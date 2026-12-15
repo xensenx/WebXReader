@@ -23,6 +23,7 @@ interface ModalProps {
   id?: string;
   closeLabel?: string;
   restoreScroll?: boolean;
+  className?: string;
 }
 
 const FOCUSABLE_SELECTORS =
@@ -65,7 +66,7 @@ let previousBodyOverflow = '';
 
 export function Modal({
   isOpen, onClose, title, titleAddon, children, size = 'md', initialFocusRef, returnFocusRef,
-  placement, id, closeLabel = 'Close dialog', restoreScroll = true,
+  placement, id, closeLabel = 'Close dialog', restoreScroll = true, className,
 }: ModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -176,7 +177,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className={overlayClass}
+      className={className ? `${overlayClass} ${className}` : overlayClass}
       ref={overlayRef}
       onClick={handleBackdropClick}
       role="dialog"
