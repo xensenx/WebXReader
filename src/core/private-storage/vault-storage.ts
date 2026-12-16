@@ -44,6 +44,8 @@ export interface VaultStorage {
   listDocumentIds(expected: VaultHeader, signal: AbortSignal): Promise<string[]>;
   readDocument(expected: VaultHeader, documentId: string, signal: AbortSignal): Promise<StoredDocument | undefined>;
   hasDocumentGeneration(expected: VaultHeader, document: StagedDocument, signal: AbortSignal): Promise<boolean>;
+  readReaderState(expected: VaultHeader, document: StagedDocument, signal: AbortSignal): Promise<VaultBytes | undefined>;
+  writeReaderState(expected: VaultHeader, document: StagedDocument, data: VaultBytes, signal: AbortSignal): Promise<void>;
   deleteDocument(expected: VaultHeader, document: StagedDocument, signal: AbortSignal): Promise<boolean>;
 }
 

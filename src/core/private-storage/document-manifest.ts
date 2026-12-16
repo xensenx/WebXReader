@@ -33,15 +33,16 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export async function encryptManifest(crypto: VaultDocumentCrypto, manifest: DocumentManifest, signal: AbortSignal): Promise<VaultBytes> {
-  const json = JSON.stringify(manifest);
+export async function encryptPrivateRecord(
+  crypto: VaultDocumentCrypto, context: VaultDocumentContext, value: object, signal: AbortSignal,
+): Promise<VaultBytes> {
+  const json = JSON.stringify(value);
   if (json.length > MAX_MANIFEST_BYTES) throw new Error('Private document metadata is too large.');
   const bytes = encoder.encode(json);
   try {
     if (bytes.byteLength > MAX_MANIFEST_BYTES) throw new Error('Private document metadata is too large.');
     const ciphertext = new Uint8Array(tinkCiphertextSize(bytes.byteLength));
     let offset = 0;
-    const context = { ...documentContext(manifest), purpose: 'manifest' } as const;
     for await (const part of crypto.encrypt(byteSource(bytes), context, signal)) {
       ciphertext.set(part, offset);
       offset += part.byteLength;
@@ -52,12 +53,11 @@ export async function encryptManifest(crypto: VaultDocumentCrypto, manifest: Doc
   }
 }
 
-export async function decryptManifest(
-  crypto: VaultDocumentCrypto, document: StagedDocument, ciphertext: VaultBytes, signal: AbortSignal,
-): Promise<DocumentManifest> {
+export async function decryptPrivateRecord(
+  crypto: VaultDocumentCrypto, context: VaultDocumentContext, ciphertext: VaultBytes, signal: AbortSignal,
+): Promise<unknown> {
   if (ciphertext.byteLength > tinkCiphertextSize(MAX_MANIFEST_BYTES)) throw new Error('Private document manifest is too large.');
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  const context = { ...documentContext(document), purpose: 'manifest' } as const;
   let json = '';
   let length = 0;
   for await (const part of crypto.decrypt(byteSource(ciphertext), context, signal)) {
@@ -69,12 +69,21 @@ export async function decryptManifest(
       part.fill(0);
     }
   }
-  let value: unknown;
   try {
-    value = JSON.parse(json + decoder.decode());
+    return JSON.parse(json + decoder.decode());
   } catch {
-    throw new Error('Malformed private document manifest.');
+    throw new Error('Malformed encrypted private record.');
   }
+}
+
+export function encryptManifest(crypto: VaultDocumentCrypto, manifest: DocumentManifest, signal: AbortSignal): Promise<VaultBytes> {
+  return encryptPrivateRecord(crypto, { ...documentContext(manifest), purpose: 'manifest' }, manifest, signal);
+}
+
+export async function decryptManifest(
+  crypto: VaultDocumentCrypto, document: StagedDocument, ciphertext: VaultBytes, signal: AbortSignal,
+): Promise<DocumentManifest> {
+  const value = await decryptPrivateRecord(crypto, { ...documentContext(document), purpose: 'manifest' }, ciphertext, signal);
   if (!object(value) || value.version !== 1 || value.profile !== TINK_STREAM_PROFILE ||
       value.documentId !== document.documentId || value.generationId !== document.generationId ||
       typeof value.plaintextSize !== 'number' || value.ciphertextSize !== tinkCiphertextSize(value.plaintextSize) ||

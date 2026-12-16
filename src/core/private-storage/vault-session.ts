@@ -3,7 +3,7 @@ import {
   createVault, generateVaultObjectId, replaceVaultCredential, unlockVault,
   type RecoveryAnswer, type VaultCredential, type VaultDocumentCrypto, type VaultHeader,
 } from '../crypto/vault-crypto.ts';
-import { decryptManifest, documentContext, encryptManifest, type DocumentManifest, type PrivateMetadata } from './document-manifest.ts';
+import { decryptManifest, decryptPrivateRecord, documentContext, encryptManifest, encryptPrivateRecord, type DocumentManifest, type PrivateMetadata } from './document-manifest.ts';
 import {
   browserVaultLock, isVaultObjectId, VaultConflictError,
   type VaultBytes, type VaultExclusiveLock, type VaultStorage,
@@ -218,6 +218,45 @@ export class VaultSession {
     await this.#readBody(access, manifest, consume);
     await this.#checkDocument(access, manifest);
     this.#check(access);
+  }
+
+  async #readerState(access: Access, manifest: DocumentManifest): Promise<PrivateMetadata> {
+    const ciphertext = await this.#storage.readReaderState(access.header, manifest, access.signal);
+    if (!ciphertext) return {};
+    const record = await decryptPrivateRecord(access.crypto, { ...documentContext(manifest), purpose: 'reader-state' }, ciphertext, access.signal);
+    if (!record || typeof record !== 'object' || !('version' in record) || record.version !== 1
+      || !('data' in record) || !record.data || typeof record.data !== 'object' || Array.isArray(record.data)) {
+      throw new Error('Malformed private reader state.');
+    }
+    return record.data as PrivateMetadata;
+  }
+
+  async readReaderState(documentId: string, signal?: AbortSignal): Promise<PrivateMetadata> {
+    const access = this.#access(signal);
+    const manifest = await this.#loadManifest(access, documentId);
+    if (!manifest) throw new Error('Private document not found.');
+    const state = await this.#readerState(access, manifest);
+    this.#check(access);
+    return state;
+  }
+
+  /** Serialize read-modify-write across tabs without rewriting the book or its manifest. */
+  async updateReaderState(documentId: string, update: (current: PrivateMetadata) => PrivateMetadata, signal?: AbortSignal): Promise<void> {
+    const access = this.#access(signal);
+    if (!isVaultObjectId(documentId)) throw new Error('Malformed private document identifier.');
+    await this.#exclusive(`document:${documentId}`, access.signal, async () => {
+      const manifest = await this.#loadManifest(access, documentId);
+      if (!manifest) throw new Error('Private document not found.');
+      const current = await this.#readerState(access, manifest);
+      this.#check(access);
+      const data = update(current);
+      if (data === current) return;
+      const context = { ...documentContext(manifest), purpose: 'reader-state' } as const;
+      const ciphertext = await encryptPrivateRecord(access.crypto, context, { version: 1, data }, access.signal);
+      this.#check(access);
+      await this.#storage.writeReaderState(access.header, manifest, ciphertext, access.signal);
+      this.#check(access);
+    });
   }
 
   async deleteDocument(documentId: string, signal?: AbortSignal): Promise<boolean> {

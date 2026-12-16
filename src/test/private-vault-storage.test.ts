@@ -176,7 +176,7 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
     expect(Object.keys(stored).sort()).toEqual(['generationId', 'manifest']);
     expect(await factory.databases()).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'webxreader', version: 4 }),
-      expect.objectContaining({ name: PRIVATE_VAULT_DB_NAME, version: 1 }),
+      expect.objectContaining({ name: PRIVATE_VAULT_DB_NAME, version: 2 }),
     ]));
     expect(await ordinary.getSettings()).toMatchObject({ libraryName: 'ordinary sentinel' });
     expect(await ordinary.getTermsAcceptance()).toMatchObject({ termsVersion: 'ordinary', acceptedAt: 7 });

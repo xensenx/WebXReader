@@ -5,9 +5,9 @@ import {
 } from './vault-storage.ts';
 
 export const PRIVATE_VAULT_DB_NAME = 'webxreader-private-vault';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const HEADER_KEY = 'header';
-const STORES = ['control', 'documents', 'staging', 'chunks'] as const;
+const STORES = ['control', 'documents', 'staging', 'chunks', 'readerState'] as const;
 type StoreName = (typeof STORES)[number];
 
 interface Transaction<T> {
@@ -225,14 +225,36 @@ export class IndexedDbVaultStorage implements VaultStorage {
     });
   }
 
+  readReaderState(expected: VaultHeader, document: StagedDocument, signal: AbortSignal): Promise<VaultBytes | undefined> {
+    return this.#fenced(expected, ['documents', 'readerState'], 'readonly', signal, (tx) => {
+      tx.read(tx.store('documents').index('generation').getKey(document.generationId), (id) => {
+        if (id !== document.documentId) throw new Error('Private document generation changed.');
+        tx.read(tx.store('readerState').get(document.generationId), (value: unknown) => {
+          if (value !== undefined && !(value instanceof Uint8Array)) throw new Error('Malformed private reader state.');
+          tx.result(value as VaultBytes | undefined);
+        });
+      });
+    });
+  }
+
+  writeReaderState(expected: VaultHeader, document: StagedDocument, data: VaultBytes, signal: AbortSignal): Promise<void> {
+    return this.#fenced(expected, ['documents', 'readerState'], 'readwrite', signal, (tx) => {
+      tx.read(tx.store('documents').index('generation').getKey(document.generationId), (id) => {
+        if (id !== document.documentId) throw new Error('Private document generation changed.');
+        tx.store('readerState').put(data, document.generationId);
+      });
+    });
+  }
+
   deleteDocument(expected: VaultHeader, { documentId, generationId }: StagedDocument, signal: AbortSignal): Promise<boolean> {
-    return this.#fenced(expected, ['documents', 'chunks'], 'readwrite', signal, (tx) => {
+    return this.#fenced(expected, ['documents', 'chunks', 'readerState'], 'readwrite', signal, (tx) => {
       const documents = tx.store('documents');
       tx.read(documents.get(documentId), (value) => {
         const document = parseDocument(value);
         if (document) {
           if (document.generationId !== generationId) throw new Error('Private document generation changed.');
           tx.store('chunks').delete(generationRange(generationId));
+          tx.store('readerState').delete(generationId);
           documents.delete(documentId);
         }
         tx.result(document !== undefined);
@@ -248,10 +270,12 @@ export function openIndexedDbVault(factory: IDBFactory = indexedDB): Promise<Ind
     request.onupgradeneeded = (event) => {
       if (event.oldVersion < 1) {
         for (const name of STORES) {
+          if (name === 'readerState') continue;
           const store = request.result.createObjectStore(name);
           if (name === 'documents') store.createIndex('generation', 'generationId', { unique: true });
         }
       }
+      if (event.oldVersion < 2) request.result.createObjectStore('readerState');
     };
     request.onerror = () => reject(request.error ?? new Error('Could not open private vault storage.'));
     request.onblocked = () => {
