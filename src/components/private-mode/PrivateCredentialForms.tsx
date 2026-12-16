@@ -76,14 +76,14 @@ export function PasswordPrompt({ pending, error, onBack, backLabel = 'Cancel', o
       <SecretField label="Password" value={value} onChange={setValue} inputRef={input}
         autoComplete="current-password" disabled={pending} invalid={tooLong} />
       <FormError error={tooLong ? 'This password is too long.' : error} />
-      <div className={styles.actions}>
+      <div className={alternative ? styles.unlockActions : styles.actions}>
+        {alternative && <Button type="button" variant="ghost" className={styles.alternative}
+          disabled={pending} onClick={alternative.onClick}>{alternative.label}</Button>}
         {onBack && <Button type="button" onClick={onBack}>{backLabel}</Button>}
         <Button type="submit" variant="primary" loading={pending} disabled={!value || tooLong}>
           {pending ? 'Unlocking…' : 'Unlock'}
         </Button>
       </div>
-      {alternative && <Button type="button" variant="ghost" className={styles.alternative}
-        disabled={pending} onClick={alternative.onClick}>{alternative.label}</Button>}
     </form>
   );
 }

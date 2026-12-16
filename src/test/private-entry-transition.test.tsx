@@ -5,7 +5,9 @@ import type { VaultSession } from '../core/private-storage/vault-session';
 
 function entry(checkAccess = vi.fn<(signal?: AbortSignal) => Promise<void>>().mockResolvedValue(undefined)) {
   const controller = new AbortController();
-  return { controller, checkAccess, session: { signal: controller.signal, checkAccess } as unknown as VaultSession };
+  const listDocumentIds = vi.fn<() => Promise<string[]>>().mockResolvedValue([]);
+  return { controller, checkAccess, listDocumentIds,
+    session: { signal: controller.signal, checkAccess, listDocumentIds } as unknown as VaultSession };
 }
 
 const image = () => screen.getByRole('dialog', { name: 'Opening Private Mode' }).querySelector('img')!;
@@ -60,7 +62,7 @@ it('waits for image load, plays once for 3,000 ms, and uses a fresh URL per entr
   await advance(2_999);
   expect(onReady).not.toHaveBeenCalled();
   await advance(1);
-  expect(onReady).toHaveBeenCalledExactlyOnceWith(first.session);
+  expect(onReady).toHaveBeenCalledExactlyOnceWith(first.session, { books: [], unavailable: 0 });
   expect(first.checkAccess).toHaveBeenCalledTimes(2);
   await advance(5_000);
   expect(onReady).toHaveBeenCalledTimes(1);
@@ -77,15 +79,17 @@ it('waits for image load, plays once for 3,000 ms, and uses a fresh URL per entr
   await advance(2_999);
   expect(onReady).toHaveBeenCalledTimes(1);
   await advance(1);
-  expect(onReady).toHaveBeenLastCalledWith(second.session);
+  expect(onReady).toHaveBeenLastCalledWith(second.session, { books: [], unavailable: 0 });
 });
 
 it('keeps the same frozen image while initialization outlasts the timeline', async () => {
   const { promise, resolve } = deferred();
-  const task = entry(vi.fn().mockReturnValueOnce(promise).mockResolvedValue(undefined));
+  const task = entry();
+  task.listDocumentIds.mockReturnValue(promise.then(() => []));
   const onReady = vi.fn();
   render(<PrivateEntryTransition session={task.session} onReady={onReady} onFailure={vi.fn()} onCancel={vi.fn()} />);
   await flush();
+  expect(screen.getByRole('status')).toHaveTextContent('Decrypting your files...');
   const original = image();
   fireEvent.load(original);
   await advance(4_000);
@@ -93,7 +97,7 @@ it('keeps the same frozen image while initialization outlasts the timeline', asy
   expect(revokeUrl).not.toHaveBeenCalled();
   expect(onReady).not.toHaveBeenCalled();
   await act(async () => { resolve(); });
-  expect(onReady).toHaveBeenCalledExactlyOnceWith(task.session);
+  expect(onReady).toHaveBeenCalledExactlyOnceWith(task.session, { books: [], unavailable: 0 });
 });
 
 it('falls back to a still mark when motion is reduced or the asset fails', async () => {

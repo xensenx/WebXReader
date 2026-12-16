@@ -51,7 +51,7 @@
   cursor: not-allowed;
 }
 
-.card:hover .cardSurface {
+.card:not([data-static]):hover .cardSurface {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
   border-color: var(--color-accent);
@@ -165,7 +165,7 @@
   user-select: none;
 }
 
-.card:hover .coverImage {
+.card:not([data-static]):hover .coverImage {
   transform: scale(1.02);
 }
 
@@ -383,3 +383,7 @@
   max-width: calc(100% - var(--space-2));
 }
 
+
+.card[data-static] {
+  cursor: default;
+}

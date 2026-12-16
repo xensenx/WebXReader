@@ -11,6 +11,9 @@ import { SettingsProvider } from '../app/providers/SettingsContext';
 import { openIndexedDbVault } from '../core/private-storage/indexeddb-vault';
 import { VaultSession } from '../core/private-storage/vault-session';
 import { RECOVERY_QUESTIONS } from '../features/private-mode/credentials';
+import { bookMetadata } from '../features/private-mode/private-library';
+import { DEFAULT_SETTINGS, type Book } from '../types/book';
+import { clearDatabase, getBook, listBooks, saveBookBundle, saveSettings } from '../core/storage/database';
 import { configurePrivateMode, unlockPrivateMode } from '../features/private-mode/vault-access';
 import { CredentialWorker } from './private-vault-test-worker';
 
@@ -63,7 +66,12 @@ async function seed(title?: string) {
     const bytes = new TextEncoder().encode('encrypted document');
     return title ? await connection.session.createDocument({
       size: bytes.length, read: async (offset, length) => bytes.slice(offset, offset + length),
-    }, { title }) : undefined;
+    }, bookMetadata({
+      title, author: 'Private author', description: '', language: '', publisher: '', publicationDate: '', identifiers: {},
+      sourceFormat: 'txt', originalFilename: 'secret.txt', fileSize: bytes.length, importedAt: 1, updatedAt: 1,
+      userTags: [], userRating: null, favorite: false, archived: false, readingStatus: 'unread', lastOpenedAt: null,
+      totalChapters: 1,
+    }, bytes.length, 'file')) : undefined;
   } finally {
     connection.dispose();
   }
@@ -157,7 +165,7 @@ describe('Private Mode routes and settings', () => {
     expect(field(name)).toHaveValue('');
   });
 
-  it('configures once, opens the placeholder, and unlocks a subsequent visit by Enter', async () => {
+  it('configures once, opens the empty private library, and unlocks a subsequent visit by Enter', async () => {
     const first = app();
     await beginSetup();
     expect(screen.getByText(/clearing browser storage/i)).toBeInTheDocument();
@@ -167,7 +175,10 @@ describe('Private Mode routes and settings', () => {
     expect(await readHeader()).toBeUndefined();
     fireEvent.click(acknowledgement());
     click('Configure Private Mode');
-    expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Private Library' })).toHaveFocus();
+    expect(screen.getByText('Your private library is empty')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Import Book' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Import from Library' })).toBeEnabled();
     expect(await readHeader()).toMatchObject({ revision: 1, recovery: { questionIds: [1, 3, 5] } });
     first.unmount();
 
@@ -183,7 +194,7 @@ describe('Private Mode routes and settings', () => {
     const user = userEvent.setup();
     fill('Password', PASSWORD);
     await user.type(field('Password'), '{Enter}');
-    expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Private Library' })).toBeInTheDocument();
   }, 15000);
 
   it('keeps the vault unconfigured on failure, prevents duplicate submissions and cancels in-flight setup', async () => {
@@ -260,12 +271,12 @@ describe('Private Mode routes and settings', () => {
     click('Unlock');
     const overlay = await screen.findByRole('dialog', { name: 'Opening Private Mode' });
     expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
-    expect(screen.queryByText('Private Mode is unlocked.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Private Library' })).not.toBeInTheDocument();
     fireEvent.click(within(overlay).getByRole('button', { name: 'Cancel' }));
     await waitPrompt();
     await act(async () => { initialize(); });
     expect(lock).toHaveBeenCalled();
-    expect(screen.queryByText('Private Mode is unlocked.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Private Library' })).not.toBeInTheDocument();
 
     check.mockRejectedValueOnce(new Error('Simulated initialization failure'));
     fill('Password', PASSWORD);
@@ -275,15 +286,40 @@ describe('Private Mode routes and settings', () => {
     expect(field('Password')).toHaveValue('');
     fill('Password', PASSWORD);
     click('Unlock');
-    expect(await screen.findByText('Private Mode is unlocked.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Private Library' })).toBeInTheDocument();
+    expect(screen.getByText('hidden title while opening')).toBeInTheDocument();
+    expect(screen.queryByText('Your private library is empty')).not.toBeInTheDocument();
+    click('List view');
+    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
+    const status = screen.getByRole('combobox', { name: 'Status' });
+    fireEvent.change(status, { target: { value: 'reading' } });
+    expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
+    fireEvent.change(status, { target: { value: '' } });
+    expect(screen.getByText('hidden title while opening')).toBeInTheDocument();
+    const search = screen.getByRole('textbox', { name: 'Search private books' });
+    fireEvent.change(search, { target: { value: 'a private query with no match' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(await screen.findByText(/no private books match/i)).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Library' }));
+    expect(await screen.findByRole('button', { name: 'Import Book' })).toBeInTheDocument();
+    expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
+    expect(JSON.stringify(sessionStorage)).not.toContain('a private query');
+    expect(JSON.stringify(localStorage)).not.toContain('a private query');
   }, 15000);
 
   it('scopes the fixed theme to Private Mode without changing the ordinary theme or tab title', async () => {
+    await saveSettings({ ...DEFAULT_SETTINGS, theme: 'sepia' });
     const preference = localStorage.getItem('webxreader.preferences.v1');
     app('/private-mode/');
     const heading = await screen.findByRole('heading', { name: 'Private Mode' });
     expect(heading.closest('.theme')).not.toBeNull();
     const theme = document.documentElement.dataset.theme;
+    expect(theme).toBe('sepia');
+    const header = screen.getByRole('banner');
+    expect(header.closest('.theme')).not.toBeNull();
+    expect(within(header).getByText('WebXReader')).toBeInTheDocument();
+    expect(within(header).getByRole('button', { name: 'Beta' })).toBeInTheDocument();
+    expect(header.querySelector('img')).toHaveAttribute('src', '/webxreader.svg');
     expect(document.title).toBe('WebXReader');
     const navigation = screen.getByRole('navigation', { name: 'Main navigation' });
     fireEvent.click(within(navigation).getByRole('link', { name: 'Library' }));
@@ -292,6 +328,57 @@ describe('Private Mode routes and settings', () => {
     expect(document.documentElement.dataset.theme).toBe(theme);
     expect(localStorage.getItem('webxreader.preferences.v1')).toBe(preference);
   });
+
+  it('shows successful direct imports after a partial batch failure without adding ordinary books', async () => {
+    await seed();
+    await clearDatabase();
+    app();
+    await waitPrompt();
+    fill('Password', PASSWORD);
+    click('Unlock');
+    expect(await screen.findByText('Your private library is empty')).toBeInTheDocument();
+    fireEvent.change(field('Private files'), { target: { files: [
+      new File(['The private text body'], 'secret-fiction.txt'), new File(['not supported'], 'invalid.unrecognized'),
+    ] } });
+    expect(await screen.findByText('secret fiction')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Unsupported file type');
+    expect(screen.getByText('1 imported, 1 failed.')).toBeInTheDocument();
+    expect(await listBooks()).toEqual([]);
+  }, 15000);
+
+  it('requires confirmation for Move and keeps a multi-selection when returning to Copy', async () => {
+    await seed();
+    await clearDatabase();
+    const ordinary: Book = {
+      id: 'one', title: 'Ordinary book one', author: 'Author', description: '', language: '', publisher: '', publicationDate: '',
+      identifiers: {}, sourceFormat: 'txt', originalFilename: 'one.txt', fileSize: 4, contentHash: 'one', importedAt: 1,
+      updatedAt: 1, userTags: [], userRating: null, favorite: false, archived: false, readingStatus: 'unread',
+      lastOpenedAt: null, tableOfContents: [], totalChapters: 1,
+    };
+    await saveBookBundle(ordinary, { bookId: 'one', format: 'txt', rawText: 'one body' });
+    await saveBookBundle({ ...ordinary, id: 'two', title: 'Ordinary book two', contentHash: 'two' },
+      { bookId: 'two', format: 'txt', rawText: 'two body' });
+    app();
+    await waitPrompt();
+    fill('Password', PASSWORD);
+    click('Unlock');
+    fireEvent.click(await screen.findByRole('button', { name: 'Import from Library' }));
+    const picker = screen.getByRole('dialog', { name: 'Import from Library' });
+    expect(picker).toHaveClass('theme');
+    fireEvent.click(await within(picker).findByRole('checkbox', { name: /Ordinary book one/ }));
+    fireEvent.click(within(picker).getByRole('checkbox', { name: /Ordinary book two/ }));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Move to Private Mode' }));
+    const confirmation = screen.getByRole('dialog', { name: 'Move books to Private Mode?' });
+    expect(await getBook('one')).toBeDefined();
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Back' }));
+    expect(within(picker).getByText('2 selected')).toBeInTheDocument();
+    fireEvent.click(within(picker).getByRole('button', { name: 'Copy to Private Mode' }));
+    expect(await screen.findByText('2 copied.')).toBeInTheDocument();
+    expect(screen.getByText('Ordinary book one')).toBeInTheDocument();
+    expect(screen.getByText('Ordinary book two')).toBeInTheDocument();
+    expect(await listBooks()).toHaveLength(2);
+    await clearDatabase();
+  }, 15000);
 
   it('shows only selected recovery questions and revokes temporary authorization on cancellation', async () => {
     await seed();
@@ -348,7 +435,7 @@ describe('Private Mode routes and settings', () => {
       await expect(unlockPrivateMode({ kind: 'password', password: PASSWORD }, signal())).rejects.toThrow();
       const verified = await unlockPrivateMode({ kind: 'password', password: NEW_PASSWORD }, signal());
       try {
-        expect(await verified.session.getDocumentInfo(id)).toMatchObject({ metadata: { title } });
+        expect(await verified.session.getDocumentInfo(id)).toMatchObject({ metadata: { book: { title } } });
       } finally {
         verified.dispose();
       }

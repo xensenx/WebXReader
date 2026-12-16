@@ -2,6 +2,7 @@
  * Empty state component for displaying when there's no content.
  */
 
+import type { ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import styles from './EmptyState.module.css';
 
@@ -15,9 +16,10 @@ interface EmptyStateProps {
   title: string;
   description: string;
   action?: EmptyStateAction;
+  children?: ReactNode;
 }
 
-export function EmptyState({ icon: Icon, title, description, action }: EmptyStateProps) {
+export function EmptyState({ icon: Icon, title, description, action, children }: EmptyStateProps) {
   return (
     <div className={styles.container} role="status">
       <div className={styles.iconWrapper}>
@@ -34,6 +36,7 @@ export function EmptyState({ icon: Icon, title, description, action }: EmptyStat
           {action.label}
         </button>
       )}
+      {children}
     </div>
   );
 }

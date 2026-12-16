@@ -1,0 +1,46 @@
+.library {
+  min-height: var(--workspace-viewport-height, 100dvh);
+}
+
+.header,
+.actions,
+.toolbar,
+.warning,
+.progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.header {
+  justify-content: space-between;
+  margin-bottom: var(--space-4);
+}
+
+.header .heading { margin: 0; }
+.heading:focus { outline: none; }
+.toolbar { margin-bottom: var(--space-5); }
+.toolbar > :first-child { flex: 1 1 14rem; }
+.toolbar label { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text-secondary); }
+.toolbar select {
+  padding: var(--space-2);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.progress,
+.message,
+.warning,
+.error { margin-bottom: var(--space-4); }
+.message,
+.progress { color: var(--color-text-secondary); }
+.progress progress { accent-color: var(--color-accent); max-width: 100%; }
+.warning { color: var(--color-warning); }
+.error { color: var(--color-danger); }
+.dialogText { display: grid; gap: var(--space-3); padding: var(--space-5); }
+.dialogText .actions { justify-content: flex-end; }
+.picker:not([hidden]) { display: flex; min-height: 0; }

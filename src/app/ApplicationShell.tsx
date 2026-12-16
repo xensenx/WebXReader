@@ -390,7 +390,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
             else void updateSettings({ sidebarExpanded: !expanded }).catch(() => {});
           }}
           pageTitle={pageTitle}
-          showBrand={!isPrivate}
+          dialogClassName={isPrivate ? privateModeTheme.theme : undefined}
           search={headerSearch}
           searchLabel={isSeriesBrowser ? 'Series' : 'Library'}
           actions={headerActions}

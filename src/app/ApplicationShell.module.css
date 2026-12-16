@@ -30,7 +30,7 @@
   align-self: start;
   height: var(--workspace-viewport-height);
   min-width: 0;
-  background: var(--shell-bg);
+  background: var(--shell-sidebar-bg, var(--shell-bg));
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: thin;

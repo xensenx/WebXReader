@@ -1,4 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { loadPrivateCatalog, type PrivateCatalog } from '../../features/private-mode/private-library';
 import type { VaultSession } from '../../core/private-storage/vault-session';
 import { Button } from '../common/Button';
 import { PrivateModeLogo } from './PrivateCredentialForms';
@@ -11,7 +12,7 @@ const ANIMATION_URL = `${import.meta.env.BASE_URL}webxreader-lock-animation.svg`
 
 export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }: {
   session: VaultSession;
-  onReady: (session: VaultSession) => void;
+  onReady: (session: VaultSession, catalog: PrivateCatalog) => void;
   onFailure: (session: VaultSession) => void;
   onCancel: () => void;
 }) {
@@ -99,12 +100,13 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
       });
     }
 
-    void Promise.all([session.checkAccess(signal), presented]).then(async () => {
+    const initialize = session.checkAccess(signal).then(() => loadPrivateCatalog(session, signal));
+    void Promise.all([initialize, presented]).then(async ([catalog]) => {
       signal.throwIfAborted();
       // Fence the handoff against credential changes during the presentation.
       await session.checkAccess(signal);
       signal.throwIfAborted();
-      ready(session);
+      ready(session, catalog);
     }).catch(reportFailure);
 
     return () => {
@@ -118,13 +120,13 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
   return (
     <dialog ref={dialog} className={`${styles.entryTransition} ${privateModeTheme.theme}`} aria-label="Opening Private Mode"
       onCancel={(event) => { event.preventDefault(); onCancel(); }}>
-      <div className={styles.entryMark}>
-        {image === null && <PrivateModeLogo className={styles.entryImage} />}
-        {image && <img className={styles.entryImage} alt="" src={image} width="1320" height="1380"
-          onLoad={() => imageEvents.current?.loaded()} onError={() => imageEvents.current?.failed()} />}
-      </div>
-      <div className={styles.entryControls}>
-        <p role="status">Opening Private Mode…</p>
+      <div className={styles.entryGroup}>
+        <div className={styles.entryMark}>
+          {image === null && <PrivateModeLogo className={styles.entryImage} />}
+          {image && <img className={styles.entryImage} alt="" src={image} width="1320" height="1380"
+            onLoad={() => imageEvents.current?.loaded()} onError={() => imageEvents.current?.failed()} />}
+        </div>
+        <p role="status">Decrypting your files...</p>
         <Button ref={cancel} type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </dialog>

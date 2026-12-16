@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useWorkspace } from '../../app/workspace-context';
+import type { PrivateCatalog } from '../../features/private-mode/private-library';
 import type { RecoveryAnswer } from '../../core/crypto/vault-crypto';
 import type { VaultSession } from '../../core/private-storage/vault-session';
 import { configurePrivateMode, unlockPrivateMode } from '../../features/private-mode/vault-access';
@@ -7,20 +9,18 @@ import { Button } from '../common/Button';
 import { NewPasswordForm, PasswordPrompt, PrivateModeLogo, RecoveryQuestionsForm } from './PrivateCredentialForms';
 import { PrivateCredentialChange } from './PrivateCredentialChange';
 import { PrivateEntryTransition } from './PrivateEntryTransition';
+import { PrivateLibrary } from './PrivateLibrary';
 import styles from './PrivateMode.module.css';
 
-function PrivateModeFrame({ children, wide, unlocked, step }: {
+function PrivateModeFrame({ children, wide, step }: {
   children: ReactNode;
   wide?: boolean;
-  unlocked?: boolean;
   step?: number;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    if (unlocked) heading.current?.focus({ preventScroll: true });
-  }, [unlocked]);
+  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   return (
-    <main className={unlocked ? `${styles.page} ${styles.unlocked}` : styles.page} aria-labelledby="private-mode-heading">
+    <main className={styles.page} aria-labelledby="private-mode-heading">
       <section className={wide ? styles.wide : styles.panel}>
         <div className={styles.brand}>
           <PrivateModeLogo />
@@ -73,8 +73,10 @@ function RiskAcknowledgement({ pending, error, onBack, onCancel, onSubmit }: {
 
 export default function PrivateModePage() {
   const { state, refresh } = usePrivateConfiguration();
-  const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'acknowledge' | 'recover' | 'authenticated'>('entry');
+  const workspace = useWorkspace();
+  const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'acknowledge' | 'recover'>('entry');
   const [openingSession, setOpeningSession] = useState<VaultSession>();
+  const [unlocked, setUnlocked] = useState<{ session: VaultSession; catalog: PrivateCatalog }>();
   const [message, setMessage] = useState('');
   const [entryError, setEntryError] = useState('');
   const [draftPassword, setDraftPassword] = useState('');
@@ -114,16 +116,17 @@ export default function PrivateModePage() {
     active?.dispose();
     clearDraft();
     setOpeningSession(undefined);
+    setUnlocked(undefined);
     refresh();
     setStep('entry');
   }
 
   if (openingSession) {
     return <PrivateEntryTransition session={openingSession} onCancel={returnToEntry}
-      onReady={(session) => {
+      onReady={(session, catalog) => {
         if (connection.current?.session !== session || session.signal.aborted) return;
         setOpeningSession(undefined);
-        setStep('authenticated');
+        setUnlocked({ session, catalog });
       }}
       onFailure={(session) => {
         if (connection.current?.session !== session) return;
@@ -131,8 +134,13 @@ export default function PrivateModePage() {
         returnToEntry();
       }} />;
   }
-  if (step === 'authenticated') {
-    return <PrivateModeFrame unlocked><p className={styles.centered} role="status">Private Mode is unlocked.</p></PrivateModeFrame>;
+  if (unlocked) {
+    return <PrivateLibrary session={unlocked.session} initial={unlocked.catalog}
+      onOrdinaryChange={workspace?.library.refreshBooks} onInvalidated={() => {
+        if (connection.current?.session !== unlocked.session) return;
+        setEntryError('Private Mode was locked. Unlock again to continue.');
+        returnToEntry();
+      }} />;
   }
   if (state.kind === 'loading') {
     return <PrivateModeFrame><p className={styles.centered} role="status">Checking Private Mode…</p></PrivateModeFrame>;

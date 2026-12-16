@@ -18,6 +18,7 @@ interface MainPageHeaderProps {
   toggleRef: Ref<HTMLButtonElement>;
   pageTitle?: string;
   showBrand?: boolean;
+  dialogClassName?: string;
   search?: ReactNode;
   searchLabel?: string;
   actions?: ReactNode;
@@ -37,6 +38,7 @@ export function MainPageHeader({
   toggleRef,
   pageTitle,
   showBrand = true,
+  dialogClassName,
   search,
   searchLabel = 'Search',
   actions,
@@ -130,7 +132,7 @@ export function MainPageHeader({
         </div>
       )}
 
-      <Modal isOpen={betaOpen} onClose={() => setBetaOpen(false)} title="WebXReader Beta">
+      <Modal isOpen={betaOpen} onClose={() => setBetaOpen(false)} title="WebXReader Beta" className={dialogClassName}>
         <div className={styles.betaDetails}>
           <p><strong>This app is still a work in progress!</strong></p>
           <p>Many planned features are still being built, and we’re continuing to improve the reading experience.</p>

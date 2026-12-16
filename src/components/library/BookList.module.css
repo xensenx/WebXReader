@@ -51,7 +51,7 @@
   cursor: not-allowed;
 }
 
-.row:hover .rowSurface {
+.row:not([data-static]):hover .rowSurface {
   background-color: var(--shell-surface-hover, var(--color-surface-hover));
   border-radius: var(--radius-md);
 }
@@ -517,4 +517,8 @@
   :global([data-drag-active='true']) .rowGroupingTarget:hover .rowSurface {
     transform: none;
   }
+}
+
+.row[data-static] {
+  cursor: default;
 }

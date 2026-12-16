@@ -38,7 +38,7 @@
   width: min(304px, 88vw);
   max-height: 100dvh;
   border-radius: 0;
-  background-color: var(--shell-bg);
+  background-color: var(--shell-sidebar-bg, var(--shell-bg));
 }
 
 .startOverlay .content {

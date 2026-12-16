@@ -19,7 +19,7 @@ export interface BookItemProps {
   volumeLabel?: string;
   shelfLabel?: string;
   reorderId?: string;
-  onOpen: (id: string) => void;
+  onOpen?: (id: string) => void;
   actions?: BookMenuActions;
   selectionMode?: boolean;
   selected?: boolean;

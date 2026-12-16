@@ -21,6 +21,9 @@ export interface BookPickerProps {
   getBadgeLabel?: (book: LibraryBook) => string | undefined;
   itemLabels?: ReadonlyMap<string, string>;
   applyLabel?: string;
+  onSecondaryApply?: (ids: string[]) => void;
+  secondaryApplyLabel?: string;
+  privateMode?: boolean;
   autoFocusSearch?: boolean;
   saving?: boolean;
 }
@@ -35,6 +38,9 @@ export function BookPicker({
   getBadgeLabel,
   itemLabels,
   applyLabel = 'Use selected books',
+  onSecondaryApply,
+  secondaryApplyLabel,
+  privateMode,
   autoFocusSearch = true,
   saving = false,
 }: BookPickerProps) {
@@ -61,6 +67,7 @@ export function BookPicker({
       <div className={styles.toolbar}>
         <SearchInput
           inputRef={searchRef}
+          privateMode={privateMode}
           value={query}
           placeholder="Search title or filename"
           onChange={(value) => {
@@ -98,6 +105,10 @@ export function BookPicker({
       <div className={styles.footer}>
         <span className={styles.count} role="status">{selection.length} selected</span>
         <Button type="button" onClick={onCancel} disabled={saving}>Cancel</Button>
+        {onSecondaryApply && (
+          <Button type="button" disabled={saving || (requireSelection && !selection.length)}
+            onClick={() => onSecondaryApply(selection)}>{secondaryApplyLabel}</Button>
+        )}
         <Button
           type="button"
           variant="primary"

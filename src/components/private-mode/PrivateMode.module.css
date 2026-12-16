@@ -96,7 +96,7 @@
   padding-block: 0;
   padding-inline: var(--space-3) 3.25rem;
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control-border, var(--color-border));
   border-radius: var(--radius-md);
   color: var(--color-text);
   font: inherit;
@@ -104,11 +104,21 @@
 
 .secretInput .visibilityToggle {
   position: absolute;
-  inset-block: 1px;
-  inset-inline-end: 1px;
-  width: 2.75rem;
-  min-height: 0;
+  inset-block-start: 50%;
+  inset-inline-end: var(--space-1);
+  transform: translateY(-50%);
+  width: 2.25rem;
+  height: 2rem;
   padding: 0;
+}
+
+/* Leave the trailing slot free for built-in and extension password managers. */
+.secretInput input[autocomplete$="password"] {
+  padding-inline-end: 5.25rem;
+}
+
+.secretInput input[autocomplete$="password"] + .visibilityToggle {
+  inset-inline-end: 2.25rem;
 }
 
 .questionChoice {
@@ -160,8 +170,15 @@
   margin-top: var(--space-1);
 }
 
+.unlockActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
 .alternative {
-  justify-self: start;
+  margin-inline-start: calc(-1 * var(--space-3));
 }
 
 .dialogContent {
@@ -201,7 +218,7 @@
   margin: 0;
   padding: 0;
   border: none;
-  background: #03045e;
+  background: var(--color-bg);
 }
 
 .entryTransition[open] {
@@ -210,11 +227,21 @@
 }
 
 .entryTransition::backdrop {
-  background: #03045e;
+  background: var(--color-bg);
+}
+
+.entryGroup {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--color-text-secondary);
 }
 
 .entryMark {
-  width: clamp(7rem, 32vmin, 15rem);
+  /* The lock occupies less than the full 1320-unit viewBox width. */
+  width: clamp(7rem, 26vmin, 9rem);
   aspect-ratio: 1320 / 1380;
 }
 
@@ -225,14 +252,17 @@
   object-fit: contain;
 }
 
-.entryControls {
-  position: absolute;
-  inset-inline: var(--space-4);
-  inset-block-end: max(var(--space-4), env(safe-area-inset-bottom));
-  display: grid;
-  justify-items: center;
-  gap: var(--space-2);
-  color: var(--color-text-secondary);
+.entryGroup p {
+  margin: 0;
+}
+
+.entryGroup button {
+  margin-top: var(--space-1);
+}
+
+.brand h1[tabindex="-1"]:focus,
+.legend[tabindex="-1"]:focus {
+  outline: none;
 }
 
 @keyframes reveal-private-mode {

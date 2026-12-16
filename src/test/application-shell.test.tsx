@@ -128,12 +128,14 @@ it('shows route-specific actions and hides search, import, and tools on non-tool
     fireEvent.click(navigation().getByRole('link', { name: linkName }));
     if (expectedTitle) {
       expect(header.getByRole('heading', { level: 1, name: expectedTitle })).toBeInTheDocument();
+      expect(header.queryByText('WebXReader')).toBeNull();
+      expect(header.queryByRole('button', { name: 'Beta' })).toBeNull();
     } else {
       expect(await screen.findByRole('heading', { level: 1, name: 'Private Mode' })).toBeInTheDocument();
       expect(header.queryByRole('heading')).toBeNull();
+      expect(header.getByText('WebXReader')).toBeInTheDocument();
+      expect(header.getByRole('button', { name: 'Beta' })).toBeInTheDocument();
     }
-    expect(header.queryByText('WebXReader')).toBeNull();
-    expect(header.queryByRole('button', { name: 'Beta' })).toBeNull();
     expect(header.queryByRole('button', { name: 'Import Book' })).toBeNull();
     expect(header.queryByRole('button', { name: /tools/i })).toBeNull();
     expect(header.queryByRole('search')).toBeNull();
