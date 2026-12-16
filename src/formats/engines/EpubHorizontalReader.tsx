@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 import { handleReaderLink } from '../../core/security/reader-links';
 import { epubLinkPage, measureEpubFragments } from './epub-navigation';
 import { embeddedImageUrl } from '../../core/security/url-policy';
@@ -221,6 +222,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
     },
     ref
   ) {
+    const privateReader = useReaderPrivacy();
     const containerRef = useRef<HTMLDivElement>(null);
     const scrollTrackRef = useRef<HTMLDivElement>(null);
 
@@ -647,7 +649,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
                 styleKey: body.getAttribute('data-epub-style') ?? undefined,
               });
             } catch (err) {
-              console.warn('Failed to parse spine section:', section.href, err);
+              if (!privateReader) console.warn('Failed to parse spine section:', section.href, err);
             } finally {
               try {
                 section.unload();
@@ -662,7 +664,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
           parsedSectionsRef.current = parsedList;
           layoutPages(parsedList, dims, settingsRef.current, undefined, initialProgressFractionRef.current);
         } catch (err) {
-          console.error('Failed to parse EPUB publication in horizontal reader:', err);
+          if (!privateReader) console.error('Failed to parse EPUB publication in horizontal reader:', err);
         } finally {
           if (isMounted) setLoading(false);
         }
@@ -676,7 +678,7 @@ export const EpubHorizontalReader = forwardRef<EpubReaderHandle, EpubHorizontalR
         bookRef.current = null;
         void initialization.then(() => openedBook?.destroy()).catch(() => {});
       };
-    }, [fileData, layoutPages]);
+    }, [fileData, layoutPages, privateReader]);
 
     // Re-layout when typography settings change without re-reading the publication
     useEffect(() => {

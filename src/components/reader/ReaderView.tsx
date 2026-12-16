@@ -1,6 +1,6 @@
 /**
  * ReaderView: the dedicated desktop-class novel reader environment.
- * Keep the browser tab title bound to the active book; this is intentional product behavior.
+ * The shared presentation receives its persistence and navigation from the active library.
  */
 
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -20,7 +20,6 @@ import {
   X,
 } from 'lucide-react';
 
-import { getBook, getBookContent, markBookOpened, updateBook, saveBookContent, saveRecoveredEpubCover } from '../../core/storage/database';
 import { useAppBack } from '../../app/navigation';
 import { useReadingProgress } from '../../hooks/useReadingProgress';
 import { useBookmarks } from '../../hooks/useBookmarks';
@@ -55,6 +54,8 @@ import {
   type ImageReaderHandle,
 } from '../../formats';
 
+import { ordinaryReaderData, type ReaderData } from '../../features/reader/reader-data';
+import { ReaderAnnotations } from './ReaderAnnotations';
 import styles from './ReaderView.module.css';
 
 // These engines are large and are loaded on demand when opening their respective formats.
@@ -167,9 +168,27 @@ export function ReaderView() {
   const returnPath = isShelfId(fromShelf) ? getShelfPath(fromShelf) : typeof fromSeries === 'string' ? getSeriesPath(fromSeries) : '/';
   const backLabel = fromWorkspace ? workspaceBack.backLabel
     : isShelfId(fromShelf) ? 'Back to shelf' : returnPath === '/' ? 'Back to Library' : 'Back to series';
-  const returnLabel = backLabel.replace(/^Back /, 'Return ');
   const goBack = () => fromWorkspace ? workspaceBack.goBack() : navigate(returnPath);
   const seriesContext = useBookSeries(bookId);
+  const openOrdinaryImage = useCallback((id: string) => navigate(`/read/${id}`), [navigate]);
+  return <ReaderSurface bookId={bookId} data={ordinaryReaderData} seriesContext={seriesContext} goBack={goBack} backLabel={backLabel}
+    adjacentState={{ fromSeries, fromShelf }} openOrdinaryImage={openOrdinaryImage} />;
+}
+
+export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, adjacentState, openOrdinaryImage, onAdjacent, canGoPrevious, canGoNext }: {
+  bookId?: string;
+  data: ReaderData;
+  seriesContext?: ReturnType<typeof useBookSeries>;
+  goBack: () => void;
+  backLabel: string;
+  openOrdinaryImage?: (id: string) => void;
+  adjacentState?: { fromSeries: unknown; fromShelf: unknown };
+  onAdjacent?: (direction: -1 | 1) => void;
+  canGoPrevious?: boolean;
+  canGoNext?: boolean;
+}) {
+  const privateMode = data.kind === 'private';
+  const returnLabel = backLabel.replace(/^Back /, 'Return ');
   const [dismissedRecommendation, setDismissedRecommendation] = useState<string>();
 
   const [book, setBook] = useState<Book | null>(null);
@@ -187,6 +206,9 @@ export function ReaderView() {
   const [tocOpen, setTocOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [readerNotice, setReaderNotice] = useState('');
+  const [readerPageCount, setReaderPageCount] = useState(0);
+
 
   // Hooks
   const {
@@ -195,8 +217,8 @@ export function ReaderView() {
     updateProgress,
     flush,
     getCurrentProgress,
-  } = useReadingProgress(bookId || '');
-  const { bookmarks, addBookmark, removeBookmark } = useBookmarks(bookId || '');
+  } = useReadingProgress(bookId || '', data);
+  const { bookmarks, addBookmark, removeBookmark } = useBookmarks(bookId || '', data);
   const {
     settings: readerSettings,
     loading: readerSettingsLoading,
@@ -204,7 +226,7 @@ export function ReaderView() {
     resetBookSettings,
     isCustomBook,
     setIsCustomBook,
-  } = useReaderSettings(bookId || '', book?.sourceFormat);
+  } = useReaderSettings(bookId || '', book?.sourceFormat, data);
 
 
   const epubReaderRef = useRef<EpubReaderHandle>(null);
@@ -229,12 +251,12 @@ export function ReaderView() {
 
   // Keep this behavior: the browser tab shows the active book while reading and the short app name elsewhere.
   useEffect(() => {
-    const activeBookTitle = book && book.id === bookId ? book.title.trim() : '';
+    const activeBookTitle = !privateMode && book && book.id === bookId ? book.title.trim() : '';
     document.title = activeBookTitle || 'WebXReader';
     return () => {
       document.title = 'WebXReader';
     };
-  }, [book?.id, book?.title, bookId]);
+  }, [book?.id, book?.title, bookId, privateMode]);
 
   const isEpub = book?.sourceFormat === 'epub' && Boolean(content?.originalFile);
   const isPdf = book?.sourceFormat === 'pdf' && Boolean(content?.originalFile);
@@ -337,13 +359,14 @@ export function ReaderView() {
       return;
     }
 
+    const controller = new AbortController();
     let isMounted = true;
     async function loadData() {
       try {
         setLoading(true);
         setError(null);
 
-        const [b, c] = await Promise.all([getBook(bookId!), getBookContent(bookId!)]);
+        const { book: b, content: c } = await data.load(bookId!, controller.signal);
 
         if (!isMounted) return;
 
@@ -352,53 +375,11 @@ export function ReaderView() {
           setLoading(false);
           return;
         }
-        if (c.format === 'epub' && c.originalFile) {
-          const { openBudgetedZip } = await import('../../core/parsing/zip-budget');
-          const zip = await openBudgetedZip(c.originalFile);
-          if (!isMounted) return;
-          if (!b.coverImage && b.originalCoverImage === undefined) {
-            void import('../../core/parsing/epub-cover')
-              .then(({ extractEpubCover }) => extractEpubCover(zip))
-              .then((cover) => saveRecoveredEpubCover(b.id, cover)).catch(() => {});
-          }
-        }
-
-        // Optimization: strip dead originalFile buffer and re-split oversized single chapter
-        if (c.format === 'mht') {
-          let updated = false;
-          if (c.originalFile) {
-            delete c.originalFile;
-            updated = true;
-          }
-          if (c.chapters && c.chapters.length === 1 && (c.rawText?.length ?? c.chapters[0].content?.length ?? 0) > 25000) {
-            const { splitHtmlIntoChapters } = await import('../../core/parsing/mht-parser');
-            if (!isMounted) return;
-            const newChapters = splitHtmlIntoChapters(c.chapters[0].content!, b.title);
-            if (newChapters.length > 1) {
-              newChapters[0].id = c.chapters[0].id;
-              c.chapters = newChapters;
-              b.tableOfContents = newChapters.map((ch) => ({
-                id: ch.id,
-                title: ch.title,
-                level: ch.level,
-                order: ch.order,
-              }));
-              b.totalChapters = newChapters.length;
-              updateBook(b).catch(() => {});
-              updated = true;
-            }
-          }
-          if (updated) {
-            saveBookContent(c).catch(() => {});
-          }
-        }
-
-        void markBookOpened(b.id).catch(() => {});
         setBook(b);
         setContent(c);
       } catch (err) {
         if (isMounted) {
-          setError(`Failed to open book: ${err instanceof Error ? err.message : String(err)}`);
+          setError(privateMode ? 'Could not open this private book.' : `Failed to open book: ${err instanceof Error ? err.message : String(err)}`);
         }
       } finally {
         if (isMounted) {
@@ -410,9 +391,10 @@ export function ReaderView() {
     loadData();
     return () => {
       isMounted = false;
+      controller.abort();
       flushRef.current();
     };
-  }, [bookId]);
+  }, [bookId, data, privateMode]);
 
   // Fullscreen toggle handler
   const toggleFullscreen = useCallback(() => {
@@ -591,13 +573,13 @@ export function ReaderView() {
       ? `${currentChapter.title}`
       : `Bookmark (${Math.round(currentFraction * 100)}%)`;
 
-    await addBookmark({
+    try { await addBookmark({
       chapterId: bookmarkChapterId,
       position: currentFraction,
       epubCfi: currentProgress?.epubCfi,
       selectedText: '',
       label,
-    });
+    }); } catch { setReaderNotice('Could not save this bookmark.'); }
   };
 
   // Handle jumping to bookmark
@@ -634,10 +616,20 @@ export function ReaderView() {
     }
   };
 
+  const fallbackToc = useMemo<Chapter[]>(() => {
+    if (!privateMode || book?.tableOfContents.length || !readerPageCount) return [];
+    const step = readerPageCount > 100 ? Math.ceil(readerPageCount / 100) : 1;
+    return Array.from({ length: Math.ceil(readerPageCount / step) }, (_, index) => {
+      const page = index * step + 1;
+      return { id: `page-${page}`, title: `Page ${page}`, href: String(page), order: index, level: 0 };
+    });
+  }, [book?.tableOfContents.length, privateMode, readerPageCount]);
+  const toc = book?.tableOfContents.length ? book.tableOfContents : fallbackToc;
+
   // Handle jumping to chapter
   const handleSelectChapter = (chapterId: string) => {
     setActiveChapterId(chapterId);
-    const chapter = findChapter(book?.tableOfContents ?? [], chapterId);
+    const chapter = findChapter(toc, chapterId);
 
     if (isArchive && chapter?.href) {
       archiveReaderRef.current?.goToEntry(chapter.href);
@@ -676,7 +668,7 @@ export function ReaderView() {
     loading ||
     progressLoading ||
     readerSettingsLoading ||
-    (bookId !== undefined && book?.id !== bookId)
+    (book?.id !== undefined && book.id !== bookId && !error)
   ) {
     return (
       <div className={styles.container}>
@@ -738,7 +730,7 @@ export function ReaderView() {
 
   return (
     <div
-      className={styles.container}
+      className={styles.container} data-private-reader={privateMode || undefined}
     >
       {/* Reader Header */}
       <header
@@ -778,6 +770,15 @@ export function ReaderView() {
         </div>
 
         <div className={styles.rightGroup}>
+          {onAdjacent && <>
+            <button type="button" className={styles.iconBtn} aria-label="Previous private book" disabled={!canGoPrevious}
+              onClick={() => { flush(); onAdjacent(-1); }}><ArrowLeft size={18} /></button>
+            <button type="button" className={styles.iconBtn} aria-label="Next private book" disabled={!canGoNext}
+              onClick={() => { flush(); onAdjacent(1); }}><ArrowRight size={18} /></button>
+          </>}
+          {data.annotations && <ReaderAnnotations store={data.annotations} bookId={book.id} stage={readerStageRef}
+            chapterId={activeChapterId} progress={liveProgress}
+            onSelect={handleSelectBookmark} />}
           <button
             className={`${styles.iconBtn} ${tocOpen ? styles.iconBtnActive : ''}`}
             onClick={() => setTocOpen((p) => !p)}
@@ -862,6 +863,7 @@ export function ReaderView() {
         </div>
       </header>
 
+      {readerNotice && <p role="alert" className={styles.readerNotice}>{readerNotice}</p>}
       {/* Reading Stage */}
       <main
         ref={readerStageRef}
@@ -874,6 +876,7 @@ export function ReaderView() {
             <PdfReader
               ref={pdfReaderRef}
               fileData={content.originalFile!}
+              onPageCount={privateMode ? setReaderPageCount : undefined}
               initialPage={restoreLocation?.pageIndex !== undefined ? restoreLocation.pageIndex + 1 : 1}
               readingMode={effectiveReaderSettings.readingMode}
               onProgressUpdate={handlePaginatedProgress}
@@ -887,6 +890,7 @@ export function ReaderView() {
             <DjvuReader
               ref={djvuReaderRef}
               fileData={content.originalFile!}
+              onPageCount={privateMode ? setReaderPageCount : undefined}
               initialPage={restoreLocation?.pageIndex !== undefined ? restoreLocation.pageIndex + 1 : 1}
               initialProgressFraction={restoreLocation?.overallProgress}
               initialProgressMode={restoreLocation?.readingMode}
@@ -917,6 +921,8 @@ export function ReaderView() {
             <ImageReader
               ref={imageReaderRef}
               fileData={content.originalFile!}
+              listSiblings={data.listImageSiblings}
+              openSibling={openOrdinaryImage}
               format={book?.sourceFormat}
               book={book}
               fitMode={readerSettings.comicFitMode ?? 'contain'}
@@ -930,6 +936,7 @@ export function ReaderView() {
               ref={cbzReaderRef}
               fileData={content.originalFile!}
               format={book?.sourceFormat}
+              onPageCount={privateMode ? setReaderPageCount : undefined}
               initialPage={restoreLocation?.pageIndex !== undefined ? restoreLocation.pageIndex + 1 : 1}
               readingMode={effectiveReaderSettings.readingMode}
               readingDirection={readerSettings.comicReadingDirection ?? (book?.identifiers?.readingDirection as 'ltr' | 'rtl') ?? 'ltr'}
@@ -1008,7 +1015,7 @@ export function ReaderView() {
       {nextVolume && (
         <aside className={styles.nextVolume} aria-label="Next in series">
           <span className={styles.nextVolumeDetails}><small>Next in series</small><strong>{nextVolume.title}</strong></span>
-          <Link className={styles.nextVolumeLink} to={`/read/${nextVolume.id}`} state={{ fromSeries, fromShelf }} onClick={flush}>
+          <Link className={styles.nextVolumeLink} to={`/read/${nextVolume.id}`} state={adjacentState} onClick={flush}>
             Open next <ArrowRight size={15} aria-hidden="true" />
           </Link>
           <Button size="sm" variant="ghost" type="button" icon={<X size={16} />} aria-label="Dismiss next book"
@@ -1060,7 +1067,7 @@ export function ReaderView() {
       <TableOfContents
         isOpen={tocOpen}
         onClose={() => setTocOpen(false)}
-        chapters={book.tableOfContents}
+        chapters={toc}
         currentChapterId={isArchive ? findChapter(book.tableOfContents, activeChapterId)?.id ?? activeChapterId : activeChapterId}
         onSelectChapter={handleSelectChapter}
       />
@@ -1073,7 +1080,7 @@ export function ReaderView() {
         currentChapterId={activeChapterId}
         currentPosition={currentOverallProgress}
         onAddBookmark={handleCreateBookmark}
-        onRemoveBookmark={removeBookmark}
+        onRemoveBookmark={(id) => { void removeBookmark(id).catch(() => setReaderNotice('Could not remove this bookmark.')); }}
         onSelectBookmark={handleSelectBookmark}
       />
 
@@ -1099,6 +1106,7 @@ export function ReaderView() {
         fixedLayout={isFixedLayout(book?.sourceFormat)}
         format={book?.sourceFormat}
         isCustomBook={isCustomBook}
+        bookOnly={privateMode}
         onToggleCustomBook={setIsCustomBook}
         onUpdate={updateReaderSettings}
 

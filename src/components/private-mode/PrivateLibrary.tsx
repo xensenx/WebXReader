@@ -15,17 +15,18 @@ import { BookList } from '../library/BookList';
 import { LibraryLayoutControls } from '../library/LibraryLayoutControls';
 import library from '../library/LibraryView.module.css';
 import { PrivateLibraryTransfer } from './PrivateLibraryTransfer';
-import presentation from './PrivateMode.module.css';
 import styles from './PrivateLibrary.module.css';
 
 type ImportTask = { operation: 'file'; files: File[] } | { operation: 'copy' | 'move'; ids: string[] };
 type ImportPhase = 'preparing' | 'encrypting' | 'verifying';
 type ImportProgress = { item: number; total: number; phase: ImportPhase | 'cancelling' | 'refreshing'; fraction?: number };
 
-export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChange }: {
+export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChange, onCatalogChange, onOpen }: {
   session: VaultSession;
   initial: PrivateCatalog;
   onInvalidated: () => void;
+  onCatalogChange: (catalog: PrivateCatalog) => void;
+  onOpen: (id: string, orderedIds: string[]) => void;
   onOrdinaryChange?: () => Promise<void>;
 }) {
   const [catalog, setCatalog] = useState(initial);
@@ -107,6 +108,7 @@ export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChan
       const next = await loadPrivateCatalog(session, session.signal);
       if (!active()) return;
       setCatalog(next);
+      onCatalogChange(next);
       setFormat((current) => next.books.some((book) => book.sourceFormat === current) ? current : '');
     } catch {
       if (!active()) return;
@@ -147,7 +149,7 @@ export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChan
     <Button variant="primary" icon={<Upload size={16} />} disabled={Boolean(progress)} onClick={() => fileInput.current?.click()}>Import Book</Button>
     <Button ref={libraryButton} icon={<Library size={16} />} disabled={Boolean(progress)} onClick={() => setPicker(true)}>Import from Library</Button>
   </div>;
-  return <main className={`${library.main} ${styles.library} ${presentation.unlocked}`} aria-labelledby="private-library-title">
+  return <main className={`${library.main} ${styles.library}`} aria-labelledby="private-library-title">
     <div className={styles.header}>
       <h1 id="private-library-title" className={`${library.libraryTitle} ${styles.heading}`} ref={heading} tabIndex={-1}>Private Library</h1>
       {(catalog.books.length > 0 || refreshFailed || catalog.unavailable > 0) && importActions}
@@ -195,7 +197,8 @@ export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChan
         <LibraryLayoutControls layout={layout} onLayoutChange={setLayout} />
       </div>
       {visible.length ? <div className={layout === 'grid' ? library.bookGrid : library.bookList}>
-        {visible.map((book) => <Item key={book.id} book={book} progress={book.readingProgress} />)}
+        {visible.map((book) => <Item key={book.id} book={book} progress={book.readingProgress}
+          selectionDisabled={Boolean(progress)} onOpen={(id) => onOpen(id, visible.map((entry) => entry.id))} />)}
       </div> : <p className={styles.message} role="status">No private books match your search or filter.</p>}
     </>}
     {picker && <PrivateLibraryTransfer signal={session.signal} onClose={() => {

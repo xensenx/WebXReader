@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * Fixed-layout PDF reader powered by pdfjs-dist.
  *
@@ -54,6 +55,7 @@ export interface PdfReaderProps {
   initialPage?: number;
   bookmarkFraction?: number;
   readingMode?: ReadingMode;
+  onPageCount?: (count: number) => void;
   onProgressUpdate: (chapterId: string, progressFraction: number, pageIndex: number) => void;
   onToggleControls?: () => void;
   readerZoom?: number;
@@ -135,6 +137,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     initialPage = 1,
     bookmarkFraction = 0,
     readingMode = 'scroll',
+    onPageCount,
     onProgressUpdate,
     onToggleControls,
     readerZoom = 1,
@@ -144,6 +147,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
   },
   ref
 ) {
+  const privateReader = useReaderPrivacy();
   const isDoubleSided = readingMode === 'vertical';
   const isHorizontal = readingMode === 'horizontal';
   const isPaginated = readingMode === 'paginated';
@@ -158,6 +162,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     setPage(page);
   }, []);
   const [totalPages, setTotalPages] = useState<number>(1);
+  useEffect(() => { if (pdfDoc) onPageCount?.(pdfDoc.numPages); }, [pdfDoc, onPageCount]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
@@ -483,6 +488,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(fileData.slice(0)),
       useSystemFonts: true,
+      verbosity: privateReader ? -1 : undefined,
     });
 
     loadingTask.promise
@@ -498,7 +504,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       })
       .catch((reason: unknown) => {
         if (!active) return;
-        console.error('Failed to load PDF document:', reason);
+        if (!privateReader) console.error('Failed to load PDF document:', reason);
         setError(reason instanceof Error ? reason.message : 'Failed to parse PDF document.');
         setLoading(false);
       });
@@ -507,7 +513,7 @@ export const PdfReader = forwardRef<PdfReaderHandle, PdfReaderProps>(function Pd
       active = false;
       void loadingTask.destroy();
     };
-  }, [fileData, setCurrentPage]);
+  }, [fileData, privateReader, setCurrentPage]);
 
   // Pages resolve their size lazily. Book mode needs only the first page
   // for spread geometry; continuous modes need stable dimensions to seek.

@@ -23,6 +23,7 @@ function ShelfRoute() {
 }
 
 export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: ReactElement }) {
+  const location = useLocation();
   const [libraryReady, setLibraryReady] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const markLibraryReady = useCallback(() => setLibraryReady(true), []);
@@ -51,7 +52,7 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
           <Route path="/series" element={<SeriesView />} />
           <Route path="/series/:seriesId" element={<SeriesView />} />
           <Route path="/private-mode" element={
-            <Suspense fallback={<p role="status">Opening Private Mode…</p>}><PrivateModePage /></Suspense>
+            <Suspense fallback={<p role="status">Opening Private Mode…</p>}><PrivateModePage key={location.key} /></Suspense>
           } />
           <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
           <Route path="/about" element={<InformationPage kind="about" />} />

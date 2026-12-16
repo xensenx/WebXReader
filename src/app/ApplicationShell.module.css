@@ -23,6 +23,12 @@
   grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr) var(--workspace-tools-width);
 }
 
+.shell[data-private-reading] .body {
+  display: block;
+  min-height: 100dvh;
+  transition: none;
+}
+
 .sidebar,
 .toolsSidebar {
   position: sticky;

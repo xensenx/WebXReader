@@ -1,0 +1,68 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { VaultSession } from '../../core/private-storage/vault-session';
+import { VaultConflictError } from '../../core/private-storage/vault-storage';
+import { openPrivateReader, PrivateReaderOpenError } from '../../features/private-mode/private-reader-data';
+import { ReaderPrivacy } from '../../features/reader/reader-privacy';
+import { clearTransientSearchHighlight } from '../../utils/transient-search-highlight';
+import { Button } from '../common/Button';
+import { ReaderSurface } from '../reader/ReaderView';
+import { guardPrivateReader } from './private-reader-privacy';
+import styles from './PrivateMode.module.css';
+
+export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevious, canGoNext, onKeyDown, onInvalidated }: {
+  session: VaultSession;
+  bookId: string;
+  onBack: () => void;
+  onAdjacent: (direction: -1 | 1) => void;
+  canGoPrevious: boolean;
+  canGoNext: boolean;
+  onKeyDown: (event: KeyboardEvent) => void;
+  onInvalidated: () => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const [opened, setOpened] = useState<Awaited<ReturnType<typeof openPrivateReader>>>();
+  const [error, setError] = useState('');
+  const [writeError, setWriteError] = useState('');
+  const invalidated = useRef(onInvalidated);
+  useLayoutEffect(() => { invalidated.current = onInvalidated; }, [onInvalidated]);
+
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (node) return guardPrivateReader(node, onKeyDown);
+  }, [onKeyDown]);
+
+  useEffect(() => {
+    const lifetime = new AbortController();
+    const active = AbortSignal.any([lifetime.signal, session.signal]);
+    let release: (() => void) | undefined;
+    void openPrivateReader(session, bookId, active, (failure) => {
+      if (active.aborted) return;
+      if (failure instanceof VaultConflictError) invalidated.current();
+      else setWriteError('Could not save a private reading change.');
+    }).then((next) => {
+      if (active.aborted) { next.release(); return; }
+      release = next.release;
+      setOpened(next);
+    }).catch((failure) => {
+      if (active.aborted) return;
+      if (failure instanceof VaultConflictError) invalidated.current();
+      else setError(failure instanceof PrivateReaderOpenError ? failure.message : 'Could not authenticate or read this private book.');
+    });
+    return () => { lifetime.abort(); clearTransientSearchHighlight(); release?.(); };
+  }, [bookId, session]);
+
+  const backLabel = 'Back to Private Library';
+  const loading = <main className={styles.readerMessage}>
+    <p role="status">Opening private book…</p>
+    <Button onClick={onBack}>{backLabel}</Button>
+  </main>;
+  return <div ref={root} className={styles.privateReader}>
+    {writeError && <p className={styles.readerNotice} role="alert">{writeError}</p>}
+    {error ? <main className={styles.readerMessage}>
+      <p role="alert">{error}</p><Button onClick={onBack}>{backLabel}</Button>
+    </main> : opened ? <ReaderPrivacy.Provider value={true}>
+      <ReaderSurface bookId={bookId} data={opened.data} goBack={onBack} backLabel={backLabel}
+        onAdjacent={onAdjacent} canGoPrevious={canGoPrevious} canGoNext={canGoNext} />
+    </ReaderPrivacy.Provider> : loading}
+  </div>;
+}

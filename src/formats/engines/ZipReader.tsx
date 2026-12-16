@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * General-purpose Archive Reader & Container Engine (ZIP & RAR).
  *
@@ -163,6 +164,7 @@ export const ArchiveReader = memo(function ArchiveReader({
   onProgressUpdate,
   onToggleControls,
 }: ArchiveReaderProps) {
+  const privateReader = useReaderPrivacy();
   const effectiveType: 'zip' | 'rar' = archiveType || (book?.sourceFormat === 'rar' ? 'rar' : 'zip');
   const [archiveSession, setArchiveSession] = useState<GenericArchiveSession | null>(null);
   const sessionRef = useRef<GenericArchiveSession | null>(null);
@@ -395,6 +397,7 @@ export const ArchiveReader = memo(function ArchiveReader({
           const rarBudget = createArchiveBudget('RAR archive', MAX_ZIP_DECOMPRESSED_SIZE);
           const rarSession = await openRarArchiveSession(fileData, {
             filename: book?.originalFilename || book?.title,
+            quiet: privateReader,
             budgetOptions: {
               budget: rarBudget,
               totalBytes: MAX_ZIP_DECOMPRESSED_SIZE,
@@ -477,7 +480,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       sessionRef.current = null;
       revokeActiveBlobUrls();
     };
-  }, [fileData, effectiveType]);
+  }, [fileData, effectiveType, privateReader]);
 
   // Open an image collection for the current folder or whole archive
   const openImageCollection = (folderFilter = currentFolder) => {

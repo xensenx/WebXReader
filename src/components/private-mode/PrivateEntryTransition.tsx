@@ -7,6 +7,7 @@ import styles from './PrivateMode.module.css';
 import privateModeTheme from './PrivateModeTheme.module.css';
 
 const PLAYBACK_MS = 3_000;
+const IMPACT_MS = 1_540;
 const IMAGE_START_TIMEOUT_MS = 5_000;
 const ANIMATION_URL = `${import.meta.env.BASE_URL}webxreader-lock-animation.svg`;
 
@@ -20,6 +21,7 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
   const cancel = useRef<HTMLButtonElement>(null);
   const imageEvents = useRef<{ loaded(): void; failed(): void } | null>(null);
   const [image, setImage] = useState<string | null>();
+  const [impact, setImpact] = useState(false);
   const ready = useEffectEvent(onReady);
   const failed = useEffectEvent(onFailure);
 
@@ -39,6 +41,7 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
     const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
     let objectUrl: string | undefined;
     let startTimeout: number | undefined;
+    let impactTimeout: number | undefined;
     let playbackTimeout: number | undefined;
     let finishPresentation!: () => void;
     const presented = new Promise<void>((resolve) => { finishPresentation = resolve; });
@@ -53,6 +56,7 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
       asset.abort();
       window.clearTimeout(startTimeout);
       window.clearTimeout(playbackTimeout);
+      window.clearTimeout(impactTimeout);
       imageEvents.current = null;
       releaseImage();
       finishPresentation();
@@ -62,6 +66,7 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
       if (signal.aborted) return;
       stopMedia();
       setImage(null);
+      setImpact(true);
     }
 
     function reportFailure() {
@@ -83,6 +88,7 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
         loaded() {
           if (signal.aborted || playbackTimeout !== undefined) return;
           window.clearTimeout(startTimeout);
+          impactTimeout = window.setTimeout(() => { if (!signal.aborted) setImpact(true); }, IMPACT_MS);
           playbackTimeout = window.setTimeout(finishPresentation, PLAYBACK_MS);
         },
         failed: showStill,
@@ -118,7 +124,8 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
   }, [session]);
 
   return (
-    <dialog ref={dialog} className={`${styles.entryTransition} ${privateModeTheme.theme}`} aria-label="Opening Private Mode"
+    <dialog ref={dialog} className={`${styles.entryTransition} ${privateModeTheme.transition}`} aria-label="Opening Private Mode"
+      data-impact={impact || undefined} data-still={image === null || undefined}
       onCancel={(event) => { event.preventDefault(); onCancel(); }}>
       <div className={styles.entryGroup}>
         <div className={styles.entryMark}>
@@ -127,7 +134,7 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
             onLoad={() => imageEvents.current?.loaded()} onError={() => imageEvents.current?.failed()} />}
         </div>
         <p role="status">Decrypting your files...</p>
-        <Button ref={cancel} type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button className={styles.entryCancel} ref={cancel} type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </dialog>
   );

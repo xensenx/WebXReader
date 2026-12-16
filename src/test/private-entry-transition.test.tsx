@@ -11,6 +11,7 @@ function entry(checkAccess = vi.fn<(signal?: AbortSignal) => Promise<void>>().mo
 }
 
 const image = () => screen.getByRole('dialog', { name: 'Opening Private Mode' }).querySelector('img')!;
+const transition = () => screen.getByRole('dialog', { name: 'Opening Private Mode' });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const flush = () => act(async () => {});
 
@@ -59,7 +60,11 @@ it('waits for image load, plays once for 3,000 ms, and uses a fresh URL per entr
 
   await advance(400);
   fireEvent.load(image());
-  await advance(2_999);
+  await advance(1_539);
+  expect(transition()).not.toHaveAttribute('data-impact');
+  await advance(1);
+  expect(transition()).toHaveAttribute('data-impact', 'true');
+  await advance(1_459);
   expect(onReady).not.toHaveBeenCalled();
   await advance(1);
   expect(onReady).toHaveBeenCalledExactlyOnceWith(first.session, { books: [], unavailable: 0 });
@@ -108,6 +113,8 @@ it('falls back to a still mark when motion is reduced or the asset fails', async
   const first = render(<PrivateEntryTransition session={task.session} onReady={onReady} onFailure={vi.fn()} onCancel={vi.fn()} />);
   await flush();
   expect(image()).toHaveAttribute('src', '/webxreader-lock.svg');
+  expect(transition()).toHaveAttribute('data-still', 'true');
+  expect(transition()).toHaveAttribute('data-impact', 'true');
   expect(fetchAsset).not.toHaveBeenCalled();
   expect(onReady).toHaveBeenCalledTimes(1);
   first.unmount();
@@ -117,6 +124,7 @@ it('falls back to a still mark when motion is reduced or the asset fails', async
   render(<PrivateEntryTransition session={task.session} onReady={onReady} onFailure={vi.fn()} onCancel={vi.fn()} />);
   await flush();
   expect(image()).toHaveAttribute('src', '/webxreader-lock.svg');
+  expect(transition()).toHaveAttribute('data-still', 'true');
   expect(onReady).toHaveBeenCalledTimes(2);
 });
 

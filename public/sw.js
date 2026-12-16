@@ -1,6 +1,6 @@
 // WebXReader Offline Application Shell Service Worker
 const CACHE_PREFIX = 'webxreader-';
-const CACHE_NAME = `${CACHE_PREFIX}shell-v13`;
+const CACHE_NAME = `${CACHE_PREFIX}shell-v14`;
 const CACHE_SIZE_HEADER = 'X-WebXReader-Cache-Bytes';
 const MAX_CACHE_ENTRY_BYTES = 5 * 1024 * 1024;
 const MAX_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -174,14 +174,16 @@ async function discoverWorkspaceAssets() {
     const bounded = await copyResponseWithinLimit(response);
     if (!bounded) return [];
     const manifest = await bounded.response.json();
-    // Keep first offline imports and backups available after moving their
-    // implementations out of the startup graph. Reader engines remain on demand.
+    // Precache local imports and reader engines without loading them into the startup page.
     const deferredParsers = Object.keys(manifest).filter((key) =>
       /^src\/core\/parsing\/(?:[a-z0-9-]+-parser|epub-cover|html-encoding|zip-budget)\.ts$/.test(key));
-    const credentialWorkers = Object.keys(manifest).filter((key) =>
-      manifest[key]?.isWorkerEntry === true && manifest[key].src === 'src/core/crypto/argon2id.worker.ts');
+    const workers = Object.keys(manifest).filter((key) => manifest[key]?.isWorkerEntry === true &&
+      ['src/core/crypto/argon2id.worker.ts', 'src/formats/engines/djvu-render.worker.ts'].includes(manifest[key].src));
+    const readerEntries = Object.keys(manifest).filter((key) =>
+      /^src\/formats\/engines\/(?:Epub|Pdf|Djvu|Cbz|Image|Zip)Reader\.tsx$/.test(key));
     const pending = [
-      ...deferredParsers, ...credentialWorkers, 'src/core/storage/backup-validation.ts', 'src/app/WorkspaceRoutes.tsx',
+      ...deferredParsers, ...workers, ...readerEntries, 'node_modules/7z-wasm/7zz.wasm?url',
+      'src/core/storage/backup-validation.ts', 'src/app/WorkspaceRoutes.tsx',
       'src/components/private-mode/PrivateModePage.tsx', 'src/components/settings/PrivateModeSettings.tsx',
     ];
     const visited = new Set();
@@ -192,7 +194,7 @@ async function discoverWorkspaceAssets() {
       visited.add(key);
       const entry = Object.hasOwn(manifest, key) ? manifest[key] : undefined;
       if (!entry || typeof entry.file !== 'string') continue;
-      const files = [entry.file, ...(Array.isArray(entry.css) ? entry.css : [])];
+      const files = [entry.file, ...(Array.isArray(entry.css) ? entry.css : []), ...(Array.isArray(entry.assets) ? entry.assets : [])];
       for (const file of files) {
         if (typeof file !== 'string') continue;
         const url = appUrl(file);

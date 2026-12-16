@@ -6,7 +6,6 @@ import { Modal } from '../common/Modal';
 import { PrivateModeLogo } from '../private-mode/PrivateCredentialForms';
 import { PrivateCredentialChange } from '../private-mode/PrivateCredentialChange';
 import privateStyles from '../private-mode/PrivateMode.module.css';
-import privateModeTheme from '../private-mode/PrivateModeTheme.module.css';
 import styles from './SettingsView.module.css';
 
 export default function PrivateModeSettings() {
@@ -18,7 +17,7 @@ export default function PrivateModeSettings() {
   const close = () => setAction(null);
 
   return (
-    <section className={`${styles.card} ${privateModeTheme.theme}`} aria-labelledby="private-mode-settings-title">
+    <section className={styles.card} aria-labelledby="private-mode-settings-title">
       <div className={styles.cardHeader}>
         <PrivateModeLogo className={privateStyles.settingsLogo} />
         <div className={styles.cardTitleGroup}>
@@ -54,7 +53,6 @@ export default function PrivateModeSettings() {
         </div>
       </>}
       <Modal isOpen={!!configuration && action !== null} title={action === 'recovery' ? 'Change recovery questions' : 'Change Private Mode password'}
-        className={privateModeTheme.theme}
         titleAddon={<PrivateModeLogo className={privateStyles.settingsLogo} />} size="md"
         returnFocusRef={trigger} onClose={close}>
         {configuration && action && <div className={privateStyles.dialogContent}>

@@ -129,9 +129,10 @@ export async function openComicArchiveSession(
   arrayBuffer: ArrayBuffer,
   fileExtension: string = '7z',
   budgetOptions?: SevenZipBudgetOptions,
+  quiet = false,
 ): Promise<ComicArchiveSession> {
   const listing: string[] = [];
-  const sevenZip = await createSevenZipInstance((line) => listing.push(line));
+  const sevenZip = await createSevenZipInstance((line) => listing.push(line), quiet);
   const FS = sevenZip.FS;
 
   const sessionId = `session_${Date.now()}_${++sessionCounter}`;

@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useWorkspace } from '../../app/workspace-context';
 import type { PrivateCatalog } from '../../features/private-mode/private-library';
 import type { RecoveryAnswer } from '../../core/crypto/vault-crypto';
@@ -10,6 +12,7 @@ import { NewPasswordForm, PasswordPrompt, PrivateModeLogo, RecoveryQuestionsForm
 import { PrivateCredentialChange } from './PrivateCredentialChange';
 import { PrivateEntryTransition } from './PrivateEntryTransition';
 import { PrivateLibrary } from './PrivateLibrary';
+import { PrivateReader } from './PrivateReader';
 import styles from './PrivateMode.module.css';
 
 function PrivateModeFrame({ children, wide, step }: {
@@ -74,14 +77,20 @@ function RiskAcknowledgement({ pending, error, onBack, onCancel, onSubmit }: {
 export default function PrivateModePage() {
   const { state, refresh } = usePrivateConfiguration();
   const workspace = useWorkspace();
+  const navigate = useNavigate();
   const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'acknowledge' | 'recover'>('entry');
   const [openingSession, setOpeningSession] = useState<VaultSession>();
   const [unlocked, setUnlocked] = useState<{ session: VaultSession; catalog: PrivateCatalog }>();
+  const [reader, setReader] = useState<{ index: number; ids: string[] }>();
   const [message, setMessage] = useState('');
   const [entryError, setEntryError] = useState('');
   const [draftPassword, setDraftPassword] = useState('');
   const [draftAnswers, setDraftAnswers] = useState<readonly RecoveryAnswer[]>([]);
   const task = useVaultTask();
+  const surface = useRef<HTMLDivElement>(null);
+  const escapeAt = useRef<number | undefined>(undefined);
+  const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
+  const dispatchKey = useCallback((event: KeyboardEvent) => keyHandler.current(event), []);
   const connection = useRef<Awaited<ReturnType<typeof unlockPrivateMode>> | null>(null);
 
   useLayoutEffect(() => {
@@ -114,12 +123,72 @@ export default function PrivateModePage() {
     const active = connection.current;
     connection.current = null;
     active?.dispose();
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
     clearDraft();
     setOpeningSession(undefined);
     setUnlocked(undefined);
+    setReader(undefined);
     refresh();
     setStep('entry');
   }
+
+  const unlockedSession = unlocked?.session;
+  const onSessionRevoked = useEffectEvent(() => {
+    if (connection.current?.session !== unlockedSession) return;
+    if (surface.current) surface.current.hidden = true;
+    returnToEntry();
+  });
+  useLayoutEffect(() => {
+    if (!unlockedSession) return;
+    const revoke = () => onSessionRevoked();
+    if (unlockedSession.signal.aborted) revoke();
+    else unlockedSession.signal.addEventListener('abort', revoke, { once: true });
+    return () => unlockedSession.signal.removeEventListener('abort', revoke);
+  }, [unlockedSession]);
+
+  const presentation = unlocked ? (reader ? 'reader' : 'library') : 'ordinary';
+  const setPresentation = workspace?.setPrivatePresentation;
+  useLayoutEffect(() => {
+    setPresentation?.(presentation);
+    return () => setPresentation?.('ordinary');
+  }, [presentation, setPresentation]);
+
+  const onPrivateKey = useEffectEvent((event: KeyboardEvent) => {
+    if (reader && (event.ctrlKey || event.metaKey) && ['p', 's'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.key !== 'Escape' || event.repeat) return;
+    const now = performance.now();
+    if (escapeAt.current === undefined || now - escapeAt.current > 500) {
+      escapeAt.current = now;
+      return;
+    }
+    escapeAt.current = undefined;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (surface.current) surface.current.hidden = true;
+    document.getSelection()?.removeAllRanges();
+    flushSync(() => {
+      returnToEntry();
+      navigate('/', { replace: true });
+    });
+  });
+  const onPageHide = useEffectEvent(() => {
+    if (surface.current) surface.current.hidden = true;
+    returnToEntry();
+  });
+  useLayoutEffect(() => {
+    keyHandler.current = (event) => onPrivateKey(event);
+    window.addEventListener('keydown', dispatchKey, true);
+    const hide = () => onPageHide();
+    window.addEventListener('pagehide', hide);
+    return () => {
+      window.removeEventListener('keydown', dispatchKey, true);
+      window.removeEventListener('pagehide', hide);
+    };
+  }, [dispatchKey]);
 
   if (openingSession) {
     return <PrivateEntryTransition session={openingSession} onCancel={returnToEntry}
@@ -135,12 +204,33 @@ export default function PrivateModePage() {
       }} />;
   }
   if (unlocked) {
-    return <PrivateLibrary session={unlocked.session} initial={unlocked.catalog}
-      onOrdinaryChange={workspace?.library.refreshBooks} onInvalidated={() => {
-        if (connection.current?.session !== unlocked.session) return;
-        setEntryError('Private Mode was locked. Unlock again to continue.');
-        returnToEntry();
-      }} />;
+    const invalidate = () => {
+      if (connection.current?.session !== unlocked.session) return;
+      setEntryError('Private Mode was locked. Unlock again to continue.');
+      returnToEntry();
+    };
+    return <div ref={surface} className={styles.privateSurface}>
+      {reader ? <PrivateReader key={reader.ids[reader.index]} session={unlocked.session} bookId={reader.ids[reader.index]}
+        onBack={() => {
+          setReader(undefined);
+          if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+        }}
+        onAdjacent={(direction) => setReader((current) => {
+          if (!current) return current;
+          const index = current.index + direction;
+          return index >= 0 && index < current.ids.length ? { ...current, index } : current;
+        })}
+        canGoPrevious={reader.index > 0} canGoNext={reader.index < reader.ids.length - 1}
+        onKeyDown={dispatchKey} onInvalidated={invalidate} />
+        : <PrivateLibrary session={unlocked.session} initial={unlocked.catalog}
+          onOrdinaryChange={workspace?.library.refreshBooks} onInvalidated={invalidate}
+          onCatalogChange={(catalog) => setUnlocked((current) => current && { ...current, catalog })}
+          onOpen={(id, ids) => {
+            if (unlocked.session.signal.aborted || !unlocked.catalog.books.some((book) => book.id === id)) return;
+            const index = ids.indexOf(id);
+            if (index >= 0) setReader({ index, ids });
+          }} />}
+    </div>;
   }
   if (state.kind === 'loading') {
     return <PrivateModeFrame><p className={styles.centered} role="status">Checking Private Mode…</p></PrivateModeFrame>;

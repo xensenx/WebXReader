@@ -22,7 +22,7 @@ import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 import { getAppNavigationState } from './navigation';
 import { useSettingsContext } from './providers/useSettingsContext';
 import { useWorkspaceViewport } from './use-workspace-viewport';
-import type { WorkspaceContext } from './workspace-context';
+import type { PrivatePresentation, WorkspaceContext } from './workspace-context';
 import styles from './ApplicationShell.module.css';
 import privateModeTheme from '../components/private-mode/PrivateModeTheme.module.css';
 
@@ -95,6 +95,9 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   const { shelves, shelvesLoading, shelvesError, refreshShelves } = useShelves(isLibrary);
   const isSeriesBrowser = pathname === '/series';
   const isPrivate = !!useMatch('/private-mode');
+  const [privatePresentation, setPrivatePresentation] = useState<PrivatePresentation>('ordinary');
+  const privateThemed = isPrivate && privatePresentation !== 'ordinary';
+  const privateReading = isPrivate && privatePresentation === 'reader';
   const hasTools = isLibrary || isSeriesBrowser;
   const hasSearch = isLibrary || isSeriesBrowser;
   const canImport = !isPrivate && !blocked;
@@ -254,6 +257,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   }
 
   const workspaceContext = useMemo<WorkspaceContext>(() => ({
+    setPrivatePresentation,
     library,
     shelves,
     shelvesLoading,
@@ -358,7 +362,8 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   return (
     <>
       <div
-        className={isPrivate ? `${styles.shell} ${privateModeTheme.theme}` : styles.shell}
+        className={privateThemed ? `${styles.shell} ${privateModeTheme.theme}` : styles.shell}
+        data-private-reading={privateReading || undefined}
         data-search={hasSearch || undefined}
         data-resume={showBottomStrip || undefined}
         data-expanded={expanded || undefined}
@@ -380,7 +385,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
           if (event.dataTransfer.files.length) setImportRequest({ files: Array.from(event.dataTransfer.files), shelfId });
         }}
       >
-        <MainPageHeader
+        {!privateReading && <MainPageHeader
           mobile={mobile}
           expanded={mobile ? menuOpen : expanded}
           navigationId={mobile ? MOBILE_MENU_ID : SIDEBAR_ID}
@@ -390,7 +395,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
             else void updateSettings({ sidebarExpanded: !expanded }).catch(() => {});
           }}
           pageTitle={pageTitle}
-          dialogClassName={isPrivate ? privateModeTheme.theme : undefined}
+          dialogClassName={privateThemed ? privateModeTheme.theme : undefined}
           search={headerSearch}
           searchLabel={isSeriesBrowser ? 'Series' : 'Library'}
           actions={headerActions}
@@ -400,10 +405,10 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
           toolsHasActiveFilters={hasTools && toolsActiveFilters}
           toolsHasSelectedBooks={isLibrary && toolsHasSelectedBooks}
           onToggleTools={hasTools ? () => setToolsVisibility(!toolsOpen) : undefined}
-        />
+        />}
 
         <div className={styles.body}>
-          {!mobile && (
+          {!mobile && !privateReading && (
             <aside className={styles.sidebar} id={SIDEBAR_ID}>
               <WorkspaceNavigation
                 collapsed={!expanded}
@@ -448,7 +453,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
 
       <Modal
         isOpen={menuOpen || donating}
-        className={isPrivate ? privateModeTheme.theme : undefined}
+        className={privateThemed ? privateModeTheme.theme : undefined}
         onClose={closeOverlay}
         restoreScroll={false}
         title={donating ? 'Donate' : 'Menu'}

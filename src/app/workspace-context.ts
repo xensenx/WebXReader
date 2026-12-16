@@ -2,7 +2,10 @@ import { useOutletContext } from 'react-router-dom';
 import type { useBooks } from '../hooks/useBooks';
 import type { useShelves } from '../hooks/useShelves';
 
+export type PrivatePresentation = 'ordinary' | 'library' | 'reader';
+
 export interface WorkspaceContext extends ReturnType<typeof useShelves> {
+  setPrivatePresentation: (value: PrivatePresentation) => void;
   library: ReturnType<typeof useBooks>;
   librarySearch: string;
   setLibrarySearch: (query: string) => void;

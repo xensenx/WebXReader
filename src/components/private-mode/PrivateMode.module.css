@@ -85,40 +85,40 @@
 }
 
 .secretInput {
-  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 2.75rem;
+  border: 1px solid var(--color-control-border, var(--color-border));
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.secretInput:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-light);
 }
 
 .secretInput input {
-  display: block;
   width: 100%;
   min-width: 0;
-  height: 2.75rem;
-  padding-block: 0;
-  padding-inline: var(--space-3) 3.25rem;
-  background: var(--color-surface);
-  border: 1px solid var(--color-control-border, var(--color-border));
-  border-radius: var(--radius-md);
+  height: 100%;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
   color: var(--color-text);
   font: inherit;
 }
 
+.secretInput input:focus { outline: none; }
+.secretInput input[autocomplete$="password"] { padding-inline-end: 2rem; }
+
 .secretInput .visibilityToggle {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-end: var(--space-1);
-  transform: translateY(-50%);
-  width: 2.25rem;
+  flex: 0 0 2.25rem;
   height: 2rem;
+  margin-inline-end: var(--space-1);
   padding: 0;
-}
-
-/* Leave the trailing slot free for built-in and extension password managers. */
-.secretInput input[autocomplete$="password"] {
-  padding-inline-end: 5.25rem;
-}
-
-.secretInput input[autocomplete$="password"] + .visibilityToggle {
-  inset-inline-end: 2.25rem;
 }
 
 .questionChoice {
@@ -204,10 +204,6 @@
   margin-inline-end: auto;
 }
 
-.unlocked {
-  animation: reveal-private-mode 180ms ease-out both;
-}
-
 .entryTransition {
   position: fixed;
   inset: 0;
@@ -219,6 +215,7 @@
   padding: 0;
   border: none;
   background: var(--color-bg);
+  transition: background-color 400ms ease-in-out;
 }
 
 .entryTransition[open] {
@@ -228,6 +225,29 @@
 
 .entryTransition::backdrop {
   background: var(--color-bg);
+  transition: background-color 400ms ease-in-out;
+}
+
+.entryTransition[data-impact],
+.entryTransition[data-impact]::backdrop {
+  background-color: var(--private-bg);
+}
+
+.entryTransition[data-impact] .entryGroup,
+.entryTransition[data-impact] .entryCancel {
+  color: var(--private-secondary-text);
+}
+
+.entryTransition[data-impact] .entryCancel:hover {
+  color: var(--private-text);
+  background: var(--private-hover);
+}
+
+.entryTransition[data-still],
+.entryTransition[data-still]::backdrop,
+.entryTransition[data-still] .entryGroup,
+.entryTransition[data-still] .entryCancel {
+  transition: none;
 }
 
 .entryGroup {
@@ -237,6 +257,7 @@
   padding: var(--space-4);
   text-align: center;
   color: var(--color-text-secondary);
+  transition: color 400ms ease-in-out;
 }
 
 .entryMark {
@@ -256,18 +277,14 @@
   margin: 0;
 }
 
-.entryGroup button {
+.entryGroup .entryCancel {
   margin-top: var(--space-1);
+  transition: color 400ms ease-in-out, background-color 400ms ease-in-out;
 }
 
 .brand h1[tabindex="-1"]:focus,
 .legend[tabindex="-1"]:focus {
   outline: none;
-}
-
-@keyframes reveal-private-mode {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 @media (max-width: 32rem) {
@@ -277,6 +294,24 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .unlocked { animation: none; }
+.privateSurface[hidden] { display: none; }
+.privateReader { min-height: 100dvh; }
+
+.readerMessage {
+  min-height: 100dvh;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  text-align: center;
+}
+
+.readerNotice {
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-danger);
+}
+
+@media print {
+  .privateSurface { display: none; }
 }
