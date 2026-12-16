@@ -24,7 +24,7 @@ interface OutlineNode {
 /**
  * Extracts a thumbnail cover from the first page of the PDF.
  */
-async function extractCoverFromPage1(page: any): Promise<string | undefined> {
+async function extractCoverFromPage1(page: any, quiet: boolean): Promise<string | undefined> {
   let canvas: HTMLCanvasElement | undefined;
   try {
     if (typeof document === 'undefined') return undefined;
@@ -57,7 +57,7 @@ async function extractCoverFromPage1(page: any): Promise<string | undefined> {
     await renderTask.promise;
     return canvas.toDataURL('image/jpeg', 0.85);
   } catch (err) {
-    console.warn('Could not extract PDF cover thumbnail:', err);
+    if (!quiet) console.warn('Could not extract PDF cover thumbnail:', err);
     return undefined;
   } finally {
     releaseCanvas(canvas);
@@ -67,10 +67,11 @@ async function extractCoverFromPage1(page: any): Promise<string | undefined> {
 /**
  * Parses a PDF file from an ArrayBuffer.
  */
-export async function parsePdf(arrayBuffer: ArrayBuffer): Promise<PdfParseResult> {
+export async function parsePdf(arrayBuffer: ArrayBuffer, privateImport = false): Promise<PdfParseResult> {
   // Use a sliced copy for parsing so the original ArrayBuffer does not get detached
   const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer.slice(0)),
+    data: new Uint8Array(privateImport ? arrayBuffer : arrayBuffer.slice(0)),
+    verbosity: privateImport ? -1 : undefined,
     useSystemFonts: true,
   });
 
@@ -165,7 +166,7 @@ export async function parsePdf(arrayBuffer: ArrayBuffer): Promise<PdfParseResult
     let coverImage: string | undefined;
     try {
       const page1 = await pdfDoc.getPage(1);
-      coverImage = await extractCoverFromPage1(page1);
+      coverImage = await extractCoverFromPage1(page1, privateImport);
     } catch {
       // optional
     }

@@ -408,7 +408,7 @@ export async function saveBookBundle(
     let missingShelf = false;
     const getError = writeWithinLibraryLimit(tx, book.fileSize, libraryLimit, () => {
       tx.objectStore(STORES.books).add(book);
-      tx.objectStore(STORES.bookContent).add(content);
+      tx.objectStore(STORES.bookContent).add(stampContent(content));
       if (coverData) tx.objectStore(STORES.covers).put({ bookId: book.id, data: coverData });
       if (shelfId) {
         const shelves = tx.objectStore(STORES.shelves);
@@ -429,71 +429,199 @@ export async function saveBookBundle(
   });
 }
 
-export async function deleteBooks(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
+const BOOK_DELETION_STORES = [
+  STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations,
+  STORES.bookSettings, STORES.covers, STORES.series, STORES.shelves,
+];
+
+export interface LibraryTransferSnapshot {
+  book?: Book;
+  content?: TransferBookContent;
+  progress?: ReadingProgress;
+  bookmarks: Bookmark[];
+  annotations: Annotation[];
+  bookSettings?: BookSettings;
+  cover?: { bookId: string; data: string };
+  organized: boolean;
+}
+
+/** Read the same records deletion would affect, without normalizing or writing legacy content. */
+function readTransferSnapshot(tx: IDBTransaction, id: string, onReady: (snapshot: LibraryTransferSnapshot) => void) {
+  const requests = {
+    book: tx.objectStore(STORES.books).get(id),
+    content: tx.objectStore(STORES.bookContent).get(id),
+    progress: tx.objectStore(STORES.progress).get(id),
+    bookmarks: tx.objectStore(STORES.bookmarks).index('bookId').getAll(id),
+    annotations: tx.objectStore(STORES.annotations).index('bookId').getAll(id),
+    bookSettings: tx.objectStore(STORES.bookSettings).get(id),
+    cover: tx.objectStore(STORES.covers).get(id),
+  };
+  const series = tx.objectStore(STORES.series).getAll() as IDBRequest<BookSeries[]>;
+  const shelves = tx.objectStore(STORES.shelves).getAll() as IDBRequest<BookShelf[]>;
+  shelves.onsuccess = () => {
+    onReady({
+      book: requests.book.result,
+      content: requests.content.result,
+      progress: requests.progress.result,
+      bookmarks: requests.bookmarks.result,
+      annotations: requests.annotations.result,
+      bookSettings: requests.bookSettings.result,
+      cover: requests.cover.result,
+      organized: series.result.some((entry) => entry.bookIds.includes(id))
+        || shelves.result.some((entry) => entry.bookIds.includes(id)),
+    });
+  };
+}
+
+export async function getLibraryTransferSnapshot(bookId: string, forMove: boolean, signal: AbortSignal): Promise<LibraryTransferSnapshot> {
+  signal.throwIfAborted();
   const db = await getDb();
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(
-      [STORES.books, STORES.bookContent, STORES.progress, STORES.bookmarks, STORES.annotations, STORES.bookSettings, STORES.covers, STORES.series, STORES.shelves],
-      'readwrite'
-    );
-
-    const bookmarkStore = tx.objectStore(STORES.bookmarks);
-    const bookmarkIndex = bookmarkStore.index('bookId');
-    const annotationStore = tx.objectStore(STORES.annotations);
-    const annotationIndex = annotationStore.index('bookId');
-    const deletedIds = new Set(ids);
-    const shelfRequest = tx.objectStore(STORES.shelves).openCursor();
-    shelfRequest.onsuccess = () => {
-      const cursor = shelfRequest.result;
-      if (!cursor) return;
-      const shelf = cursor.value as BookShelf;
-      const bookIds = shelf.bookIds.filter((id) => !deletedIds.has(id));
-      if (bookIds.length !== shelf.bookIds.length) cursor.update({ ...shelf, bookIds });
-      cursor.continue();
+    const tx = db.transaction(BOOK_DELETION_STORES, forMove ? 'readwrite' : 'readonly');
+    let snapshot: LibraryTransferSnapshot;
+    const abort = () => {
+      try { tx.abort(); } catch { /* IndexedDB already completed. */ }
     };
-    const seriesRequest = tx.objectStore(STORES.series).openCursor();
-    seriesRequest.onsuccess = () => {
-      const cursor = seriesRequest.result;
-      if (!cursor) return;
-      const series = cursor.value as BookSeries;
-      const bookIds = series.bookIds.filter((bookId) => !deletedIds.has(bookId));
-      if (bookIds.length !== series.bookIds.length) cursor.update(normalizeSeries({ ...series, bookIds }));
-      cursor.continue();
+    signal.addEventListener('abort', abort, { once: true });
+    tx.oncomplete = () => {
+      signal.removeEventListener('abort', abort);
+      resolve(snapshot);
     };
-
-    for (const id of ids) {
-      tx.objectStore(STORES.books).delete(id);
-      tx.objectStore(STORES.bookContent).delete(id);
-      tx.objectStore(STORES.progress).delete(id);
-      tx.objectStore(STORES.bookSettings).delete(id);
-      tx.objectStore(STORES.covers).delete(id);
-
-      // Delete all bookmarks for this book
-      const bookmarkCursor = bookmarkIndex.openCursor(IDBKeyRange.only(id));
-      bookmarkCursor.onsuccess = (e) => {
-        const cursor = (e.target as IDBRequest<IDBCursorWithValue>).result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
-        }
-      };
-
-      // Delete all annotations for this book
-      const annotationCursor = annotationIndex.openCursor(IDBKeyRange.only(id));
-      annotationCursor.onsuccess = (e) => {
-        const cursor = (e.target as IDBRequest<IDBCursorWithValue>).result;
-        if (cursor) {
-          cursor.delete();
-          cursor.continue();
-        }
-      };
-    }
-
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(new Error(`Failed to delete books: ${tx.error?.message ?? 'transaction failed'}`));
-    tx.onabort = () => reject(new Error(`Failed to delete books: ${tx.error?.message ?? 'transaction aborted'}`));
+    tx.onabort = () => {
+      signal.removeEventListener('abort', abort);
+      reject(signal.aborted ? signal.reason : tx.error ?? new Error('Could not read the ordinary book.'));
+    };
+    readTransferSnapshot(tx, bookId, (current) => {
+      snapshot = current;
+      if (forMove && current.book && !current.organized
+        && current.content?.originalFile instanceof Blob && !current.content.storageRevision) {
+        // Mark a legacy Blob snapshot atomically. Any replacement also replaces or removes this marker.
+        snapshot.content = stampContent(current.content);
+        tx.objectStore(STORES.bookContent).put(snapshot.content);
+      }
+    });
   });
+}
+
+function equalTransferRecords(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left instanceof ArrayBuffer && right instanceof ArrayBuffer) {
+    if (left.byteLength !== right.byteLength) return false;
+    const other = new Uint8Array(right);
+    return new Uint8Array(left).every((value, index) => value === other[index]);
+  }
+  if (left instanceof Blob && right instanceof Blob) {
+    // The enclosing content records also compare their write revisions.
+    return left.size === right.size && left.type === right.type;
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => equalTransferRecords(value, right[index]));
+  }
+  if (!isPlainObject(left) || !isPlainObject(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every((key) => Object.hasOwn(right, key) && equalTransferRecords(left[key], right[key]));
+}
+
+/** Guard deletion and its ordinary referential cleanup with one readwrite transaction. */
+export async function deleteVerifiedLibraryOriginal(snapshot: LibraryTransferSnapshot, signal: AbortSignal): Promise<boolean> {
+  if (!snapshot.book || snapshot.organized
+    || (snapshot.content?.originalFile instanceof Blob && !snapshot.content.storageRevision)) return false;
+  return deleteLibraryBooks([snapshot.book.id], { snapshot, signal });
+}
+
+export async function deleteBooks(ids: string[]): Promise<void> {
+  await deleteLibraryBooks(ids);
+}
+
+async function deleteLibraryBooks(ids: string[], guard?: { snapshot: LibraryTransferSnapshot; signal: AbortSignal }): Promise<boolean> {
+  if (ids.length === 0) return false;
+  guard?.signal.throwIfAborted();
+  const db = await getDb();
+  guard?.signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(BOOK_DELETION_STORES, 'readwrite');
+    let deleting = false;
+    const abort = () => {
+      try { tx.abort(); } catch { /* IndexedDB already committed or aborted. */ }
+    };
+    guard?.signal.addEventListener('abort', abort, { once: true });
+    tx.oncomplete = () => {
+      guard?.signal.removeEventListener('abort', abort);
+      resolve(deleting);
+    };
+    tx.onabort = () => {
+      guard?.signal.removeEventListener('abort', abort);
+      if (guard?.signal.aborted) reject(guard.signal.reason);
+      else reject(new Error(`Failed to delete books: ${tx.error?.message ?? 'transaction aborted'}`));
+    };
+    if (guard) {
+      readTransferSnapshot(tx, ids[0], (current) => {
+        if (!guard.signal.aborted && !current.organized && equalTransferRecords(guard.snapshot, current)) {
+          queueBookDeletion(tx, ids);
+          deleting = true;
+        }
+      });
+    } else {
+      queueBookDeletion(tx, ids);
+      deleting = true;
+    }
+  });
+}
+
+function queueBookDeletion(tx: IDBTransaction, ids: string[]) {
+  const bookmarkStore = tx.objectStore(STORES.bookmarks);
+  const bookmarkIndex = bookmarkStore.index('bookId');
+  const annotationStore = tx.objectStore(STORES.annotations);
+  const annotationIndex = annotationStore.index('bookId');
+  const deletedIds = new Set(ids);
+  const shelfRequest = tx.objectStore(STORES.shelves).openCursor();
+  shelfRequest.onsuccess = () => {
+    const cursor = shelfRequest.result;
+    if (!cursor) return;
+    const shelf = cursor.value as BookShelf;
+    const bookIds = shelf.bookIds.filter((id) => !deletedIds.has(id));
+    if (bookIds.length !== shelf.bookIds.length) cursor.update({ ...shelf, bookIds });
+    cursor.continue();
+  };
+  const seriesRequest = tx.objectStore(STORES.series).openCursor();
+  seriesRequest.onsuccess = () => {
+    const cursor = seriesRequest.result;
+    if (!cursor) return;
+    const series = cursor.value as BookSeries;
+    const bookIds = series.bookIds.filter((bookId) => !deletedIds.has(bookId));
+    if (bookIds.length !== series.bookIds.length) cursor.update(normalizeSeries({ ...series, bookIds }));
+    cursor.continue();
+  };
+
+  for (const id of ids) {
+    tx.objectStore(STORES.books).delete(id);
+    tx.objectStore(STORES.bookContent).delete(id);
+    tx.objectStore(STORES.progress).delete(id);
+    tx.objectStore(STORES.bookSettings).delete(id);
+    tx.objectStore(STORES.covers).delete(id);
+
+    // Delete all bookmarks for this book
+    const bookmarkCursor = bookmarkIndex.openCursor(IDBKeyRange.only(id));
+    bookmarkCursor.onsuccess = (e) => {
+      const cursor = (e.target as IDBRequest<IDBCursorWithValue>).result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
+      }
+    };
+
+    // Delete all annotations for this book
+    const annotationCursor = annotationIndex.openCursor(IDBKeyRange.only(id));
+    annotationCursor.onsuccess = (e) => {
+      const cursor = (e.target as IDBRequest<IDBCursorWithValue>).result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
+      }
+    };
+  }
 }
 
 export async function deleteBook(id: string): Promise<void> {
@@ -754,14 +882,32 @@ export async function findBookByHash(contentHash: string): Promise<Book | undefi
 // ============================================================
 
 type StoredBookContent = Omit<BookContent, 'originalFile'> & { originalFile?: Blob | ArrayBuffer };
+type TransferBookContent = StoredBookContent & { storageRevision?: string };
+
+function stampContent(content: TransferBookContent): TransferBookContent {
+  const { storageRevision: _previousRevision, ...payload } = content;
+  return content.originalFile instanceof Blob ? { ...payload, storageRevision: crypto.randomUUID() } : payload;
+}
 
 export async function getStoredBookContent(bookId: string): Promise<StoredBookContent | undefined> {
-  const content = await withTransaction<StoredBookContent | undefined>(STORES.bookContent, 'readonly', (store) => store.get(bookId));
+  const content = await withTransaction<TransferBookContent | undefined>(STORES.bookContent, 'readonly', (store) => store.get(bookId));
   if (content && content.originalFile && content.format === 'mht') {
     delete content.originalFile;
-    withTransaction(STORES.bookContent, 'readwrite', (store) => store.put(content)).catch(() => {});
+    const db = await getDb();
+    const tx = db.transaction(STORES.bookContent, 'readwrite');
+    const store = tx.objectStore(STORES.bookContent);
+    const request = store.get(bookId);
+    request.onsuccess = () => {
+      const current = request.result as TransferBookContent | undefined;
+      if (current?.format === 'mht' && current.originalFile) {
+        delete current.originalFile;
+        store.put(stampContent(current));
+      }
+    };
   }
-  return content;
+  if (!content) return undefined;
+  const { storageRevision: _revision, ...payload } = content;
+  return payload;
 }
 
 export async function getBookContent(bookId: string): Promise<BookContent | undefined> {
@@ -777,7 +923,7 @@ export async function hasBookContent(bookId: string): Promise<boolean> {
 }
 
 export async function saveBookContent(content: BookContent): Promise<void> {
-  await withTransaction(STORES.bookContent, 'readwrite', (store) => store.put(content));
+  await withTransaction(STORES.bookContent, 'readwrite', (store) => store.put(stampContent(content)));
 }
 
 // ============================================================
@@ -948,7 +1094,7 @@ export async function deleteAnnotation(id: string): Promise<void> {
 // General preferences (localStorage, with legacy IndexedDB migration/fallback)
 // ============================================================
 
-export async function getSettings(): Promise<UserSettings | undefined> {
+export async function getSettings({ migrateLegacy = true } = {}): Promise<UserSettings | undefined> {
   const localSettings = readLocalUserSettings();
   if (localSettings) return localSettings;
 
@@ -964,6 +1110,7 @@ export async function getSettings(): Promise<UserSettings | undefined> {
   if (!legacySettings) return undefined;
 
   const migratedSettings = normalizeSafeUserSettings(legacySettings);
+  if (!migrateLegacy) return migratedSettings;
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(migratedSettings));
     await withTransaction(STORES.settings, 'readwrite', (store) => store.delete('global'));
@@ -1514,7 +1661,7 @@ export async function restoreBackup(backup: BackupData): Promise<BackupRestoreRe
         tx.objectStore(STORES.books).add(book);
         const content = contentRecords.get(book.id);
         if (content) {
-          tx.objectStore(STORES.bookContent).put(content);
+          tx.objectStore(STORES.bookContent).put(stampContent(content));
         }
       }
 

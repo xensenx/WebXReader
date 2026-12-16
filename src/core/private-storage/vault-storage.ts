@@ -47,7 +47,7 @@ export interface VaultStorage {
   deleteDocument(expected: VaultHeader, document: StagedDocument, signal: AbortSignal): Promise<boolean>;
 }
 
-export type VaultLockName = 'staging' | 'credentials';
+export type VaultLockName = 'staging' | 'credentials' | `document:${string}`;
 export type VaultExclusiveLock = <T>(name: VaultLockName, signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
 export const browserVaultLock: VaultExclusiveLock = (name, signal, operation) => {

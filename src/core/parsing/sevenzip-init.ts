@@ -43,13 +43,13 @@ export async function getSevenZipWasmBinary(): Promise<ArrayBuffer> {
   return wasmBinaryPromise;
 }
 
-export async function createSevenZipInstance(onOutput?: (line: string) => void): Promise<SevenZipModule> {
+export async function createSevenZipInstance(onOutput?: (line: string) => void, quiet = false): Promise<SevenZipModule> {
   const wasmBinary = await getSevenZipWasmBinary();
   const module = await SevenZipFactory({
     wasmBinary,
     print: (line: string) => onOutput?.(line),
     printErr: (msg: string) => {
-      if (!msg.includes('Everything is Ok')) {
+      if (!quiet && !msg.includes('Everything is Ok')) {
         console.warn('[7z-wasm]:', msg);
       }
     },

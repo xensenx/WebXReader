@@ -36,6 +36,7 @@ export interface FormatCapabilities {
 
 /** Configuration and options passed to format parsers during import */
 export interface FormatImportContext {
+  privateImport?: boolean;
   autoDetectChapters?: boolean;
   textEncoding?: string;
 }

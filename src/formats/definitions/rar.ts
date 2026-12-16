@@ -30,10 +30,10 @@ export const rarFormat: FormatDefinition = {
     readingDirection: true,
     fitMode: true,
   },
-  async parse(file: File, _context: FormatImportContext): Promise<FormatParsedData> {
+  async parse(file: File, context: FormatImportContext): Promise<FormatParsedData> {
     const { parseRar } = await import('../../core/parsing/rar-parser');
     const buffer = await readFileAsArrayBuffer(file);
-    const parsed = await parseRar(buffer, { filename: file.name });
+    const parsed = await parseRar(buffer, { filename: file.name, quiet: context.privateImport });
 
     return {
       metadata: parsed.metadata,

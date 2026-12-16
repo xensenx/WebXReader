@@ -19,6 +19,7 @@ export interface DjvuParseResult {
 }
 
 export interface DjvuParseOptions {
+  quiet?: boolean;
   /** Maximum pages to scan for text extraction (default: 200) */
   maxTextPages?: number;
 }
@@ -187,7 +188,7 @@ function extractIffBookmarks(bytes: Uint8Array, totalPages: number): Chapter[] {
 /**
  * Extracts a cover image thumbnail from the first page of the DjVu document.
  */
-function extractCoverFromPage1(doc: WasmDocument): string | undefined {
+function extractCoverFromPage1(doc: WasmDocument, quiet?: boolean): string | undefined {
   let canvas: HTMLCanvasElement | undefined;
   try {
     if (typeof document === 'undefined') return undefined;
@@ -224,7 +225,7 @@ function extractCoverFromPage1(doc: WasmDocument): string | undefined {
       return canvas.toDataURL('image/jpeg', 0.85);
     });
   } catch (err) {
-    console.warn('Could not extract DjVu cover thumbnail:', err);
+    if (!quiet) console.warn('Could not extract DjVu cover thumbnail:', err);
     return undefined;
   } finally {
     releaseCanvas(canvas);
@@ -280,7 +281,7 @@ export async function parseDjvu(
     const tableOfContents = extractIffBookmarks(bytes, totalPages);
 
     // 4. Extract cover image thumbnail from page 1
-    const coverImage = extractCoverFromPage1(doc);
+    const coverImage = extractCoverFromPage1(doc, options.quiet);
 
     // 5. Extract text layers for full-text search
     const maxScan = options.maxTextPages ?? 200;

@@ -135,7 +135,7 @@ function getXmlTagValue(doc: Document | null, xmlText: string, tagName: string):
 /**
  * Parses ComicInfo.xml metadata.
  */
-export function parseComicInfoXml(xmlText: string): {
+export function parseComicInfoXml(xmlText: string, quiet = false): {
   metadata: Partial<BookMetadata>;
   readingDirection?: 'ltr' | 'rtl';
   coverImageIndex?: number;
@@ -229,7 +229,7 @@ export function parseComicInfoXml(xmlText: string): {
       });
     }
   } catch (err) {
-    console.warn('Could not parse ComicInfo.xml:', err);
+    if (!quiet) console.warn('Could not parse ComicInfo.xml:', err);
   }
 
   return { metadata, readingDirection, coverImageIndex, bookmarks };
@@ -318,7 +318,8 @@ import { computeSafeCanvasSize, releaseCanvas } from '../../formats/engines/page
 
 export async function extractCoverDataUrl(
   source: Blob | Uint8Array,
-  mimeType: string = 'image/jpeg'
+  mimeType: string = 'image/jpeg',
+  quiet = false,
 ): Promise<string | undefined> {
   let canvas: HTMLCanvasElement | undefined;
   try {
@@ -396,7 +397,7 @@ export async function extractCoverDataUrl(
 
     return undefined;
   } catch (err) {
-    console.warn('Could not extract comic cover:', err);
+    if (!quiet) console.warn('Could not extract comic cover:', err);
     return undefined;
   }
 }

@@ -222,13 +222,33 @@ export class VaultSession {
 
   async deleteDocument(documentId: string, signal?: AbortSignal): Promise<boolean> {
     const access = this.#access(signal);
-    const manifest = await this.#loadManifest(access, documentId);
-    this.#check(access);
-    if (!manifest) return false;
-    // Authenticate ownership before deleting a generation referenced by an untrusted record.
-    const removed = await this.#storage.deleteDocument(access.header, manifest, access.signal);
-    this.#check(access);
-    return removed;
+    if (!isVaultObjectId(documentId)) throw new Error('Malformed private document identifier.');
+    return this.#exclusive(`document:${documentId}`, access.signal, async () => {
+      const manifest = await this.#loadManifest(access, documentId);
+      this.#check(access);
+      if (!manifest) return false;
+      // Authenticate ownership before deleting a generation referenced by an untrusted record.
+      const removed = await this.#storage.deleteDocument(access.header, manifest, access.signal);
+      this.#check(access);
+      return removed;
+    });
+  }
+
+  /** Keep the verified generation and credential revision stable through a dependent commit. */
+  async withVerifiedDocument<T>(documentId: string, commit: (info: PrivateDocumentInfo, signal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal): Promise<T> {
+    const access = this.#access(signal);
+    if (!isVaultObjectId(documentId)) throw new Error('Malformed private document identifier.');
+    return this.#exclusive(`document:${documentId}`, access.signal, async () => {
+      const manifest = await this.#loadManifest(access, documentId);
+      if (!manifest) throw new Error('Private document not found.');
+      await this.#readBody(access, manifest);
+      return this.#exclusive('credentials', access.signal, async () => {
+        await this.#checkDocument(access, manifest);
+        this.#check(access);
+        return commit({ id: documentId, size: manifest.plaintextSize, metadata: manifest.metadata }, access.signal);
+      });
+    });
   }
 
   async #loadManifest(access: Access, documentId: string): Promise<DocumentManifest | undefined> {

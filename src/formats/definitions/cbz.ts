@@ -24,10 +24,10 @@ export const cbzFormat: FormatDefinition = {
     pageGap: true,
     customTypography: false,
   },
-  async parse(file: File): Promise<FormatParsedData> {
+  async parse(file: File, context): Promise<FormatParsedData> {
     const { parseCbz } = await import('../../core/parsing/cbz-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
-    const { metadata, tableOfContents, coverImage, readingDirection } = await parseCbz(arrayBuffer);
+    const { metadata, tableOfContents, coverImage, readingDirection } = await parseCbz(arrayBuffer, context.privateImport);
 
     const identifiers = { ...(metadata.identifiers || {}) };
     if (readingDirection) {

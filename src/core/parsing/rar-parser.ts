@@ -78,7 +78,7 @@ export function validateRarSignature(bytes: Uint8Array): void {
  */
 export async function parseRar(
   buffer: ArrayBuffer | Uint8Array,
-  options: { filename?: string; budgetOptions?: SevenZipBudgetOptions } = {}
+  options: { filename?: string; budgetOptions?: SevenZipBudgetOptions; quiet?: boolean } = {}
 ): Promise<RarParseResult> {
   const byteLength = buffer instanceof ArrayBuffer ? buffer.byteLength : buffer.length;
   if (!buffer || byteLength === 0) {
@@ -88,7 +88,7 @@ export async function parseRar(
   validateRarSignature(bytes);
 
   const listing: string[] = [];
-  const sevenZip = await createSevenZipInstance((line) => listing.push(line));
+  const sevenZip = await createSevenZipInstance((line) => listing.push(line), options.quiet);
   const FS = sevenZip.FS;
 
   const sessionId = `parse_rar_${Date.now()}_${++sessionCounter}`;
