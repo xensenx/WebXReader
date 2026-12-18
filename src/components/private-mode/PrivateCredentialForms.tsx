@@ -53,11 +53,17 @@ function FormError({ error }: { error?: string }) {
   return error ? <p className={styles.error} role="alert">{error}</p> : null;
 }
 
-export function PasswordPrompt({ pending, error, onBack, backLabel = 'Cancel', onSubmit, alternative }: FormState & {
+export function PasswordPrompt({ pending, error, onBack, backLabel = 'Cancel', onSubmit, alternative,
+  confirmation, submitLabel = 'Unlock', pendingLabel = 'Unlocking…', destructive = false }: FormState & {
   onSubmit: (password: string) => void;
   alternative?: { label: string; onClick: () => void };
+  confirmation?: string;
+  submitLabel?: string;
+  pendingLabel?: string;
+  destructive?: boolean;
 }) {
   const [value, setValue] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const tooLong = value.length > MAX_CREDENTIAL_LENGTH;
   useEffect(() => {
@@ -66,7 +72,7 @@ export function PasswordPrompt({ pending, error, onBack, backLabel = 'Cancel', o
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!value || tooLong || pending) return;
+    if (!value || tooLong || pending || (confirmation && !confirmed)) return;
     onSubmit(value);
     setValue('');
   }
@@ -75,13 +81,19 @@ export function PasswordPrompt({ pending, error, onBack, backLabel = 'Cancel', o
     <form className={styles.form} onSubmit={submit}>
       <SecretField label="Password" value={value} onChange={setValue} inputRef={input}
         autoComplete="current-password" disabled={pending} invalid={tooLong} />
+      {confirmation && <label className={styles.questionChoice}>
+        <input type="checkbox" checked={confirmed} required disabled={pending}
+          onChange={(event) => setConfirmed(event.target.checked)} />
+        <span>{confirmation}</span>
+      </label>}
       <FormError error={tooLong ? 'This password is too long.' : error} />
       <div className={alternative ? styles.unlockActions : styles.actions}>
         {alternative && <Button type="button" variant="ghost" className={styles.alternative}
           disabled={pending} onClick={alternative.onClick}>{alternative.label}</Button>}
-        {onBack && <Button type="button" onClick={onBack}>{backLabel}</Button>}
-        <Button type="submit" variant="primary" loading={pending} disabled={!value || tooLong}>
-          {pending ? 'Unlocking…' : 'Unlock'}
+        {onBack && <Button type="button" disabled={destructive && pending} onClick={onBack}>{backLabel}</Button>}
+        <Button type="submit" variant={destructive ? 'danger' : 'primary'} loading={pending}
+          disabled={!value || tooLong || Boolean(confirmation && !confirmed)}>
+          {pending ? pendingLabel : submitLabel}
         </Button>
       </div>
     </form>

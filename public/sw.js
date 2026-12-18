@@ -1,6 +1,6 @@
 // WebXReader Offline Application Shell Service Worker
 const CACHE_PREFIX = 'webxreader-';
-const CACHE_NAME = `${CACHE_PREFIX}shell-v14`;
+const CACHE_NAME = `${CACHE_PREFIX}shell-v15`;
 const CACHE_SIZE_HEADER = 'X-WebXReader-Cache-Bytes';
 const MAX_CACHE_ENTRY_BYTES = 5 * 1024 * 1024;
 const MAX_CACHE_TOTAL_BYTES = 64 * 1024 * 1024;

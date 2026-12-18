@@ -1,4 +1,5 @@
 import { parseVaultHeader, type VaultHeader } from '../crypto/vault-crypto.ts';
+import { normalizePrivateRetention, type PrivateRetention } from './retention';
 import {
   isVaultObjectId, sameVaultHeader, VaultConflictError,
   type StagedDocument, type StoredDocument, type VaultBytes, type VaultStorage,
@@ -7,6 +8,7 @@ import {
 export const PRIVATE_VAULT_DB_NAME = 'webxreader-private-vault';
 const DB_VERSION = 2;
 const HEADER_KEY = 'header';
+const RETENTION_KEY = 'retention';
 const STORES = ['control', 'documents', 'staging', 'chunks', 'readerState'] as const;
 type StoreName = (typeof STORES)[number];
 
@@ -129,6 +131,34 @@ export class IndexedDbVaultStorage implements VaultStorage {
 
   checkHeader(expected: VaultHeader, signal?: AbortSignal): Promise<void> {
     return this.#fenced(expected, [], 'readonly', signal, () => {});
+  }
+
+  readConfiguration(signal?: AbortSignal): Promise<{ header: VaultHeader; retention: PrivateRetention } | undefined> {
+    return transaction(this.#db, ['control'], 'readonly', signal, (tx) => {
+      const control = tx.store('control');
+      tx.read(control.get(HEADER_KEY), (stored) => {
+        if (stored === undefined) return;
+        const header = parseVaultHeader(stored);
+        tx.read(control.get(RETENTION_KEY), (value) => tx.result({ header, retention: normalizePrivateRetention(value) }));
+      });
+    });
+  }
+
+  async setRetention(vaultId: string, retention: PrivateRetention, signal?: AbortSignal): Promise<void> {
+    await transaction(this.#db, ['control'], 'readwrite', signal, (tx) => {
+      const control = tx.store('control');
+      tx.read(control.get(HEADER_KEY), (stored) => {
+        if (stored === undefined || parseVaultHeader(stored).vaultId !== vaultId) throw new VaultConflictError();
+        control.put(normalizePrivateRetention(retention), RETENTION_KEY);
+      });
+    });
+  }
+
+  /** Clear the header and every ciphertext store in one transaction. Keep the empty schema. */
+  clearVault(expected: VaultHeader, signal?: AbortSignal): Promise<void> {
+    return this.#fenced(expected, STORES.filter((name) => name !== 'control'), 'readwrite', signal, (tx) => {
+      for (const name of STORES) tx.store(name).clear();
+    });
   }
 
   beginStage(expected: VaultHeader, stage: StagedDocument, signal: AbortSignal): Promise<void> {

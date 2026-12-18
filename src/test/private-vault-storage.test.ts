@@ -47,7 +47,7 @@ function coordinator(): VaultExclusiveLock {
   };
 }
 
-type Store = 'documents' | 'staging' | 'chunks' | 'control';
+type Store = 'documents' | 'staging' | 'chunks' | 'control' | 'readerState';
 
 function raw<T>(
   factory: IDBFactory, name: Store, mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>,
@@ -132,6 +132,87 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
       expect(authorized.credentialRevision).toBe(1);
       expect(await collect(authorized, id)).toEqual(Buffer.from(TEXT));
     }
+  }, 15000);
+
+  it('requires fresh password proof and atomically resets all private records', async () => {
+    const header = (await storage.readHeader())!;
+    const id = await session.createDocument(bytesSource(), SECRET_METADATA);
+    await session.updateReaderState(id, () => ({ progress: 0.7, annotation: 'private note' }));
+    await storage.setRetention(header.vaultId, 30);
+    const stage = { documentId: generateVaultObjectId(), generationId: generateVaultObjectId() };
+    await storage.beginStage(header, stage, new AbortController().signal);
+    await storage.writeStageChunk(header, stage, 0, new Uint8Array([1, 2, 3]), new AbortController().signal);
+    const stores: Store[] = ['control', 'documents', 'staging', 'chunks', 'readerState'];
+    const before = await Promise.all(stores.map((name) => count(factory, name)));
+    const verified = vi.fn();
+
+    await expect(VaultSession.reset(storage, 'wrong password', { exclusiveLock, onVerified: verified })).rejects.toThrow();
+    expect(verified).not.toHaveBeenCalled();
+    expect(await Promise.all(stores.map((name) => count(factory, name)))).toEqual(before);
+    expect(await collect(session, id)).toEqual(Buffer.from(TEXT));
+
+    const clear = FakeObjectStore.prototype.clear;
+    const failure = vi.spyOn(FakeObjectStore.prototype, 'clear').mockImplementation(function (this: IDBObjectStore) {
+      if (this.name === 'chunks') throw new DOMException('Simulated storage failure', 'QuotaExceededError');
+      return clear.call(this);
+    });
+    await expect(VaultSession.reset(storage, PASSWORD, { exclusiveLock })).rejects.toThrow();
+    failure.mockRestore();
+    expect(await Promise.all(stores.map((name) => count(factory, name)))).toEqual(before);
+
+    await VaultSession.reset(storage, PASSWORD, { exclusiveLock, onVerified: verified });
+    expect(verified).toHaveBeenCalledOnce();
+    expect(await Promise.all(stores.map((name) => count(factory, name)))).toEqual(stores.map(() => 0));
+    expect(await storage.readConfiguration()).toBeUndefined();
+    await expect(session.checkAccess()).rejects.toMatchObject({ name: 'VaultConflictError' });
+    const fresh = await VaultSession.initialize(storage, PASSWORD, ANSWERS, { exclusiveLock });
+    sessions.push(fresh);
+    expect(await storage.readConfiguration()).toMatchObject({ retention: 5 });
+    expect(await fresh.listDocumentIds()).toEqual([]);
+  }, 15000);
+
+  it('revokes the previous operation lifetime when suspending and permits a fresh session only once', async () => {
+    const id = await session.createDocument(bytesSource(), SECRET_METADATA);
+    const paused = deferred();
+    const entered = deferred();
+    const read = session.readDocument(id, async () => { entered.resolve(); await paused.promise; });
+    const cancelled = expect(read).rejects.toMatchObject({ name: 'AbortError' });
+    await entered.promise;
+    const retained = session.suspend();
+    await cancelled;
+    paused.resolve();
+    expect(session.signal.aborted).toBe(true);
+    await expect(session.getDocumentInfo(id)).rejects.toThrow();
+    const resumed = retained.resume();
+    sessions.push(resumed);
+    expect(await collect(resumed, id)).toEqual(Buffer.from(TEXT));
+    expect(() => retained.resume()).toThrow();
+  });
+
+  it('fences a staged import even if another tab has not processed its reset notification', async () => {
+    const entered = deferred();
+    const pending = deferred();
+    const source = {
+      size: TEXT.length,
+      async read(offset: number, length: number) {
+        entered.resolve();
+        await pending.promise;
+        return TEXT.slice(offset, offset + length);
+      },
+    };
+    const writing = session.createDocument(source, SECRET_METADATA);
+    const rejected = expect(writing).rejects.toThrow();
+    await entered.promise;
+    const second = await connect();
+    await VaultSession.reset(second, PASSWORD, { exclusiveLock });
+    const fresh = await VaultSession.initialize(second, PASSWORD, ANSWERS, { exclusiveLock });
+    sessions.push(fresh);
+    pending.resolve();
+    await rejected;
+    expect(await fresh.listDocumentIds()).toEqual([]);
+    expect(await count(factory, 'staging')).toBe(0);
+    expect(await count(factory, 'chunks')).toBe(0);
+    await expect(session.updateReaderState(generateVaultObjectId(), () => ({}))).rejects.toThrow();
   }, 15000);
 
   it('round-trips empty and multi-segment documents, then deletes only the requested document', async () => {

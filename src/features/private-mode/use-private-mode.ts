@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { readPrivateConfiguration, vaultErrorMessage, type PrivateConfiguration, type VaultAction } from './vault-access';
+import { subscribeVaultEvents } from './vault-events';
 
 type ConfigurationState =
   | { kind: 'loading' }
@@ -9,6 +10,9 @@ type ConfigurationState =
 export function usePrivateConfiguration() {
   const [generation, setGeneration] = useState(0);
   const [result, setResult] = useState<{ generation: number; state: ConfigurationState }>();
+  useEffect(() => subscribeVaultEvents((event) => {
+    if (event === 'reset' || event === 'retention') setGeneration((value) => value + 1);
+  }), []);
   useEffect(() => {
     const controller = new AbortController();
     void readPrivateConfiguration(controller.signal).then(

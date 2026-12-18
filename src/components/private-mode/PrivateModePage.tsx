@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useNavigate } from 'react-router-dom';
 import { useWorkspace } from '../../app/workspace-context';
-import type { PrivateCatalog } from '../../features/private-mode/private-library';
+import { DEFAULT_PRIVATE_RETENTION } from '../../core/private-storage/retention';
+import { subscribeVaultEvents } from '../../features/private-mode/vault-events';
+import { usePrivateSessionController } from '../../features/private-mode/private-session-context';
+import { loadPrivateCatalog, type PrivateCatalog } from '../../features/private-mode/private-library';
 import type { RecoveryAnswer } from '../../core/crypto/vault-crypto';
 import type { VaultSession } from '../../core/private-storage/vault-session';
 import { configurePrivateMode, unlockPrivateMode } from '../../features/private-mode/vault-access';
@@ -13,6 +16,7 @@ import { PrivateCredentialChange } from './PrivateCredentialChange';
 import { PrivateEntryTransition } from './PrivateEntryTransition';
 import { PrivateLibrary } from './PrivateLibrary';
 import { PrivateReader } from './PrivateReader';
+import { PrivateExitPrompt } from './PrivateExitPrompt';
 import styles from './PrivateMode.module.css';
 
 function PrivateModeFrame({ children, wide, step }: {
@@ -77,6 +81,9 @@ function RiskAcknowledgement({ pending, error, onBack, onCancel, onSubmit }: {
 export default function PrivateModePage() {
   const { state, refresh } = usePrivateConfiguration();
   const workspace = useWorkspace();
+  const sessionOwner = usePrivateSessionController();
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
+  const [resuming, setResuming] = useState(() => sessionOwner.state === 'suspended');
   const navigate = useNavigate();
   const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'acknowledge' | 'recover'>('entry');
   const [openingSession, setOpeningSession] = useState<VaultSession>();
@@ -92,15 +99,44 @@ export default function PrivateModePage() {
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   const dispatchKey = useCallback((event: KeyboardEvent) => keyHandler.current(event), []);
   const connection = useRef<Awaited<ReturnType<typeof unlockPrivateMode>> | null>(null);
+  const retention = useRef(DEFAULT_PRIVATE_RETENTION);
+  useLayoutEffect(() => {
+    if (state.kind === 'ready') retention.current = state.configuration?.retention ?? DEFAULT_PRIVATE_RETENTION;
+  }, [state]);
 
+  const resumeRetained = useEffectEvent(async (signal: AbortSignal) => {
+    if (signal.aborted) return;
+    const next = sessionOwner.resume();
+    if (!next) {
+      setResuming(false);
+      return;
+    }
+    connection.current = next;
+    const active = AbortSignal.any([signal, next.session.signal]);
+    try {
+      await next.session.checkAccess(active);
+      const catalog = await loadPrivateCatalog(next.session, active);
+      await next.session.checkAccess(active);
+      if (active.aborted || connection.current !== next) return;
+      setUnlocked({ session: next.session, catalog });
+      setResuming(false);
+    } catch {
+      if (signal.aborted || connection.current !== next) return;
+      returnToEntry();
+    }
+  });
   useLayoutEffect(() => {
     document.title = 'WebXReader';
+    const lifetime = new AbortController();
+    // Strict Mode may restart this setup before the first microtask.
+    void Promise.resolve().then(() => resumeRetained(lifetime.signal));
     return () => {
+      lifetime.abort();
       const active = connection.current;
       connection.current = null;
-      active?.dispose();
+      if (active) sessionOwner.release(active);
     };
-  }, []);
+  }, [sessionOwner]);
 
   function clearDraft() {
     setDraftPassword('');
@@ -108,6 +144,7 @@ export default function PrivateModePage() {
   }
 
   function startEntry(next: Awaited<ReturnType<typeof unlockPrivateMode>>) {
+    sessionOwner.activate(next);
     connection.current = next;
     clearDraft();
     setOpeningSession(next.session);
@@ -122,7 +159,8 @@ export default function PrivateModePage() {
     task.cancel();
     const active = connection.current;
     connection.current = null;
-    active?.dispose();
+    if (active) sessionOwner.release(active);
+    setResuming(false);
     if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
     clearDraft();
     setOpeningSession(undefined);
@@ -130,6 +168,22 @@ export default function PrivateModePage() {
     setReader(undefined);
     refresh();
     setStep('entry');
+  }
+
+  function leavePrivateMode(lock: boolean) {
+    if (surface.current) surface.current.hidden = true;
+    document.getSelection()?.removeAllRanges();
+    const active = connection.current;
+    connection.current = null;
+    if (active) {
+      if (lock) sessionOwner.release(active);
+      else sessionOwner.suspend(active, retention.current);
+    }
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+    clearDraft();
+    setOpeningSession(undefined);
+    setUnlocked(undefined);
+    setReader(undefined);
   }
 
   const unlockedSession = unlocked?.session;
@@ -145,6 +199,27 @@ export default function PrivateModePage() {
     else unlockedSession.signal.addEventListener('abort', revoke, { once: true });
     return () => unlockedSession.signal.removeEventListener('abort', revoke);
   }, [unlockedSession]);
+
+  const checkVisibleSession = useEffectEvent(() => {
+    const current = connection.current;
+    if (!current || document.visibilityState === 'hidden') return;
+    void current.session.checkAccess().catch(() => {
+      if (connection.current === current) returnToEntry();
+    });
+  });
+  const onReset = useEffectEvent(() => returnToEntry());
+  useLayoutEffect(() => subscribeVaultEvents((event) => {
+    if (event === 'revoking' || event === 'reset') onReset();
+  }), []);
+  useLayoutEffect(() => {
+    const check = () => checkVisibleSession();
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, []);
 
   const presentation = unlocked ? (reader ? 'reader' : 'library') : 'ordinary';
   const setPresentation = workspace?.setPrivatePresentation;
@@ -172,6 +247,7 @@ export default function PrivateModePage() {
     document.getSelection()?.removeAllRanges();
     flushSync(() => {
       returnToEntry();
+      sessionOwner.lock();
       navigate('/', { replace: true });
     });
   });
@@ -203,13 +279,17 @@ export default function PrivateModePage() {
         returnToEntry();
       }} />;
   }
+  if (resuming) {
+    return <PrivateModeFrame><p className={styles.centered} role="status">Opening Private Mode…</p></PrivateModeFrame>;
+  }
   if (unlocked) {
     const invalidate = () => {
       if (connection.current?.session !== unlocked.session) return;
       setEntryError('Private Mode was locked. Unlock again to continue.');
       returnToEntry();
     };
-    return <div ref={surface} className={styles.privateSurface}>
+    return <>
+      <div ref={surface} className={styles.privateSurface}>
       {reader ? <PrivateReader key={reader.ids[reader.index]} session={unlocked.session} bookId={reader.ids[reader.index]}
         onBack={() => {
           setReader(undefined);
@@ -230,7 +310,10 @@ export default function PrivateModePage() {
             const index = ids.indexOf(id);
             if (index >= 0) setReader({ index, ids });
           }} />}
-    </div>;
+      </div>
+      {dataRouter && <PrivateExitPrompt surface={surface} onExit={leavePrivateMode}
+        canBlock={() => connection.current?.session === unlocked.session && !unlocked.session.signal.aborted} />}
+    </>;
   }
   if (state.kind === 'loading') {
     return <PrivateModeFrame><p className={styles.centered} role="status">Checking Private Mode…</p></PrivateModeFrame>;

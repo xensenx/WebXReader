@@ -40,7 +40,7 @@ export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChan
   const [summary, setSummary] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const main = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const libraryButton = useRef<HTMLButtonElement>(null);
   const work = useRef<AbortController | null>(null);
@@ -48,7 +48,7 @@ export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChan
 
   const invalidate = useEffectEvent(onInvalidated);
   useLayoutEffect(() => {
-    if (!progress && !picker && document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+    if (!progress && !picker && document.activeElement === document.body) main.current?.focus({ preventScroll: true });
   }, [progress, picker]);
   useLayoutEffect(() => {
     const locked = () => invalidate();
@@ -149,11 +149,8 @@ export function PrivateLibrary({ session, initial, onInvalidated, onOrdinaryChan
     <Button variant="primary" icon={<Upload size={16} />} disabled={Boolean(progress)} onClick={() => fileInput.current?.click()}>Import Book</Button>
     <Button ref={libraryButton} icon={<Library size={16} />} disabled={Boolean(progress)} onClick={() => setPicker(true)}>Import from Library</Button>
   </div>;
-  return <main className={`${library.main} ${styles.library}`} aria-labelledby="private-library-title">
-    <div className={styles.header}>
-      <h1 id="private-library-title" className={`${library.libraryTitle} ${styles.heading}`} ref={heading} tabIndex={-1}>Private Library</h1>
-      {(catalog.books.length > 0 || refreshFailed || catalog.unavailable > 0) && importActions}
-    </div>
+  return <main ref={main} tabIndex={-1} className={`${library.main} ${styles.library}`} aria-label="Private Library">
+    {(catalog.books.length > 0 || refreshFailed || catalog.unavailable > 0) && <div className={styles.header}>{importActions}</div>}
     <input ref={fileInput} type="file" hidden multiple accept={getAcceptAttribute()} aria-label="Private files"
       onChange={(event) => {
         const files = Array.from(event.currentTarget.files ?? []);

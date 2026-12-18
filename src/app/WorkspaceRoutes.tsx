@@ -10,6 +10,7 @@ import { SeriesView } from '../components/series/SeriesView';
 import { ApplicationShell } from './ApplicationShell';
 import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 import { getShelfPath, isShelfId } from '../features/library/shelf-path';
+import { PrivateSessionProvider } from '../features/private-mode/PrivateSessionProvider';
 
 const PrivateModePage = lazy(() => import('../components/private-mode/PrivateModePage'));
 
@@ -23,7 +24,6 @@ function ShelfRoute() {
 }
 
 export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: ReactElement }) {
-  const location = useLocation();
   const [libraryReady, setLibraryReady] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const markLibraryReady = useCallback(() => setLibraryReady(true), []);
@@ -33,7 +33,7 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
   const libraryBlocked = Boolean(welcomeDialog);
   const library = <LibraryView onReady={libraryBlocked ? markLibraryReady : undefined} />;
   return (
-    <>
+    <PrivateSessionProvider>
       <Routes>
         <Route path="/read/:bookId" element={<ReaderView />} />
         <Route
@@ -52,7 +52,7 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
           <Route path="/series" element={<SeriesView />} />
           <Route path="/series/:seriesId" element={<SeriesView />} />
           <Route path="/private-mode" element={
-            <Suspense fallback={<p role="status">Opening Private Mode…</p>}><PrivateModePage key={location.key} /></Suspense>
+            <Suspense fallback={<p role="status">Opening Private Mode…</p>}><PrivateModePage /></Suspense>
           } />
           <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
           <Route path="/about" element={<InformationPage kind="about" />} />
@@ -62,6 +62,6 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       {libraryReady && welcomeDialog}
-    </>
+    </PrivateSessionProvider>
   );
 }

@@ -2,8 +2,8 @@
  * Root Application Component with Routes and Providers.
  */
 
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createHashRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { SettingsProvider } from './app/providers/SettingsContext';
 import { useSettingsContext } from './app/providers/useSettingsContext';
 import { hasAcceptedCurrentTerms, PRIVACY_PATH, TERMS_PATH, TERMS_VERSION, WELCOME_PATH } from './app/legal';
@@ -82,11 +82,17 @@ function ApplicationRoutes() {
 }
 
 export default function App() {
+  // A data router supplies the supported navigation blocker, including same-app history traversal.
+  const [router, setRouter] = useState<ReturnType<typeof createHashRouter>>();
+  useLayoutEffect(() => {
+    const next = createHashRouter([{ path: '*', element: <ApplicationRoutes /> }]);
+    // oxlint-disable-next-line react/set-state-in-effect -- Router creation registers external history listeners and requires effect cleanup.
+    setRouter(next);
+    return () => next.dispose();
+  }, []);
   return (
     <SettingsProvider>
-      <HashRouter>
-        <ApplicationRoutes />
-      </HashRouter>
+      {router ? <RouterProvider router={router} /> : <StartupStatus />}
     </SettingsProvider>
   );
 }

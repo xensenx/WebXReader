@@ -34,6 +34,7 @@ export interface VaultStorage {
   initializeHeader(header: VaultHeader, signal?: AbortSignal): Promise<void>;
   replaceHeader(expected: VaultHeader, replacement: VaultHeader, signal?: AbortSignal): Promise<void>;
   checkHeader(expected: VaultHeader, signal?: AbortSignal): Promise<void>;
+  clearVault(expected: VaultHeader, signal?: AbortSignal): Promise<void>;
   beginStage(expected: VaultHeader, stage: StagedDocument, signal: AbortSignal): Promise<void>;
   writeStageChunk(expected: VaultHeader, stage: StagedDocument, offset: number, ciphertext: VaultBytes, signal: AbortSignal): Promise<void>;
   readChunk(expected: VaultHeader, generationId: string, offset: number, signal: AbortSignal): Promise<VaultBytes | undefined>;

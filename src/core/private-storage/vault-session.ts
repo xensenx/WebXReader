@@ -29,6 +29,11 @@ export interface PrivateDocumentInfo {
 /** Borrow a verified segment for the callback. The vault wipes its buffer on return or cancellation. */
 export type DocumentChunkConsumer = (bytes: VaultBytes, signal: AbortSignal) => void | Promise<void>;
 
+export interface RetainedVaultSession {
+  resume(): VaultSession;
+  dispose(): void;
+}
+
 function abortable<T>(signal: AbortSignal, operation: () => Promise<T> | T): Promise<T> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -61,6 +66,8 @@ export class VaultSession {
     storage: VaultStorage, password: string, recovery: readonly RecoveryAnswer[], options: VaultSessionOptions = {},
   ): Promise<VaultSession> {
     const { signal = new AbortController().signal, exclusiveLock = browserVaultLock } = options;
+    // A setup request submitted against a configured vault cannot wait behind a reset and create a new vault.
+    if (await storage.readHeader(signal)) throw new VaultConflictError();
     const session = await exclusiveLock('credentials', signal, async () => {
       if (await storage.readHeader(signal)) throw new VaultConflictError();
       const { header, documents } = await createVault(password, recovery, signal);
@@ -85,6 +92,20 @@ export class VaultSession {
     return new VaultSession(storage, header, documents, exclusiveLock);
   }
 
+  /** Password proof is always fresh. The credentials lock excludes concurrent credential changes and Moves. */
+  static async reset(storage: VaultStorage, password: string, options: VaultSessionOptions & { onVerified?: () => void } = {}): Promise<void> {
+    const { signal = new AbortController().signal, exclusiveLock = browserVaultLock } = options;
+    await exclusiveLock('credentials', signal, async () => {
+      const header = await storage.readHeader(signal);
+      if (!header) throw new VaultConflictError();
+      await unlockVault(header, { kind: 'password', password }, signal);
+      signal.throwIfAborted();
+      options.onVerified?.();
+      // Once the confirmed reset starts, let its atomic transaction finish even if the dialog closes.
+      await storage.clearVault(header);
+    });
+  }
+
   get signal(): AbortSignal {
     return this.#controller.signal;
   }
@@ -97,6 +118,26 @@ export class VaultSession {
   lock(): void {
     this.#crypto = undefined;
     this.#controller.abort(new DOMException('The private vault is locked.', 'AbortError'));
+  }
+
+  /** Revoke the current operation lifetime and retain a one-shot, operation-free credential capability. */
+  suspend(): RetainedVaultSession {
+    this.signal.throwIfAborted();
+    let crypto = this.#crypto;
+    if (!crypto) throw new DOMException('The private vault is locked.', 'AbortError');
+    const storage = this.#storage;
+    const exclusive = this.#exclusive;
+    const header = this.#header;
+    this.lock();
+    return {
+      resume() {
+        if (!crypto) throw new DOMException('The retained vault is locked.', 'AbortError');
+        const session = new VaultSession(storage, header, crypto, exclusive);
+        crypto = undefined;
+        return session;
+      },
+      dispose() { crypto = undefined; },
+    };
   }
 
   #access(signal?: AbortSignal): Access {

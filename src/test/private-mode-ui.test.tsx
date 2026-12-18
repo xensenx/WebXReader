@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { IDBFactory } from 'fake-indexeddb';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WorkspaceRoutes from '../app/WorkspaceRoutes';
 import { SettingsProvider } from '../app/providers/SettingsContext';
@@ -14,7 +14,7 @@ import { RECOVERY_QUESTIONS } from '../features/private-mode/credentials';
 import { bookMetadata } from '../features/private-mode/private-library';
 import { DEFAULT_SETTINGS, type Book } from '../types/book';
 import { clearDatabase, getBook, listBooks, saveBookBundle, saveSettings } from '../core/storage/database';
-import { configurePrivateMode, unlockPrivateMode } from '../features/private-mode/vault-access';
+import { configurePrivateMode, readPrivateConfiguration, setPrivateRetention, unlockPrivateMode } from '../features/private-mode/vault-access';
 import { CredentialWorker } from './private-vault-test-worker';
 
 const PASSWORD = 'Ab 123';
@@ -42,10 +42,11 @@ function HistoryControls() {
 }
 
 function app(path = '/private-mode', history = false) {
-  return render(<MemoryRouter initialEntries={[path]}>
+  const router = createMemoryRouter([{ path: '*', element: <>
     <SettingsProvider><WorkspaceRoutes /></SettingsProvider>
     {history && <HistoryControls />}
-  </MemoryRouter>);
+  </> }], { initialEntries: [path] });
+  return { ...render(<RouterProvider router={router} />), router };
 }
 
 const signal = () => new AbortController().signal;
@@ -55,6 +56,15 @@ const fill = (label: string, value: string) => fireEvent.change(screen.getByLabe
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const field = (name: string) => screen.getByLabelText(name, { exact: true });
 const waitPrompt = () => screen.findByRole('button', { name: 'Forgot password?' });
+const exitDialog = () => screen.getByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' });
+const navigateLink = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name }));
+
+async function unlockFromPrompt() {
+  await waitPrompt();
+  fill('Password', PASSWORD);
+  click('Unlock');
+  return screen.findByRole('main', { name: 'Private Library' });
+}
 
 async function beginSetup() {
   const configure = await screen.findByRole('button', { name: 'Configure' });
@@ -186,7 +196,7 @@ describe('Private Mode routes and settings', () => {
     expect(await readHeader()).toBeUndefined();
     fireEvent.click(acknowledgement());
     click('Configure Private Mode');
-    expect(await screen.findByRole('heading', { name: 'Private Library' })).toHaveFocus();
+    expect(await screen.findByRole('main', { name: 'Private Library' })).toHaveFocus();
     expect(screen.getByText('Your private library is empty')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Import Book' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Import from Library' })).toBeEnabled();
@@ -205,7 +215,7 @@ describe('Private Mode routes and settings', () => {
     const user = userEvent.setup();
     fill('Password', PASSWORD);
     await user.type(field('Password'), '{Enter}');
-    expect(await screen.findByRole('heading', { name: 'Private Library' })).toBeInTheDocument();
+    expect(await screen.findByRole('main', { name: 'Private Library' })).toBeInTheDocument();
   }, 15000);
 
   it('keeps the vault unconfigured on failure, prevents duplicate submissions and cancels in-flight setup', async () => {
@@ -282,12 +292,12 @@ describe('Private Mode routes and settings', () => {
     click('Unlock');
     const overlay = await screen.findByRole('dialog', { name: 'Opening Private Mode' });
     expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Private Library' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('main', { name: 'Private Library' })).not.toBeInTheDocument();
     fireEvent.click(within(overlay).getByRole('button', { name: 'Cancel' }));
     await waitPrompt();
     await act(async () => { initialize(); });
     expect(lock).toHaveBeenCalled();
-    expect(screen.queryByRole('heading', { name: 'Private Library' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('main', { name: 'Private Library' })).not.toBeInTheDocument();
 
     check.mockRejectedValueOnce(new Error('Simulated initialization failure'));
     fill('Password', PASSWORD);
@@ -297,7 +307,7 @@ describe('Private Mode routes and settings', () => {
     expect(field('Password')).toHaveValue('');
     fill('Password', PASSWORD);
     click('Unlock');
-    expect(await screen.findByRole('heading', { name: 'Private Library' })).toBeInTheDocument();
+    expect(await screen.findByRole('main', { name: 'Private Library' })).toBeInTheDocument();
     expect(screen.getByText('hidden title while opening')).toBeInTheDocument();
     expect(screen.queryByText('Your private library is empty')).not.toBeInTheDocument();
     click('List view');
@@ -312,6 +322,7 @@ describe('Private Mode routes and settings', () => {
     fireEvent.keyDown(search, { key: 'Enter' });
     expect(await screen.findByText(/no private books match/i)).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Library' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock and exit' }));
     expect(await screen.findByRole('button', { name: 'Import Book' })).toBeInTheDocument();
     expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
     expect(JSON.stringify(sessionStorage)).not.toContain('a private query');
@@ -336,9 +347,10 @@ describe('Private Mode routes and settings', () => {
     await waitPrompt();
     fill('Password', PASSWORD);
     click('Unlock');
-    expect((await screen.findByRole('heading', { name: 'Private Library' })).closest('.theme')).not.toBeNull();
+    expect((await screen.findByRole('main', { name: 'Private Library' })).closest('.theme')).not.toBeNull();
     const navigation = screen.getByRole('navigation', { name: 'Main navigation' });
     fireEvent.click(within(navigation).getByRole('link', { name: 'Library' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock and exit' }));
     expect(await screen.findByRole('button', { name: 'Import Book' })).not.toHaveClass('theme');
     expect(screen.getByRole('banner').closest('.theme')).toBeNull();
     expect(document.documentElement.dataset.theme).toBe(theme);
@@ -399,6 +411,7 @@ describe('Private Mode routes and settings', () => {
     fireEvent.click(await screen.findByRole('button', { name: /private image title/i }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     click('Test history back');
+    fireEvent.click(await screen.findByRole('button', { name: 'Lock and exit' }));
     await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:private-test-image'));
     click('Test history forward');
     await waitPrompt();
@@ -538,7 +551,216 @@ describe('Private Mode routes and settings', () => {
     expect(await screen.findByText('Private Mode is not configured.')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Configure Private Mode' })).toHaveAttribute('href', '/private-mode');
     expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear Private Mode' })).toBeDisabled();
   });
+
+  it('cancels an exit, retains a session for the requested destination, and reenters without authentication', async () => {
+    await seed('Retained private book');
+    const unlock = vi.spyOn(VaultSession, 'unlock');
+    const view = app();
+    const library = await unlockFromPrompt();
+    expect(screen.queryByRole('heading', { name: 'Private Library' })).not.toBeInTheDocument();
+    await act(async () => { await view.router.navigate('/private-mode'); });
+    expect(library).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' })).not.toBeInTheDocument();
+    navigateLink('Settings');
+    expect(exitDialog()).toBeInTheDocument();
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Cancel' }));
+    expect(library).toBeInTheDocument();
+    expect(view.router.state.location.pathname).toBe('/private-mode');
+    await act(async () => { void view.router.navigate('/settings?section=private-mode', { state: { testDestination: 'requested' } }); });
+    await act(async () => { void view.router.navigate('/about'); });
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+    await screen.findByText('Private Mode is configured on this device.');
+    expect(view.router.state.location).toMatchObject({ pathname: '/settings', search: '?section=private-mode', state: { testDestination: 'requested' } });
+    expect(screen.queryByText('Retained private book')).not.toBeInTheDocument();
+    expect(screen.getByRole('banner').closest('.theme')).toBeNull();
+    navigateLink('Private mode');
+    expect((await screen.findByRole('main', { name: 'Private Library' })).closest('.theme')).not.toBeNull();
+    expect(screen.getByText('Retained private book')).toBeInTheDocument();
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: 'Opening Private Mode' })).not.toBeInTheDocument();
+    navigateLink('Library');
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Lock and exit' }));
+    navigateLink('Private mode');
+    await waitPrompt();
+  }, 15000);
+
+  it('honors the persisted duration even if an expired timer has not yet been delivered', async () => {
+    await seed();
+    app('/settings?section=private-mode');
+    const duration = await screen.findByLabelText('Remain unlocked after exiting');
+    await waitFor(() => expect(duration).toBeEnabled());
+    expect(duration).toHaveValue('5');
+    fireEvent.change(duration, { target: { value: '1' } });
+    await waitFor(async () => expect((await readPrivateConfiguration(signal()))?.retention).toBe(1));
+    navigateLink('Private mode');
+    await unlockFromPrompt();
+    const now = Date.now();
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+    navigateLink('Library');
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+    // Deliberately advance the actual deadline without executing the scheduled timer.
+    time.mockReturnValue(now + 60_001);
+    navigateLink('Private mode');
+    await waitPrompt();
+    expect(screen.queryByRole('main', { name: 'Private Library' })).not.toBeInTheDocument();
+    time.mockRestore();
+  }, 15000);
+
+  it('locks a suspended session on pagehide even when its duration is manual', async () => {
+    await seed();
+    const config = (await readPrivateConfiguration(signal()))!;
+    await setPrivateRetention(config.vaultId, 'manual');
+    app();
+    await unlockFromPrompt();
+    navigateLink('Library');
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+    fireEvent(window, new Event('pagehide'));
+    navigateLink('Private mode');
+    await waitPrompt();
+  }, 15000);
+
+  it('revokes a retained session with the emergency shortcut while on an ordinary page', async () => {
+    await seed();
+    const view = app();
+    await unlockFromPrompt();
+    navigateLink('Settings');
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+    expect(view.router.state.location.pathname).toBe('/settings');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(view.router.state.location.pathname).toBe('/');
+    navigateLink('Private mode');
+    await waitPrompt();
+  }, 15000);
+
+  it('locks without confirmation on double Escape while the exit dialog is open', async () => {
+    await seed('Emergency sentinel');
+    const view = app();
+    await unlockFromPrompt();
+    navigateLink('Settings');
+    expect(exitDialog()).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(view.router.state.location.pathname).toBe('/');
+    expect(screen.queryByText('Emergency sentinel')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' })).not.toBeInTheDocument();
+    navigateLink('Private mode');
+    await waitPrompt();
+  }, 15000);
+
+  it('requires the current password for reset even with a retained session and preserves ordinary data', async () => {
+    const documentId = (await seed('Reset private sentinel'))!;
+    await clearDatabase();
+    const ordinary: Book = {
+      id: 'reset-ordinary', title: 'Ordinary sentinel', author: 'Author', description: '', language: '', publisher: '', publicationDate: '',
+      identifiers: {}, sourceFormat: 'txt', originalFilename: 'ordinary.txt', fileSize: 12, contentHash: 'ordinary', importedAt: 1,
+      updatedAt: 1, userTags: [], userRating: null, favorite: false, archived: false, readingStatus: 'unread',
+      lastOpenedAt: null, tableOfContents: [], totalChapters: 1,
+    };
+    await saveBookBundle(ordinary, { bookId: ordinary.id, format: 'txt', rawText: 'ordinary text' });
+    const receiver = new BroadcastChannel('webxreader-private-vault-events');
+    const notices = vi.fn();
+    receiver.onmessage = (event) => notices(event.data);
+    const other = await unlockPrivateMode({ kind: 'password', password: PASSWORD }, signal());
+    try {
+      const settingsBefore = localStorage.getItem('webxreader.preferences.v1');
+      const view = app();
+      await unlockFromPrompt();
+      await act(async () => { void view.router.navigate('/settings?section=private-mode'); });
+      fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+      await screen.findByText('Private Mode is configured on this device.');
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Private Mode' }));
+      const modal = screen.getByRole('dialog', { name: 'Clear Private Mode?' });
+      const resetButton = within(modal).getByRole('button', { name: 'Clear Private Mode' });
+      fill('Password', 'incorrect');
+      expect(resetButton).toBeDisabled();
+      fireEvent.click(within(modal).getByRole('checkbox'));
+      fireEvent.click(resetButton);
+      expect(await within(modal).findByRole('alert')).toHaveTextContent('Incorrect password');
+      expect(other.session.signal.aborted).toBe(false);
+      expect((await other.session.getDocumentInfo(documentId))?.metadata).toBeDefined();
+      expect(notices).not.toHaveBeenCalled();
+
+      fill('Password', PASSWORD);
+      fireEvent.click(resetButton);
+      expect(await screen.findByText('Private Mode cleared.')).toBeInTheDocument();
+      await screen.findByText('Private Mode is not configured.');
+      expect(other.session.signal.aborted).toBe(true);
+      expect(await readHeader()).toBeUndefined();
+      expect(await getBook(ordinary.id)).toEqual(ordinary);
+      expect(localStorage.getItem('webxreader.preferences.v1')).toBe(settingsBefore);
+      await waitFor(() => expect(notices).toHaveBeenCalledWith('reset'));
+      navigateLink('Private mode');
+      expect(await screen.findByRole('button', { name: 'Configure' })).toBeInTheDocument();
+      expect(screen.queryByText('Reset private sentinel')).not.toBeInTheDocument();
+    } finally {
+      receiver.close();
+      other.dispose();
+      await clearDatabase();
+    }
+  }, 15000);
+
+  it.each(['active', 'suspended'] as const)('revokes a %s private session when a reset is confirmed in another tab', async (mode) => {
+    await seed('Remote reset sentinel');
+    const view = app();
+    await unlockFromPrompt();
+    if (mode === 'suspended') {
+      await act(async () => { void view.router.navigate('/settings?section=private-mode'); });
+      fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+      await screen.findByText('Private Mode is configured on this device.');
+    }
+    const sender = new BroadcastChannel('webxreader-private-vault-events');
+    const storage = await openIndexedDbVault();
+    try {
+      await VaultSession.reset(storage, PASSWORD, { onVerified: () => sender.postMessage('revoking') });
+      sender.postMessage('reset');
+      if (mode === 'suspended') {
+        await screen.findByText('Private Mode is not configured.');
+        navigateLink('Private mode');
+      }
+      expect(await screen.findByRole('button', { name: 'Configure' })).toBeInTheDocument();
+      expect(screen.queryByText('Remote reset sentinel')).not.toBeInTheDocument();
+      expect(screen.getByRole('banner').closest('.theme')).toBeNull();
+    } finally { sender.close(); storage.close(); }
+  }, 15000);
+
+  it('fails closed without confirmation when navigating to an unauthorized route', async () => {
+    await seed('Unauthorized route sentinel');
+    const view = app();
+    await unlockFromPrompt();
+    await act(async () => { await view.router.navigate('/private-mode/read/unknown'); });
+    await waitFor(() => expect(view.router.state.location.pathname).toBe('/'));
+    expect(screen.queryByText('Unauthorized route sentinel')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' })).not.toBeInTheDocument();
+    navigateLink('Private mode');
+    await waitPrompt();
+  }, 15000);
+
+  it('releases private reader resources on suspended history navigation and restores the library on return', async () => {
+    await seed('Suspended image', 'png');
+    const revoke = vi.fn();
+    const create = vi.fn(() => 'blob:suspended-image');
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    });
+    const unlock = vi.spyOn(VaultSession, 'unlock');
+    app('/', true);
+    navigateLink('Private mode');
+    await unlockFromPrompt();
+    fireEvent.click(screen.getByRole('button', { name: /suspended image/i }));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    click('Test history back');
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:suspended-image'));
+    expect(screen.queryByText('Suspended image')).not.toBeInTheDocument();
+    click('Test history forward');
+    expect(await screen.findByRole('main', { name: 'Private Library' })).toBeInTheDocument();
+    expect(screen.getByText('Suspended image')).toBeInTheDocument();
+    expect(unlock).toHaveBeenCalledTimes(1);
+  }, 15000);
 
   it('changes passwords and recovery questions in ordinary Settings through authenticated dialogs', async () => {
     await seed('hidden private title');

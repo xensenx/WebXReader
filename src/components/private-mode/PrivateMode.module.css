@@ -315,3 +315,4 @@
 @media print {
   .privateSurface { display: none; }
 }
+.exitActions { flex-wrap: wrap; }
