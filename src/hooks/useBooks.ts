@@ -31,7 +31,7 @@ export function invalidateBooksCache(): void {
   cachedBooks = null;
 }
 
-export function useBooks(): UseBooksResult {
+export function useBooks(enabled = true): UseBooksResult {
   const [books, setBooks] = useState<LibraryBook[]>(() => cachedBooks ?? []);
   const [loading, setLoading] = useState(() => cachedBooks === null);
   const [error, setError] = useState<string | null>(null);
@@ -71,8 +71,8 @@ export function useBooks(): UseBooksResult {
   }, []);
 
   useEffect(() => {
-    refreshBooks();
-  }, [refreshBooks]);
+    if (enabled) void refreshBooks();
+  }, [refreshBooks, enabled]);
 
   const removeBook = useCallback(async (id: string) => {
     try {

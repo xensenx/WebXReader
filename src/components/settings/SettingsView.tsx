@@ -3,7 +3,7 @@
  * reading defaults, keyboard shortcuts, local storage & privacy, and backup/restoration.
  */
 
-import { lazy, Suspense, useState, useEffect, useId, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useState, useEffect, useId, useLayoutEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -41,9 +41,8 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { LibraryNameField } from './LibraryNameField';
 import { StorageSettings } from './StorageSettings';
 import { ThemePicker } from './ThemePicker';
+import PrivateModeSettings from './PrivateModeSettings';
 import styles from './SettingsView.module.css';
-
-const PrivateModeSettings = lazy(() => import('./PrivateModeSettings'));
 
 export type SettingsSectionId =
   | 'appearance'
@@ -575,7 +574,7 @@ export function SettingsView() {
           {/* 4. Local storage and privacy */}
           {activeSection === 'storage-privacy' && <StorageSettings />}
           {activeSection === 'private-mode' && (
-            <Suspense fallback={<p role="status">Opening Private Mode settings…</p>}><PrivateModeSettings /></Suspense>
+            <PrivateModeSettings />
           )}
 
           {/* 5. Backup and restoration */}

@@ -1,10 +1,11 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useContext, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft } from 'lucide-react';
 import { MenuItems } from './MenuItems';
 import { claimMenu, focusFirst, menuButtons, moveMenuFocus, type MenuEntry, type MenuItem } from './menu-items';
 import itemStyles from './MenuItems.module.css';
 import styles from './ContextMenu.module.css';
+import { OverlayThemeContext } from './overlay-theme';
 
 interface MenuPoint {
   x: number;
@@ -230,6 +231,7 @@ function MenuPane({ id, label, entries, anchor, openingFocus, onAction, onDismis
 }
 
 export function ContextMenu({ label, entries, point, origin, invokedByKeyboard, onDismiss }: ContextMenuProps) {
+  const overlayTheme = useContext(OverlayThemeContext);
   const layerRef = useRef<HTMLDivElement>(null);
   const usingKeyboard = useRef(invokedByKeyboard);
 
@@ -305,6 +307,7 @@ export function ContextMenu({ label, entries, point, origin, invokedByKeyboard, 
   return createPortal(
     <div
       ref={layerRef}
+      className={overlayTheme}
       onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
       onKeyDownCapture={(event) => {
         if (KEYBOARD_MENU_KEYS.has(event.key)) usingKeyboard.current = true;

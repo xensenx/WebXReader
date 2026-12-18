@@ -58,7 +58,7 @@ export interface VaultDocumentContext {
   readonly version: typeof VERSION;
   readonly documentId: string;
   readonly generationId: string;
-  readonly purpose?: 'manifest' | 'reader-state';
+  readonly purpose?: 'manifest' | 'reader-state' | 'library-state';
 }
 
 /** Memory-only capabilities. Use independent trusted identifiers for the expected document and generation. */
@@ -279,11 +279,12 @@ async function documentCrypto(root: CryptoKey, vaultId: string): Promise<VaultDo
 
   function documentInfo(context: VaultDocumentContext) {
     if (context.version !== VERSION || !isHex(context.documentId, ID_SIZE) || !isHex(context.generationId, ID_SIZE) ||
-        (context.purpose !== undefined && context.purpose !== 'manifest' && context.purpose !== 'reader-state')) {
+        (context.purpose !== undefined && context.purpose !== 'manifest' && context.purpose !== 'reader-state' && context.purpose !== 'library-state')) {
       throw new Error('Malformed or unsupported private document context.');
     }
     const purpose = context.purpose === 'manifest' ? 'document manifest'
-      : context.purpose === 'reader-state' ? 'document reader state v1' : 'document';
+      : context.purpose === 'reader-state' ? 'document reader state v1'
+        : context.purpose === 'library-state' ? 'library organization v1' : 'document';
     return encode(purpose, vaultId, TINK_STREAM_PROFILE, context.documentId, context.generationId);
   }
 

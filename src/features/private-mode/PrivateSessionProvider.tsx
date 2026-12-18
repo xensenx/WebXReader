@@ -1,13 +1,16 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PrivateSessionController } from './private-session-controller';
 import { PrivateSessionContext } from './private-session-context';
 import { subscribeVaultEvents } from './vault-events';
+import { subscribePrivateConfiguration } from './private-configuration';
 
 export function PrivateSessionProvider({ children }: { children: ReactNode }) {
   const [controller] = useState(() => new PrivateSessionController());
   const navigate = useNavigate();
   const escapeAt = useRef<number | undefined>(undefined);
+  // Warm the configuration while ordinary pages are visible and keep it across navigation.
+  useEffect(() => subscribePrivateConfiguration(() => {}), []);
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (controller.state !== 'suspended') { escapeAt.current = undefined; return; }
     if (event.key !== 'Escape' || event.repeat) return;

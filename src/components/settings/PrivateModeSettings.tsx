@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { usePrivateConfiguration, useVaultTask } from '../../features/private-mode/use-private-mode';
 import { clearPrivateMode, setPrivateRetention } from '../../features/private-mode/vault-access';
 import { subscribeVaultEvents } from '../../features/private-mode/vault-events';
 import { DEFAULT_PRIVATE_RETENTION, PRIVATE_RETENTION_OPTIONS, normalizePrivateRetention, type PrivateRetention } from '../../core/private-storage/retention';
 import { Button } from '../common/Button';
+import { DropdownSelect } from '../common/DropdownSelect';
 import { Modal } from '../common/Modal';
 import { PasswordPrompt, PrivateModeLogo } from '../private-mode/PrivateCredentialForms';
 import { PrivateCredentialChange } from '../private-mode/PrivateCredentialChange';
@@ -12,7 +13,8 @@ import privateStyles from '../private-mode/PrivateMode.module.css';
 import styles from './SettingsView.module.css';
 
 export default function PrivateModeSettings() {
-  const { state, refresh, updateConfiguration } = usePrivateConfiguration();
+  const { state, refresh } = usePrivateConfiguration();
+  const navigate = useNavigate();
   const [action, setAction] = useState<'password' | 'recovery' | 'reset' | null>(null);
   const [message, setMessage] = useState('');
   const [preferenceError, setPreferenceError] = useState('');
@@ -39,12 +41,10 @@ export default function PrivateModeSettings() {
   }
 
   return (
-    <section className={styles.card} aria-labelledby="private-mode-settings-title">
+    <section className={styles.card} aria-labelledby="private-mode-settings-title" aria-busy={state.kind === 'loading' || undefined}>
       <div className={styles.cardHeader}>
-        <PrivateModeLogo className={privateStyles.settingsLogo} />
         <div className={styles.cardTitleGroup}>
           <h2 className={styles.cardTitle} id="private-mode-settings-title">Private Mode</h2>
-          {state.kind === 'loading' && <p className={styles.cardDesc} role="status">Checking configuration…</p>}
           {state.kind === 'ready' && <p className={styles.cardDesc}>
             {configuration ? 'Private Mode is configured on this device.' : 'Private Mode is not configured.'}
           </p>}
@@ -54,23 +54,24 @@ export default function PrivateModeSettings() {
         <p role="alert">Could not check the Private Mode configuration.</p>
         <div><Button type="button" onClick={refresh}>Try again</Button></div>
       </>}
-      {state.kind === 'ready' && !configuration && <Link to="/private-mode">Configure Private Mode</Link>}
+      {state.kind === 'ready' && !configuration && <div>
+        <Button type="button" variant="primary" onClick={() => void navigate('/private-mode')}>Configure Private Mode</Button>
+      </div>}
       {message && <p className={styles.infoBox} role="status">{message}</p>}
-      <div className={styles.row}>
-        <div>
-          <label className={styles.rowLabel} htmlFor="private-retention">Remain unlocked after exiting</label>
-          <p className={styles.cardDesc}>Choose how long Private Mode remains unlocked after you exit without locking it.</p>
+      {state.kind !== 'loading' && <div className={styles.row}>
+        <div className={styles.rowCol}>
+          <span className={styles.rowLabel}>Remain unlocked after exiting</span>
+          <span className={styles.rowDesc}>Choose how long Private Mode remains unlocked after you exit without locking it.</span>
         </div>
-        <select className={styles.select} id="private-retention" value={configuration?.retention ?? DEFAULT_PRIVATE_RETENTION}
-          disabled={!configuration || savingRetention} onChange={(event) => {
-            const value = event.target.value;
+        <DropdownSelect className={styles.select} ariaLabel="Remain unlocked after exiting"
+          value={String(configuration?.retention ?? DEFAULT_PRIVATE_RETENTION)}
+          disabled={!configuration || savingRetention} onChange={(value) => {
             void changeRetention(normalizePrivateRetention(value === 'manual' ? value : Number(value)));
-          }}>
-          {PRIVATE_RETENTION_OPTIONS.map((option) => <option key={option} value={option}>
-            {option === 'manual' ? 'Until manually locked' : option === 60 ? '1 hour' : option === 1 ? '1 minute' : `${option} minutes`}
-          </option>)}
-        </select>
-      </div>
+          }} options={PRIVATE_RETENTION_OPTIONS.map((option) => ({
+            value: String(option),
+            label: option === 'manual' ? 'Until manually locked' : option === 60 ? '1 hour' : option === 1 ? '1 minute' : `${option} minutes`,
+          }))} />
+      </div>}
       {preferenceError && <p role="alert">{preferenceError}</p>}
       {configuration && <>
         <div className={styles.row}>
@@ -90,7 +91,7 @@ export default function PrivateModeSettings() {
           }}>Change recovery questions</Button>
         </div>
       </>}
-      <div className={styles.row}>
+      {state.kind !== 'loading' && <div className={styles.row}>
         <div>
           <span className={styles.rowLabel}>Clear Private Mode</span>
           <p className={styles.cardDesc}>Permanently delete the private library and its configuration.</p>
@@ -100,14 +101,13 @@ export default function PrivateModeSettings() {
           setMessage('');
           setAction('reset');
         }}>Clear Private Mode</Button>
-      </div>
+      </div>}
       <Modal isOpen={!!configuration && action !== null && action !== 'reset'} title={action === 'recovery' ? 'Change recovery questions' : 'Change Private Mode password'}
         titleAddon={<PrivateModeLogo className={privateStyles.settingsLogo} />} size="md"
         returnFocusRef={trigger} onClose={close}>
         {configuration && action && action !== 'reset' && <div className={privateStyles.dialogContent}>
-          <PrivateCredentialChange replacement={action} questionIds={configuration.questionIds} onCancel={close}
-            onSaved={(questionIds) => {
-              if (questionIds) updateConfiguration({ ...configuration, questionIds });
+          <PrivateCredentialChange key={`${configuration.vaultId}:${configuration.questionIds.join(',')}`} replacement={action} questionIds={configuration.questionIds} onCancel={close}
+            onSaved={() => {
               setMessage(action === 'recovery' ? 'Recovery questions updated.' : 'Private Mode password updated.');
               close();
             }} />
@@ -123,7 +123,6 @@ export default function PrivateModeSettings() {
               void resetTask.run('reset', (signal) => clearPrivateMode(password, signal), () => {
                 setMessage('Private Mode cleared.');
                 setAction(null);
-                refresh();
               });
             }} />
         </div>

@@ -3,10 +3,11 @@
  * Uses portal-based overlay with focus trap, backdrop click, and Escape key support.
  */
 
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useContext, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import styles from './Modal.module.css';
+import { OverlayThemeContext } from './overlay-theme';
 
 type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 
@@ -68,6 +69,7 @@ export function Modal({
   isOpen, onClose, title, titleAddon, children, size = 'md', initialFocusRef, returnFocusRef,
   placement, id, closeLabel = 'Close dialog', restoreScroll = true, className,
 }: ModalProps) {
+  const overlayTheme = useContext(OverlayThemeContext);
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -177,7 +179,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className={className ? `${overlayClass} ${className}` : overlayClass}
+      className={[overlayClass, overlayTheme, className].filter(Boolean).join(' ')}
       ref={overlayRef}
       onClick={handleBackdropClick}
       role="dialog"

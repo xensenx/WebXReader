@@ -1,37 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { readPrivateConfiguration, vaultErrorMessage, type PrivateConfiguration, type VaultAction } from './vault-access';
-import { subscribeVaultEvents } from './vault-events';
-
-type ConfigurationState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; configuration: PrivateConfiguration | null }
-  | { kind: 'error' };
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { vaultErrorMessage, type VaultAction } from './vault-access';
+import { getPrivateConfiguration, refreshPrivateConfiguration, subscribePrivateConfiguration } from './private-configuration';
 
 export function usePrivateConfiguration() {
-  const [generation, setGeneration] = useState(0);
-  const [result, setResult] = useState<{ generation: number; state: ConfigurationState }>();
-  useEffect(() => subscribeVaultEvents((event) => {
-    if (event === 'reset' || event === 'retention') setGeneration((value) => value + 1);
-  }), []);
-  useEffect(() => {
-    const controller = new AbortController();
-    void readPrivateConfiguration(controller.signal).then(
-      (configuration) => {
-        if (!controller.signal.aborted) setResult({ generation, state: { kind: 'ready', configuration } });
-      },
-      () => {
-        if (!controller.signal.aborted) setResult({ generation, state: { kind: 'error' } });
-      },
-    );
-    return () => controller.abort();
-  }, [generation]);
-  const state: ConfigurationState = result?.generation === generation ? result.state : { kind: 'loading' };
-  return {
-    state,
-    refresh: () => setGeneration((value) => value + 1),
-    updateConfiguration: (configuration: PrivateConfiguration) =>
-      setResult({ generation, state: { kind: 'ready', configuration } }),
-  };
+  const state = useSyncExternalStore(subscribePrivateConfiguration, getPrivateConfiguration);
+  return { state, refresh: refreshPrivateConfiguration };
 }
 
 export function useVaultTask() {

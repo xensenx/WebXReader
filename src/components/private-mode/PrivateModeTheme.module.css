@@ -6,6 +6,10 @@
   --private-hover: #19193b;
 }
 
+.theme.exitConfirmation {
+  --color-overlay: rgb(0 0 16 / 85%);
+}
+
 .theme {
   color-scheme: dark;
   --color-bg: var(--private-bg);

@@ -1,10 +1,10 @@
-type VaultEvent = 'revoking' | 'reset' | 'retention';
+type VaultEvent = 'revoking' | 'reset' | 'retention' | 'configured' | 'configuration';
 const CHANNEL = 'webxreader-private-vault-events';
 const listeners = new Set<(event: VaultEvent) => void>();
 let channel: BroadcastChannel | undefined;
 
 function receive(event: unknown) {
-  if (event !== 'revoking' && event !== 'reset' && event !== 'retention') return;
+  if (event !== 'revoking' && event !== 'reset' && event !== 'retention' && event !== 'configured' && event !== 'configuration') return;
   for (const listener of [...listeners]) {
     try { listener(event); } catch { /* One observer cannot prevent other sessions from being revoked. */ }
   }

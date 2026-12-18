@@ -17,6 +17,18 @@ export interface PrivateCatalog {
   unavailable: number;
 }
 
+export const editableBookKeys = ['title', 'author', 'description', 'language', 'publisher', 'publicationDate', 'identifiers',
+  'userTags', 'userRating', 'favorite', 'archived', 'readingStatus', 'updatedAt', 'lastOpenedAt', 'coverImage', 'originalCoverImage'] as const;
+
+export function applyPrivateBookState(book: Book, state: PrivateMetadata): Book {
+  const patch = isPlainObject(state.libraryBook) ? state.libraryBook : {};
+  const changed = Object.fromEntries(editableBookKeys.filter((key) => Object.hasOwn(patch, key)).map((key) => [key, patch[key]]));
+  const next = { ...book, ...changed };
+  next.coverImage = privateCover(next.coverImage);
+  next.originalCoverImage = privateCover(next.originalCoverImage);
+  return next;
+}
+
 export function privateCover(value: string | null | undefined): string | undefined {
   // Private covers are self-contained. Never fetch a URL supplied by a book or a legacy record.
   return value?.startsWith('data:image/') ? getStoredBookCover(value) : undefined;
@@ -73,7 +85,14 @@ export async function loadPrivateCatalog(session: VaultSession, signal: AbortSig
     signal.throwIfAborted();
     try {
       const info = await session.getDocumentInfo(id, signal);
-      if (info) catalog.books.push(toPrivateLibraryBook(info));
+      if (info) {
+        const book = toPrivateLibraryBook(info);
+        const state = await session.readReaderState(id, signal);
+        const updated = applyPrivateBookState(book, state);
+        const progress = isPlainObject(state.progress) && typeof state.progress.overallProgress === 'number' && Number.isFinite(state.progress.overallProgress)
+          ? Math.max(0, Math.min(1, state.progress.overallProgress)) : book.readingProgress;
+        catalog.books.push({ ...updated, readingProgress: updated.readingStatus === 'completed' ? 1 : progress });
+      }
     } catch {
       await session.checkAccess(signal);
       catalog.unavailable++;

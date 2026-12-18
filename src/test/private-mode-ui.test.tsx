@@ -8,14 +8,16 @@ import { createMemoryRouter, RouterProvider, useNavigate } from 'react-router-do
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WorkspaceRoutes from '../app/WorkspaceRoutes';
 import { SettingsProvider } from '../app/providers/SettingsContext';
-import { openIndexedDbVault } from '../core/private-storage/indexeddb-vault';
+import { openIndexedDbVault, PRIVATE_VAULT_DB_NAME } from '../core/private-storage/indexeddb-vault';
 import { VaultSession } from '../core/private-storage/vault-session';
 import { RECOVERY_QUESTIONS } from '../features/private-mode/credentials';
 import { bookMetadata } from '../features/private-mode/private-library';
 import { DEFAULT_SETTINGS, type Book } from '../types/book';
-import { clearDatabase, getBook, listBooks, saveBookBundle, saveSettings } from '../core/storage/database';
+import { clearDatabase, createShelf, getBook, listBooks, listShelves, saveBookBundle, saveSettings } from '../core/storage/database';
 import { configurePrivateMode, readPrivateConfiguration, setPrivateRetention, unlockPrivateMode } from '../features/private-mode/vault-access';
+import * as vaultAccess from '../features/private-mode/vault-access';
 import { CredentialWorker } from './private-vault-test-worker';
+import { GROUPING_HOVER_DELAY_MS } from '../components/library/drag-grouping';
 
 const PASSWORD = 'Ab 123';
 const NEW_PASSWORD = 'Longer password! 47';
@@ -310,17 +312,19 @@ describe('Private Mode routes and settings', () => {
     expect(await screen.findByRole('main', { name: 'Private Library' })).toBeInTheDocument();
     expect(screen.getByText('hidden title while opening')).toBeInTheDocument();
     expect(screen.queryByText('Your private library is empty')).not.toBeInTheDocument();
+    click('Open tools');
     click('List view');
-    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
-    const status = screen.getByRole('combobox', { name: 'Status' });
-    fireEvent.change(status, { target: { value: 'reading' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true'));
+    fireEvent.click(screen.getByText('Reading status'));
+    const status = screen.getByRole('checkbox', { name: 'Reading' });
+    fireEvent.click(status);
     expect(screen.queryByText('hidden title while opening')).not.toBeInTheDocument();
-    fireEvent.change(status, { target: { value: '' } });
+    fireEvent.click(status);
     expect(screen.getByText('hidden title while opening')).toBeInTheDocument();
-    const search = screen.getByRole('textbox', { name: 'Search private books' });
+    const search = screen.getByRole('textbox', { name: 'Search by title, author, or tags' });
     fireEvent.change(search, { target: { value: 'a private query with no match' } });
     fireEvent.keyDown(search, { key: 'Enter' });
-    expect(await screen.findByText(/no private books match/i)).toBeInTheDocument();
+    expect(await screen.findByText('No Results Found')).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Library' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Lock and exit' }));
     expect(await screen.findByRole('button', { name: 'Import Book' })).toBeInTheDocument();
@@ -366,7 +370,7 @@ describe('Private Mode routes and settings', () => {
     await waitPrompt();
     fill('Password', PASSWORD);
     click('Unlock');
-    const card = await screen.findByRole('button', { name: /protected reader title/i });
+    const card = await screen.findByRole('button', { name: /protected reader title by/i });
     expect(read).not.toHaveBeenCalled();
     fireEvent.click(card);
     expect(await screen.findByText('encrypted document')).toBeInTheDocument();
@@ -408,7 +412,7 @@ describe('Private Mode routes and settings', () => {
     await waitPrompt();
     fill('Password', PASSWORD);
     click('Unlock');
-    fireEvent.click(await screen.findByRole('button', { name: /private image title/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /private image title by/i }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     click('Test history back');
     fireEvent.click(await screen.findByRole('button', { name: 'Lock and exit' }));
@@ -549,10 +553,160 @@ describe('Private Mode routes and settings', () => {
   it('reports configuration status in Settings and offers the existing route for setup', async () => {
     app('/settings?section=private-mode');
     expect(await screen.findByText('Private Mode is not configured.')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Configure Private Mode' })).toHaveAttribute('href', '/private-mode');
+    expect(screen.getByRole('button', { name: 'Configure Private Mode' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Change password' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Clear Private Mode' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remain unlocked after exiting' })).toBeDisabled();
+    expect(screen.getByRole('region', { name: 'Private Mode' }).querySelector('img')).toBeNull();
+    click('Configure Private Mode');
+    expect(await screen.findByRole('button', { name: 'Configure' })).toBeInTheDocument();
   });
+
+  it('shares selection, shelf creation, context menus, editing and navigation while keeping private organization isolated', async () => {
+    await clearDatabase();
+    const ordinary = await createShelf('Ordinary shelf sentinel');
+    await seed('Private first sentinel');
+    const view = app();
+    await unlockFromPrompt();
+    expect(screen.queryByText('Ordinary shelf sentinel')).not.toBeInTheDocument();
+    fireEvent.change(field('Private files'), { target: { files: [new File(['Second private body'], 'second-private-sentinel.txt')] } });
+    await screen.findByRole('button', { name: /second private sentinel by/i });
+    fireEvent.contextMenu(screen.getByRole('main', { name: 'Private Library' }), { button: 2 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Select books' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Private first sentinel by Private author' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /second private sentinel by/i }));
+    expect(screen.getByRole('toolbar', { name: 'Selected book actions' })).toHaveTextContent('2 books selected');
+    expect(screen.queryByRole('button', { name: 'Add to series' })).not.toBeInTheDocument();
+    click('Create shelf');
+    const create = screen.getByRole('dialog', { name: 'Create new shelf' });
+    expect(create.closest('.theme')).not.toBeNull();
+    fill('Shelf name', 'Private shelf sentinel');
+    fireEvent.click(within(create).getByRole('button', { name: 'Create shelf' }));
+    const shelf = await screen.findByRole('button', { name: 'Open shelf Private shelf sentinel, 2 books' });
+    fireEvent.click(shelf);
+    expect(view.router.state.location.pathname).toBe('/private-mode');
+    const card = await screen.findByRole('button', { name: 'Private first sentinel by Private author' });
+    fireEvent.contextMenu(card, { button: 2 });
+    expect(screen.queryByRole('menuitem', { name: 'Export File' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Add to series' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Favorite' }));
+    await waitFor(() => expect(within(card).getByTitle('Favorite')).toBeInTheDocument());
+    fireEvent.contextMenu(card, { button: 2 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Details' }));
+    const editor = screen.getByRole('dialog', { name: 'Edit Details' });
+    expect(within(editor).queryByPlaceholderText('Paste a direct image URL')).not.toBeInTheDocument();
+    fireEvent.change(within(editor).getByLabelText('Title'), { target: { value: 'Private edited sentinel' } });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Save Changes' }));
+    await screen.findByRole('button', { name: 'Private edited sentinel by Private author' });
+    fireEvent.change(field('Private files'), { target: { files: [new File(['Shelf import body'], 'third-private-sentinel.txt')] } });
+    await screen.findByRole('button', { name: /third private sentinel by/i });
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Library location' })).getByRole('button', { name: 'Library' }));
+    await screen.findByRole('button', { name: 'Open shelf Private shelf sentinel, 3 books' });
+    navigateLink('Library');
+    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+    expect(await screen.findByRole('button', { name: 'Open shelf Ordinary shelf sentinel, 0 books' })).toBeInTheDocument();
+    expect(screen.queryByText('Private shelf sentinel')).not.toBeInTheDocument();
+    expect(await listShelves()).toEqual([ordinary]);
+    expect(await listBooks()).toEqual([]);
+    expect(JSON.stringify(sessionStorage)).not.toContain('Private shelf sentinel');
+    expect(JSON.stringify(localStorage)).not.toContain('Private edited sentinel');
+    navigateLink('Private mode');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open shelf Private shelf sentinel, 3 books' }));
+    expect(await screen.findByRole('button', { name: 'Private edited sentinel by Private author' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByText('Private shelf sentinel')).not.toBeInTheDocument();
+    await clearDatabase();
+  }, 20000);
+
+  it('uses the ordinary sustained-hover drag handler to create an encrypted private shelf', async () => {
+    await seed('Private drag first');
+    app();
+    await unlockFromPrompt();
+    fireEvent.change(field('Private files'), { target: { files: [new File(['Drag target body'], 'private-drag-second.txt')] } });
+    await screen.findByRole('button', { name: /private drag second by/i });
+    click('Open tools');
+    click('List view');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true'));
+    click('Close tools');
+    const first = screen.getByRole('button', { name: /private drag first by/i });
+    const second = screen.getByRole('button', { name: /private drag second by/i });
+    const feed = screen.getByRole('feed', { name: 'Book library' });
+    vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1200, 1000));
+    vi.spyOn(first, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 20, 600, 120));
+    vi.spyOn(second, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 150, 600, 120));
+    for (const card of [first, second]) Object.assign(card, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: () => false });
+    const pointer = (clientX: number, clientY: number) => ({ pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX, clientY });
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(first, pointer(200, 80));
+      fireEvent.pointerMove(first, pointer(200, 210));
+      act(() => vi.advanceTimersByTime(GROUPING_HOVER_DELAY_MS));
+      expect(second).toHaveAttribute('data-grouping-target', 'true');
+    } finally { vi.useRealTimers(); }
+    fireEvent.pointerUp(first, pointer(200, 210));
+    expect(await screen.findByRole('button', { name: 'Open shelf Untitled-0, 2 books' })).toBeInTheDocument();
+    expect((await listShelves()).some(({ name }) => name === 'Untitled-0')).toBe(false);
+  }, 15000);
+
+  it('warms one read-only configuration lookup and reuses it across ordinary navigation', async () => {
+    const read = vi.spyOn(vaultAccess, 'readPrivateConfiguration');
+    const open = vi.spyOn(indexedDB, 'open');
+    const worker = vi.spyOn(TestWorker.prototype, 'postMessage');
+    const view = app('/');
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await waitFor(async () => expect((await indexedDB.databases()).some((db) => db.name === PRIVATE_VAULT_DB_NAME)).toBe(false));
+    await act(async () => { await view.router.navigate('/settings?section=private-mode'); });
+    await screen.findByText('Private Mode is not configured.');
+    click('Configure Private Mode');
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeInTheDocument();
+    await act(async () => { await view.router.navigate('/settings?section=private-mode'); });
+    expect(screen.getByText('Private Mode is not configured.')).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls.filter(([name]) => name === PRIVATE_VAULT_DB_NAME)).toEqual([[PRIVATE_VAULT_DB_NAME]]);
+    expect(worker).not.toHaveBeenCalled();
+  });
+
+  it('keeps configuration controls hidden while the shared lookup is unresolved and rejects stale results', async () => {
+    let resolveOld!: (value: vaultAccess.PrivateConfiguration | null) => void;
+    const old = new Promise<vaultAccess.PrivateConfiguration | null>((resolve) => { resolveOld = resolve; });
+    const read = vi.spyOn(vaultAccess, 'readPrivateConfiguration').mockReturnValueOnce(old);
+    const view = app();
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('main', { name: 'Private Mode' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByRole('button', { name: 'Configure' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Unlock' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/checking private mode|opening private mode/i)).not.toBeInTheDocument();
+    await act(async () => { await view.router.navigate('/settings?section=private-mode'); });
+    expect(screen.getByRole('region', { name: 'Private Mode' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText(/checking configuration|opening private mode settings/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Configure Private Mode' })).not.toBeInTheDocument();
+    const sender = new BroadcastChannel('webxreader-private-vault-events');
+    const storage = await openIndexedDbVault();
+    let created: VaultSession | undefined;
+    try {
+      created = await VaultSession.initialize(storage, PASSWORD, ANSWERS);
+      sender.postMessage('configured');
+      expect(await screen.findByText('Private Mode is configured on this device.')).toBeInTheDocument();
+      await act(async () => resolveOld(null));
+      expect(screen.getByText('Private Mode is configured on this device.')).toBeInTheDocument();
+      expect(read).toHaveBeenCalledTimes(2);
+      navigateLink('Private mode');
+      expect(screen.getByRole('button', { name: 'Unlock' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Configure' })).not.toBeInTheDocument();
+      click('Forgot password?');
+      expect(field(RECOVERY_QUESTIONS[1])).toBeInTheDocument();
+      fill(RECOVERY_QUESTIONS[1], 'old draft');
+      await created.replaceCredential(1, { kind: 'password', password: PASSWORD }, {
+        kind: 'recovery', answers: [
+          { questionId: 2, answer: 'New answer 2' }, { questionId: 4, answer: 'New answer 4' }, { questionId: 6, answer: 'New answer 6' },
+        ],
+      });
+      sender.postMessage('configuration');
+      expect(await screen.findByLabelText(RECOVERY_QUESTIONS[2], { exact: true })).toHaveValue('');
+      expect(screen.queryByLabelText(RECOVERY_QUESTIONS[1], { exact: true })).not.toBeInTheDocument();
+    } finally { created?.lock(); sender.close(); storage.close(); }
+  }, 15000);
 
   it('cancels an exit, retains a session for the requested destination, and reenters without authentication', async () => {
     await seed('Retained private book');
@@ -589,11 +743,16 @@ describe('Private Mode routes and settings', () => {
   it('honors the persisted duration even if an expired timer has not yet been delivered', async () => {
     await seed();
     app('/settings?section=private-mode');
-    const duration = await screen.findByLabelText('Remain unlocked after exiting');
+    const duration = await screen.findByRole('button', { name: 'Remain unlocked after exiting' });
     await waitFor(() => expect(duration).toBeEnabled());
-    expect(duration).toHaveValue('5');
-    fireEvent.change(duration, { target: { value: '1' } });
+    expect(duration).toHaveTextContent('5 minutes');
+    fireEvent.click(duration);
+    const options = within(screen.getByRole('listbox', { name: 'Remain unlocked after exiting' })).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual(['1 minute', '5 minutes', '10 minutes', '15 minutes', '30 minutes', '1 hour', 'Until manually locked']);
+    expect(screen.getByRole('option', { name: '5 minutes' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('option', { name: '1 minute' }));
     await waitFor(async () => expect((await readPrivateConfiguration(signal()))?.retention).toBe(1));
+    await waitFor(() => expect(duration).toHaveTextContent('1 minute'));
     navigateLink('Private mode');
     await unlockFromPrompt();
     const now = Date.now();
@@ -750,7 +909,7 @@ describe('Private Mode routes and settings', () => {
     app('/', true);
     navigateLink('Private mode');
     await unlockFromPrompt();
-    fireEvent.click(screen.getByRole('button', { name: /suspended image/i }));
+    fireEvent.click(screen.getByRole('button', { name: /suspended image by/i }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     click('Test history back');
     fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));

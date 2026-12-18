@@ -73,7 +73,7 @@ export async function importPrivateFile(session: VaultSession, file: File, reque
 }
 
 export async function transferLibraryBook(session: VaultSession, bookId: string, operation: 'copy' | 'move',
-  request: AbortSignal, report: ReportProgress): Promise<'copied' | 'moved' | 'original-kept'> {
+  request: AbortSignal, report: ReportProgress, onCommitted?: (id: string) => Promise<void>): Promise<'copied' | 'moved' | 'original-kept'> {
   const signal = AbortSignal.any([session.signal, request]);
   await session.checkAccess(signal);
   report('preparing');
@@ -104,6 +104,7 @@ export async function transferLibraryBook(session: VaultSession, bookId: string,
   const metadata = bookMetadata(catalog, originalBytes, 'library-record', snapshot.progress?.overallProgress);
   const source = transferByteSource(originalFile, sidecar);
   const id = await publishBook(session, source, metadata, signal, report);
+  await onCommitted?.(id);
   if (operation === 'copy') return 'copied';
 
   // Move authenticates the committed representation again before opening any ordinary write transaction.

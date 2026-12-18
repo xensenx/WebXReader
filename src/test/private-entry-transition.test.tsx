@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PrivateEntryTransition } from '../components/private-mode/PrivateEntryTransition';
 import type { VaultSession } from '../core/private-storage/vault-session';
@@ -7,7 +8,7 @@ function entry(checkAccess = vi.fn<(signal?: AbortSignal) => Promise<void>>().mo
   const controller = new AbortController();
   const listDocumentIds = vi.fn<() => Promise<string[]>>().mockResolvedValue([]);
   return { controller, checkAccess, listDocumentIds,
-    session: { signal: controller.signal, checkAccess, listDocumentIds } as unknown as VaultSession };
+    session: { signal: controller.signal, checkAccess, listDocumentIds, readLibraryState: vi.fn().mockResolvedValue({}) } as unknown as VaultSession };
 }
 
 const image = () => screen.getByRole('dialog', { name: 'Opening Private Mode' }).querySelector('img')!;
@@ -47,6 +48,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('focuses the status on entry and leaves Cancel reachable with Tab', async () => {
+  vi.useRealTimers();
+  const task = entry();
+  const onCancel = vi.fn();
+  render(<PrivateEntryTransition session={task.session} onReady={vi.fn()} onFailure={vi.fn()} onCancel={onCancel} />);
+  expect(screen.getByRole('status')).toHaveFocus();
+  const user = userEvent.setup();
+  await user.tab();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(onCancel).toHaveBeenCalledOnce();
+});
+
 it('waits for image load, plays once for 3,000 ms, and uses a fresh URL per entry', async () => {
   const first = entry();
   const onReady = vi.fn();
@@ -67,7 +81,7 @@ it('waits for image load, plays once for 3,000 ms, and uses a fresh URL per entr
   await advance(1_459);
   expect(onReady).not.toHaveBeenCalled();
   await advance(1);
-  expect(onReady).toHaveBeenCalledExactlyOnceWith(first.session, { books: [], unavailable: 0 });
+  expect(onReady).toHaveBeenCalledExactlyOnceWith(first.session, { books: [], unavailable: 0 }, expect.objectContaining({ shelves: [] }));
   expect(first.checkAccess).toHaveBeenCalledTimes(2);
   await advance(5_000);
   expect(onReady).toHaveBeenCalledTimes(1);
@@ -84,7 +98,7 @@ it('waits for image load, plays once for 3,000 ms, and uses a fresh URL per entr
   await advance(2_999);
   expect(onReady).toHaveBeenCalledTimes(1);
   await advance(1);
-  expect(onReady).toHaveBeenLastCalledWith(second.session, { books: [], unavailable: 0 });
+  expect(onReady).toHaveBeenLastCalledWith(second.session, { books: [], unavailable: 0 }, expect.objectContaining({ shelves: [] }));
 });
 
 it('keeps the same frozen image while initialization outlasts the timeline', async () => {
@@ -102,7 +116,7 @@ it('keeps the same frozen image while initialization outlasts the timeline', asy
   expect(revokeUrl).not.toHaveBeenCalled();
   expect(onReady).not.toHaveBeenCalled();
   await act(async () => { resolve(); });
-  expect(onReady).toHaveBeenCalledExactlyOnceWith(task.session, { books: [], unavailable: 0 });
+  expect(onReady).toHaveBeenCalledExactlyOnceWith(task.session, { books: [], unavailable: 0 }, expect.objectContaining({ shelves: [] }));
 });
 
 it('falls back to a still mark when motion is reduced or the asset fails', async () => {

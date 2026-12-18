@@ -6,6 +6,7 @@ import { DEFAULT_PRIVATE_RETENTION } from '../../core/private-storage/retention'
 import { subscribeVaultEvents } from '../../features/private-mode/vault-events';
 import { usePrivateSessionController } from '../../features/private-mode/private-session-context';
 import { loadPrivateCatalog, type PrivateCatalog } from '../../features/private-mode/private-library';
+import { readPrivateOrganization, type PrivateOrganization } from '../../features/private-mode/private-library-operations';
 import type { RecoveryAnswer } from '../../core/crypto/vault-crypto';
 import type { VaultSession } from '../../core/private-storage/vault-session';
 import { configurePrivateMode, unlockPrivateMode } from '../../features/private-mode/vault-access';
@@ -14,20 +15,21 @@ import { Button } from '../common/Button';
 import { NewPasswordForm, PasswordPrompt, PrivateModeLogo, RecoveryQuestionsForm } from './PrivateCredentialForms';
 import { PrivateCredentialChange } from './PrivateCredentialChange';
 import { PrivateEntryTransition } from './PrivateEntryTransition';
-import { PrivateLibrary } from './PrivateLibrary';
+import { PrivateLibraryWorkspace } from './PrivateLibraryWorkspace';
 import { PrivateReader } from './PrivateReader';
 import { PrivateExitPrompt } from './PrivateExitPrompt';
 import styles from './PrivateMode.module.css';
 
-function PrivateModeFrame({ children, wide, step }: {
-  children: ReactNode;
+function PrivateModeFrame({ children, wide, step, busy }: {
+  children?: ReactNode;
   wide?: boolean;
   step?: number;
+  busy?: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   return (
-    <main className={styles.page} aria-labelledby="private-mode-heading">
+    <main className={styles.page} aria-labelledby="private-mode-heading" aria-busy={busy || undefined}>
       <section className={wide ? styles.wide : styles.panel}>
         <div className={styles.brand}>
           <PrivateModeLogo />
@@ -87,7 +89,7 @@ export default function PrivateModePage() {
   const navigate = useNavigate();
   const [step, setStep] = useState<'entry' | 'password' | 'questionnaire' | 'acknowledge' | 'recover'>('entry');
   const [openingSession, setOpeningSession] = useState<VaultSession>();
-  const [unlocked, setUnlocked] = useState<{ session: VaultSession; catalog: PrivateCatalog }>();
+  const [unlocked, setUnlocked] = useState<{ session: VaultSession; catalog: PrivateCatalog; organization: PrivateOrganization }>();
   const [reader, setReader] = useState<{ index: number; ids: string[] }>();
   const [message, setMessage] = useState('');
   const [entryError, setEntryError] = useState('');
@@ -115,13 +117,14 @@ export default function PrivateModePage() {
     const active = AbortSignal.any([signal, next.session.signal]);
     try {
       await next.session.checkAccess(active);
-      const catalog = await loadPrivateCatalog(next.session, active);
+      const [catalog, organization] = await Promise.all([loadPrivateCatalog(next.session, active), readPrivateOrganization(next.session, active)]);
       await next.session.checkAccess(active);
       if (active.aborted || connection.current !== next) return;
-      setUnlocked({ session: next.session, catalog });
+      setUnlocked({ session: next.session, catalog, organization });
       setResuming(false);
     } catch {
       if (signal.aborted || connection.current !== next) return;
+      refresh();
       returnToEntry();
     }
   });
@@ -166,7 +169,6 @@ export default function PrivateModePage() {
     setOpeningSession(undefined);
     setUnlocked(undefined);
     setReader(undefined);
-    refresh();
     setStep('entry');
   }
 
@@ -204,7 +206,7 @@ export default function PrivateModePage() {
     const current = connection.current;
     if (!current || document.visibilityState === 'hidden') return;
     void current.session.checkAccess().catch(() => {
-      if (connection.current === current) returnToEntry();
+      if (connection.current === current) { refresh(); returnToEntry(); }
     });
   });
   const onReset = useEffectEvent(() => returnToEntry());
@@ -268,29 +270,39 @@ export default function PrivateModePage() {
 
   if (openingSession) {
     return <PrivateEntryTransition session={openingSession} onCancel={returnToEntry}
-      onReady={(session, catalog) => {
+      onReady={(session, catalog, organization) => {
         if (connection.current?.session !== session || session.signal.aborted) return;
         setOpeningSession(undefined);
-        setUnlocked({ session, catalog });
+        setUnlocked({ session, catalog, organization });
       }}
       onFailure={(session) => {
         if (connection.current?.session !== session) return;
         setEntryError('Could not open Private Mode. Unlock again to retry.');
+        refresh();
         returnToEntry();
       }} />;
   }
   if (resuming) {
-    return <PrivateModeFrame><p className={styles.centered} role="status">Opening Private Mode…</p></PrivateModeFrame>;
+    return <PrivateModeFrame busy />;
   }
   if (unlocked) {
     const invalidate = () => {
       if (connection.current?.session !== unlocked.session) return;
       setEntryError('Private Mode was locked. Unlock again to continue.');
+      refresh();
       returnToEntry();
     };
     return <>
       <div ref={surface} className={styles.privateSurface}>
-      {reader ? <PrivateReader key={reader.ids[reader.index]} session={unlocked.session} bookId={reader.ids[reader.index]}
+      <PrivateLibraryWorkspace session={unlocked.session} initial={unlocked.catalog} initialOrganization={unlocked.organization}
+        onOrdinaryChange={workspace?.refreshOrdinaryLibrary} onInvalidated={invalidate}
+        onCatalogChange={(catalog) => setUnlocked((current) => current && { ...current, catalog })}
+        onOpen={(id, ids) => {
+          if (unlocked.session.signal.aborted || !unlocked.catalog.books.some((book) => book.id === id)) return;
+          const index = ids.indexOf(id);
+          if (index >= 0) setReader({ index, ids });
+        }}>
+      {reader && <PrivateReader key={reader.ids[reader.index]} session={unlocked.session} bookId={reader.ids[reader.index]}
         onBack={() => {
           setReader(undefined);
           if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
@@ -301,22 +313,15 @@ export default function PrivateModePage() {
           return index >= 0 && index < current.ids.length ? { ...current, index } : current;
         })}
         canGoPrevious={reader.index > 0} canGoNext={reader.index < reader.ids.length - 1}
-        onKeyDown={dispatchKey} onInvalidated={invalidate} />
-        : <PrivateLibrary session={unlocked.session} initial={unlocked.catalog}
-          onOrdinaryChange={workspace?.library.refreshBooks} onInvalidated={invalidate}
-          onCatalogChange={(catalog) => setUnlocked((current) => current && { ...current, catalog })}
-          onOpen={(id, ids) => {
-            if (unlocked.session.signal.aborted || !unlocked.catalog.books.some((book) => book.id === id)) return;
-            const index = ids.indexOf(id);
-            if (index >= 0) setReader({ index, ids });
-          }} />}
+        onKeyDown={dispatchKey} onInvalidated={invalidate} />}
+      </PrivateLibraryWorkspace>
       </div>
       {dataRouter && <PrivateExitPrompt surface={surface} onExit={leavePrivateMode}
         canBlock={() => connection.current?.session === unlocked.session && !unlocked.session.signal.aborted} />}
     </>;
   }
   if (state.kind === 'loading') {
-    return <PrivateModeFrame><p className={styles.centered} role="status">Checking Private Mode…</p></PrivateModeFrame>;
+    return <PrivateModeFrame busy />;
   }
   if (state.kind === 'error') {
     return <PrivateModeFrame>
@@ -327,7 +332,7 @@ export default function PrivateModePage() {
   if (state.configuration) {
     return <PrivateModeFrame wide={step === 'recover'}>
       {step === 'recover'
-        ? <PrivateCredentialChange replacement="password" initialMethod="recovery"
+        ? <PrivateCredentialChange key={`${state.configuration.vaultId}:${state.configuration.questionIds.join(',')}`} replacement="password" initialMethod="recovery"
           questionIds={state.configuration.questionIds} onCancel={returnToEntry} onSaved={() => {
             setMessage('Password updated. Unlock with your new password.');
             returnToEntry();

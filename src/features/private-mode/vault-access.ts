@@ -1,5 +1,5 @@
 import { VaultAuthenticationError, type RecoveryAnswer, type RecoveryQuestionId, type VaultCredential } from '../../core/crypto/vault-crypto';
-import { openIndexedDbVault, type IndexedDbVaultStorage } from '../../core/private-storage/indexeddb-vault';
+import { openIndexedDbVault, readExistingVaultConfiguration, type IndexedDbVaultStorage } from '../../core/private-storage/indexeddb-vault';
 import { VaultSession } from '../../core/private-storage/vault-session';
 import type { RetainedVaultSession } from '../../core/private-storage/vault-session';
 import { VaultConflictError } from '../../core/private-storage/vault-storage';
@@ -25,13 +25,8 @@ export interface VaultConnection {
 }
 
 export async function readPrivateConfiguration(signal: AbortSignal): Promise<PrivateConfiguration | null> {
-  const storage = await openIndexedDbVault();
-  try {
-    const config = await storage.readConfiguration(signal);
-    return config ? { questionIds: config.header.recovery.questionIds, vaultId: config.header.vaultId, retention: config.retention } : null;
-  } finally {
-    storage.close();
-  }
+  const config = await readExistingVaultConfiguration(signal);
+  return config ? { questionIds: config.header.recovery.questionIds, vaultId: config.header.vaultId, retention: config.retention } : null;
 }
 
 async function connect(
@@ -101,7 +96,15 @@ function validateNewPassword(password: string) {
 
 export async function configurePrivateMode(password: string, answers: readonly RecoveryAnswer[], signal: AbortSignal) {
   validateNewPassword(password);
-  return connect(signal, (storage, active) => VaultSession.initialize(storage, password, answers, { signal: active }));
+  try {
+    const connection = await connect(signal, (storage, active) => VaultSession.initialize(storage, password, answers, { signal: active }));
+    publishVaultEvent('configured');
+    return connection;
+  } catch (error) {
+    // Cancellation can race with an already committed header.
+    publishVaultEvent('configuration');
+    throw error;
+  }
 }
 
 export function unlockPrivateMode(credential: VaultCredential, signal: AbortSignal) {
@@ -140,7 +143,12 @@ export async function authorizeCredentialChange(credential: VaultCredential, sig
       const proof = authorization;
       if (!proof) throw new DOMException('Credential authorization ended.', 'AbortError');
       if (replacement.kind === 'password') validateNewPassword(replacement.password);
-      await connection.session.replaceCredential(revision, proof, replacement, changeSignal);
+      try {
+        await connection.session.replaceCredential(revision, proof, replacement, changeSignal);
+      } finally {
+        // Read the committed header even if cancellation raced with replacement.
+        publishVaultEvent('configuration');
+      }
     },
     dispose() {
       authorization = undefined;

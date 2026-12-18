@@ -35,6 +35,8 @@ export interface VaultStorage {
   replaceHeader(expected: VaultHeader, replacement: VaultHeader, signal?: AbortSignal): Promise<void>;
   checkHeader(expected: VaultHeader, signal?: AbortSignal): Promise<void>;
   clearVault(expected: VaultHeader, signal?: AbortSignal): Promise<void>;
+  readLibraryState(expected: VaultHeader, signal: AbortSignal): Promise<VaultBytes | undefined>;
+  writeLibraryState(expected: VaultHeader, data: VaultBytes, signal: AbortSignal): Promise<void>;
   beginStage(expected: VaultHeader, stage: StagedDocument, signal: AbortSignal): Promise<void>;
   writeStageChunk(expected: VaultHeader, stage: StagedDocument, offset: number, ciphertext: VaultBytes, signal: AbortSignal): Promise<void>;
   readChunk(expected: VaultHeader, generationId: string, offset: number, signal: AbortSignal): Promise<VaultBytes | undefined>;
@@ -50,7 +52,7 @@ export interface VaultStorage {
   deleteDocument(expected: VaultHeader, document: StagedDocument, signal: AbortSignal): Promise<boolean>;
 }
 
-export type VaultLockName = 'staging' | 'credentials' | `document:${string}`;
+export type VaultLockName = 'staging' | 'credentials' | 'library' | `document:${string}`;
 export type VaultExclusiveLock = <T>(name: VaultLockName, signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
 
 export const browserVaultLock: VaultExclusiveLock = (name, signal, operation) => {

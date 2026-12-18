@@ -3,10 +3,12 @@ import { IDBFactory, IDBObjectStore as FakeObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { blobByteSource, TINK_SEGMENT_SIZE } from '../core/crypto/tink-streaming.ts';
 import { generateVaultObjectId, type VaultCredential } from '../core/crypto/vault-crypto.ts';
-import { openIndexedDbVault, PRIVATE_VAULT_DB_NAME, type IndexedDbVaultStorage } from '../core/private-storage/indexeddb-vault.ts';
+import { openIndexedDbVault, readExistingVaultConfiguration, PRIVATE_VAULT_DB_NAME, type IndexedDbVaultStorage } from '../core/private-storage/indexeddb-vault.ts';
 import { VaultSession } from '../core/private-storage/vault-session.ts';
 import type { StoredDocument, VaultBytes, VaultExclusiveLock, VaultLockName } from '../core/private-storage/vault-storage.ts';
 import { CredentialWorker } from './private-vault-test-worker.ts';
+import { createPrivateLibraryOperations, deletePrivateBooks, readPrivateOrganization, updatePrivateLibrarySettings } from '../features/private-mode/private-library-operations';
+import { shelfEntryId } from '../features/library/shelf-path';
 
 const PASSWORD = 'intentionally private integration password';
 const ANSWERS = [
@@ -118,6 +120,24 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
     vi.unstubAllGlobals();
   });
 
+  it('reads an absent or older vault configuration without creating or upgrading the database', async () => {
+    const other = new IDBFactory();
+    const signal = new AbortController().signal;
+    expect(await readExistingVaultConfiguration(signal, other)).toBeUndefined();
+    expect(await other.databases()).toEqual([]);
+
+    const header = await storage.readHeader();
+    const old = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = other.open(PRIVATE_VAULT_DB_NAME, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('control').add(header, 'header');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    old.close();
+    expect(await readExistingVaultConfiguration(signal, other)).toEqual({ header, retention: 5 });
+    expect(await other.databases()).toEqual([{ name: PRIVATE_VAULT_DB_NAME, version: 1 }]);
+  });
+
   it('initializes once, reopens by either credential, and rejects wrong passwords', async () => {
     const header = await storage.readHeader();
     await expect(VaultSession.initialize(storage, PASSWORD, ANSWERS, { exclusiveLock })).rejects.toMatchObject({ name: 'VaultConflictError' });
@@ -137,6 +157,7 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
   it('requires fresh password proof and atomically resets all private records', async () => {
     const header = (await storage.readHeader())!;
     const id = await session.createDocument(bytesSource(), SECRET_METADATA);
+    await createPrivateLibraryOperations(session).createShelf('Private reset shelf', [id]);
     await session.updateReaderState(id, () => ({ progress: 0.7, annotation: 'private note' }));
     await storage.setRetention(header.vaultId, 30);
     const stage = { documentId: generateVaultObjectId(), generationId: generateVaultObjectId() };
@@ -169,6 +190,60 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
     sessions.push(fresh);
     expect(await storage.readConfiguration()).toMatchObject({ retention: 5 });
     expect(await fresh.listDocumentIds()).toEqual([]);
+  }, 15000);
+
+  it('encrypts and serializes private shelf membership, ordering, and book edits across sessions', async () => {
+    const first = await session.createDocument(bytesSource(), SECRET_METADATA);
+    const second = await session.createDocument(bytesSource(), SECRET_METADATA);
+    const third = await session.createDocument(bytesSource(), SECRET_METADATA);
+    const operations = createPrivateLibraryOperations(session);
+    const concurrent = createPrivateLibraryOperations(await unlock(password(), await connect()));
+    const [grouped, other] = await Promise.all([
+      operations.groupBooksIntoShelf(first, second), concurrent.createShelf('Private second shelf', [third]),
+    ]);
+    await expect(operations.moveBooksToShelf(grouped.id, [third])).rejects.toThrow('Shelf membership changed');
+    await operations.moveBooksToShelf(grouped.id, [third], new Map([[third, other.id]]));
+    await operations.editShelf(grouped.id, 'Private shelf sentinel', 'Private label sentinel');
+    await operations.reorderShelf(grouped.id, [third, first, second]);
+    await operations.sortShelf(grouped.id, 'custom', 'desc');
+    await updatePrivateLibrarySettings(session, { libraryLayout: 'list', customLibraryOrder: [shelfEntryId(grouped.id), shelfEntryId(other.id)] });
+    await session.updateReaderState(first, () => ({ progress: { overallProgress: 0.4 } }));
+    await operations.patchBook(first, { favorite: true });
+    expect(await session.readReaderState(first)).toMatchObject({ progress: { overallProgress: 0.4 }, libraryBook: { favorite: true } });
+    const ciphertext = await get<VaultBytes>(factory, 'control', 'library');
+    expect(ciphertext).toBeInstanceOf(Uint8Array);
+    expect(Buffer.from(ciphertext).toString()).not.toMatch(/Private shelf sentinel|Private label sentinel/);
+    const entered = deferred();
+    const release = deferred();
+    const stale = session.updateLibraryState(async (data) => {
+      entered.resolve();
+      await release.promise;
+      return { data: { ...data, shelves: [] }, result: undefined };
+    });
+    const rejected = expect(stale).rejects.toMatchObject({ name: 'AbortError' });
+    await entered.promise;
+    const saved = session.suspend();
+    release.resolve();
+    await rejected;
+    await expect(operations.dissolveShelf(grouped.id)).rejects.toMatchObject({ name: 'AbortError' });
+    const resumed = saved.resume();
+    sessions.push(resumed);
+    const state = await readPrivateOrganization(resumed);
+    expect(state.shelves.find(({ id }) => id === grouped.id)).toMatchObject({ name: 'Private shelf sentinel', label: 'Private label sentinel', bookIds: [third, first, second], sortDirection: 'desc' });
+    expect(state.shelves.find(({ id }) => id === other.id)?.bookIds).toEqual([]);
+    expect(state.settings).toMatchObject({ libraryLayout: 'list', customLibraryOrder: [shelfEntryId(grouped.id), shelfEntryId(other.id)] });
+    await deletePrivateBooks(resumed, [second]);
+    expect((await readPrivateOrganization(resumed)).shelves.find(({ id }) => id === grouped.id)?.bookIds).toEqual([third, first]);
+    await createPrivateLibraryOperations(resumed).dissolveShelf(grouped.id);
+    expect(await resumed.listDocumentIds()).toEqual(expect.arrayContaining([first, third]));
+    expect((await readPrivateOrganization(resumed)).shelves.map(({ id }) => id)).toEqual([other.id]);
+    const damaged = (await get<VaultBytes>(factory, 'control', 'library')).slice();
+    damaged[damaged.length - 1] ^= 1;
+    await put(factory, 'control', 'library', damaged);
+    await expect(readPrivateOrganization(resumed)).rejects.toThrow();
+    // The organization ciphertext cannot be substituted for a document record.
+    await put(factory, 'control', 'library', (await get<StoredDocument>(factory, 'documents', first)).manifest);
+    await expect(readPrivateOrganization(resumed)).rejects.toThrow();
   }, 15000);
 
   it('revokes the previous operation lifetime when suspending and permits a fresh session only once', async () => {

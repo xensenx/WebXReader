@@ -242,6 +242,42 @@ export class VaultSession {
     return ids;
   }
 
+  async #libraryState(access: Access): Promise<PrivateMetadata> {
+    const ciphertext = await this.#storage.readLibraryState(access.header, access.signal);
+    if (!ciphertext) return {};
+    const context = { version: 1, purpose: 'library-state', documentId: access.header.vaultId, generationId: access.header.vaultId } as const;
+    const record = await decryptPrivateRecord(access.crypto, context, ciphertext, access.signal);
+    if (!record || typeof record !== 'object' || !('version' in record) || record.version !== 1 ||
+      !('data' in record) || !record.data || typeof record.data !== 'object' || Array.isArray(record.data)) {
+      throw new Error('Malformed private library state.');
+    }
+    return record.data as PrivateMetadata;
+  }
+
+  async readLibraryState(signal?: AbortSignal): Promise<PrivateMetadata> {
+    const access = this.#access(signal);
+    const state = await this.#libraryState(access);
+    this.#check(access);
+    return state;
+  }
+
+  async updateLibraryState<T>(update: (current: PrivateMetadata, ids: readonly string[]) => Promise<{ data: PrivateMetadata; result: T }> | { data: PrivateMetadata; result: T }, signal?: AbortSignal): Promise<T> {
+    const access = this.#access(signal);
+    return this.#exclusive('library', access.signal, async () => {
+      const current = await this.#libraryState(access);
+      const ids = await this.#storage.listDocumentIds(access.header, access.signal);
+      this.#check(access);
+      const { data, result } = await update(current, ids);
+      this.#check(access);
+      const context = { version: 1, purpose: 'library-state', documentId: access.header.vaultId, generationId: access.header.vaultId } as const;
+      const ciphertext = await encryptPrivateRecord(access.crypto, context, { version: 1, data }, access.signal);
+      this.#check(access);
+      await this.#storage.writeLibraryState(access.header, ciphertext, access.signal);
+      this.#check(access);
+      return result;
+    });
+  }
+
   async getDocumentInfo(documentId: string, signal?: AbortSignal): Promise<PrivateDocumentInfo | undefined> {
     const access = this.#access(signal);
     const manifest = await this.#loadManifest(access, documentId);

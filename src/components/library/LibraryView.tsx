@@ -12,11 +12,7 @@ import {
   type CSSProperties,
   type PointerEvent,
 } from 'react';
-import {
-  getLibraryViewState,
-  saveLibraryViewState,
-  updateLibraryScroll,
-} from '../../features/library/library-state';
+import { ordinaryLibraryOperations, ordinaryLibraryViewState, type PrivateLibraryEnvironment } from '../../features/library/library-environment';
 import { countLibraryFilters, DEFAULT_LIBRARY_FILTERS, filterLibraryBooks, type LibraryFilters } from '../../features/library/library-filters';
 import { getLibrarySortField } from '../../features/library/library-sort-options';
 import { displayedBookRange, sameSelection } from '../../features/library/library-selection';
@@ -39,16 +35,6 @@ import {
 } from 'lucide-react';
 import { useSettingsContext } from '../../app/providers/SettingsContext';
 import { normalizeLibraryName } from '../../features/library/library-name';
-import {
-  addBookToShelfFromRoot,
-  groupBooksIntoShelf,
-  patchBook,
-  removeBooksFromShelfIfPresent,
-  reorderShelf,
-  revertCreatedShelf,
-  sortShelf,
-  updateBookAndCover,
-} from '../../core/storage/database';
 import type { LibraryBook } from '../../hooks/useBooks';
 import { downloadOriginalBook } from '../../features/export/backup-service';
 import type {
@@ -76,8 +62,9 @@ import { DEFAULT_DRAG_THRESHOLDS } from './drag-thresholds';
 import { useBookReorder } from './useBookReorder';
 import styles from './LibraryView.module.css';
 
-export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfId?: string }) {
+export function LibraryView({ onReady, shelfId, privateEnvironment, extraContent }: { onReady?: () => void; shelfId?: string; privateEnvironment?: PrivateLibraryEnvironment; extraContent?: React.ReactNode }) {
   const navigate = useNavigate();
+  const workspace = useOutletContext<WorkspaceContext>();
   const {
     library,
     shelves,
@@ -87,16 +74,27 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     librarySearch: searchQuery,
     setLibrarySearch,
     openImport,
-    openBook,
+  } = privateEnvironment ?? workspace;
+  const {
     openTools,
     setToolsActiveFilters,
     setToolsHasSelectedBooks,
-  } = useOutletContext<WorkspaceContext>();
+  } = workspace;
+  const operations = privateEnvironment?.operations ?? ordinaryLibraryOperations;
+  const { addBookToShelfFromRoot, groupBooksIntoShelf, patchBook, removeBooksFromShelfIfPresent,
+    reorderShelf, revertCreatedShelf, sortShelf, updateBookAndCover } = operations;
+  const { getLibraryViewState, saveLibraryViewState, updateLibraryScroll } = privateEnvironment?.viewState ?? ordinaryLibraryViewState;
   const { books, refreshBooks, removeBook, removeBooks, toggleFavorite, updateReadingStatus, toggleArchive } = library;
   const loading = library.loading || shelvesLoading;
+  const isPrivateLibrary = !!privateEnvironment;
+  const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (isPrivateLibrary && !loading && document.activeElement === document.body) mainRef.current?.focus({ preventScroll: true });
+  }, [isPrivateLibrary, loading]);
   const shelfIndex = useMemo(() => indexShelves(books, shelves), [books, shelves]);
   const shelf = shelfId ? shelfIndex.byId.get(shelfId)?.shelf : undefined;
-  const { settings, updateSettings } = useSettingsContext();
+  const ordinarySettings = useSettingsContext();
+  const { settings, updateSettings } = privateEnvironment ?? ordinarySettings;
 
   useEffect(() => {
     if (loading || !onReady) return;
@@ -287,7 +285,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     } finally {
       groupingInFlightRef.current = false;
     }
-  }, [canGroupEntries, customOrder, entries, refreshShelves, settings.customBookOrder, settings.customLibraryOrder, sortDirection, sortField, updateSettings]);
+  }, [canGroupEntries, customOrder, entries, refreshShelves, settings.customBookOrder, settings.customLibraryOrder, sortDirection, sortField, updateSettings, addBookToShelfFromRoot, groupBooksIntoShelf, removeBooksFromShelfIfPresent, revertCreatedShelf]);
 
   const retryGroupingRecovery = async () => {
     if (!groupingRecovery || groupingInFlightRef.current) return;
@@ -438,6 +436,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       if (clearAfterUpdate) clearSelection();
       await refreshBooks();
     } catch (err) {
+      if (privateEnvironment?.signal.aborted) return;
       await refreshBooks();
       alert(`Could not update selected books: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -449,6 +448,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       await refreshShelves();
       clearSelection();
     } catch (err) {
+      if (privateEnvironment?.signal.aborted) return;
       alert(`Could not delete selected books: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
@@ -468,7 +468,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
     }
     deferredScrollRef.current = false;
     updateLibraryScroll(Math.max(window.scrollY || 0, document.documentElement.scrollTop || 0, document.body.scrollTop || 0), shelfId);
-  }, [shelfId]);
+  }, [shelfId, updateLibraryScroll]);
 
   const handleMarqueeActivityChange = (active: boolean) => {
     marqueeActiveRef.current = active;
@@ -568,7 +568,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         cancelAnimationFrame(frameId);
       }
     };
-  }, [loading, entries.length, initialView, shelfId, reorder.bookItemsRef]);
+  }, [loading, entries.length, initialView, shelfId, reorder.bookItemsRef, saveLibraryViewState]);
 
   const handleFilterChange = (next: LibraryFilters) => {
     setFilters(next);
@@ -584,8 +584,9 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       scrollRafRef.current = null;
     }
 
-    openBook(id);
-  }, [openBook]);
+    if (privateEnvironment) privateEnvironment.openBook(id, reorder.orderedBooks.flatMap((entry) => entry.kind === 'book' ? [entry.book.id] : []));
+    else workspace.openBook(id);
+  }, [privateEnvironment, workspace, reorder.orderedBooks]);
 
   const handleSaveBookDetails = async (updated: Book) => {
     const storedBook = { ...updated } as Book & { readingProgress?: number };
@@ -613,8 +614,9 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
   const openShelf = useCallback((id: string) => {
     recordLibraryScroll();
     isNavigatingRef.current = true;
-    navigate(getShelfPath(id));
-  }, [navigate, recordLibraryScroll]);
+    if (privateEnvironment) privateEnvironment.openShelf(id);
+    else navigate(getShelfPath(id));
+  }, [navigate, recordLibraryScroll, privateEnvironment]);
 
   const shelfActions = useMemo<ShelfMenuActions>(() => ({
     onOpen: openShelf,
@@ -625,22 +627,22 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
   }), [openShelf, openShelfDialog]);
 
   const bookActions = useMemo(() => ({
-    onAddToSeries: (id: string) => openSeriesPicker([id]),
+    onAddToSeries: privateEnvironment ? undefined : (id: string) => openSeriesPicker([id]),
     onEdit: setDetailsBook,
     onToggleFavorite: toggleFavorite,
     onUpdateStatus: updateReadingStatus,
     onToggleArchive: toggleArchive,
-    onExport: handleExportBook,
+    onExport: privateEnvironment ? undefined : handleExportBook,
     onDelete: setDeleteTarget,
     onMoveToShelf: (id: string) => openShelfDialog({ kind: 'move', bookIds: [id] }),
     onRemoveFromShelf: shelfId ? (id: string) => openShelfDialog({ kind: 'remove', shelfId, bookIds: [id] }) : undefined,
-  }), [openSeriesPicker, toggleFavorite, updateReadingStatus, toggleArchive, handleExportBook, shelfId, openShelfDialog]);
+  }), [privateEnvironment, openSeriesPicker, toggleFavorite, updateReadingStatus, toggleArchive, handleExportBook, shelfId, openShelfDialog]);
 
   if (shelfId && !loading && !shelf) {
     return <main className={styles.main} aria-label="Library">
       <EmptyState icon={FolderOpen} title="Shelf unavailable"
         description="This shelf could not be found in your library."
-        action={{ label: 'Back to Library', onClick: () => navigate('/', { replace: true }) }} />
+        action={{ label: 'Back to Library', onClick: () => privateEnvironment ? privateEnvironment.openShelf() : navigate('/', { replace: true }) }} />
     </main>;
   }
 
@@ -708,7 +710,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         onArchiveSelected={() => void updateSelectedBooks({ archived: !selectedBooks.every((book) => book.archived) })}
         onMarkCompleted={() => void updateSelectedBooks({ readingStatus: 'completed' }, false)}
         onMarkUnread={() => void updateSelectedBooks({ readingStatus: 'unread' }, false)}
-        onAddSelectedToSeries={() => openSeriesPicker(selectedBooks.map(({ id }) => id))}
+        onAddSelectedToSeries={privateEnvironment ? undefined : () => openSeriesPicker(selectedBooks.map(({ id }) => id))}
         onCreateShelf={() => openShelfDialog({ kind: 'create', bookIds: selectedBooks.map(({ id }) => id) })}
         onMoveToShelf={() => openShelfDialog({ kind: 'move', bookIds: selectedBooks.map(({ id }) => id) })}
         onRemoveFromShelf={shelfId ? () => openShelfDialog({ kind: 'remove', shelfId, bookIds: selectedBooks.map(({ id }) => id) }) : undefined}
@@ -717,8 +719,9 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         filterExpansion={filterExpansion}
       />
       <main
+        ref={mainRef}
         className={styles.main}
-        aria-label="Library"
+        aria-label={privateEnvironment ? 'Private Library' : 'Library'}
         tabIndex={0}
         aria-keyshortcuts="Shift+F10 ContextMenu"
         onClick={(event) => {
@@ -726,7 +729,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
         }}
       >
         {shelf ? (
-          <ShelfBreadcrumb shelfName={shelf.name} onNavigateRoot={recordLibraryScroll} />
+          <ShelfBreadcrumb shelfName={shelf.name} onNavigateRoot={recordLibraryScroll} privateRoot={privateEnvironment ? () => privateEnvironment.openShelf() : undefined} />
         ) : libraryName && (
           <h1 className={styles.libraryTitle} dir="auto">
             {libraryName}
@@ -743,12 +746,13 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
           </div>
         )}
         {shelvesError && <p role="alert">Could not load shelves.</p>}
+        {extraContent}
 
         {/* Books Content / Empty States */}
         {!loading && !shelvesError && !shelfId && books.length === 0 && entries.length === 0 && (
           <EmptyState
             icon={BookOpen}
-            title="Your Library is Empty"
+            title={privateEnvironment ? 'Your private library is empty' : 'Your Library is Empty'}
             description="Import a book, comic, document, or image to get started. All items stay safely on your device."
             action={{
               label: 'Import First Book',
@@ -848,7 +852,7 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
       )}
 
       {shelfDialog && (
-        <ShelfDialog request={shelfDialog} books={books} membership={shelfIndex.byBook} shelves={shelves} layout={layout}
+        <ShelfDialog operations={operations} privateMode={!!privateEnvironment} request={shelfDialog} books={books} membership={shelfIndex.byBook} shelves={shelves} layout={layout}
           onClose={() => setShelfDialog(null)}
           onSaved={async () => {
             if (shelfDialog.kind === 'move' || shelfDialog.kind === 'remove' || shelfDialog.kind === 'create') clearSelection();
@@ -858,18 +862,19 @@ export function LibraryView({ onReady, shelfId }: { onReady?: () => void; shelfI
 
       {/* Book Details Dialog */}
       <BookDetailsDialog
+        privateMode={!!privateEnvironment}
         book={detailsBook}
         isOpen={Boolean(detailsBook)}
         onClose={() => setDetailsBook(null)}
         onSave={handleSaveBookDetails}
       />
 
-      <AddToSeriesDialog bookIds={seriesBookIds} onClose={() => setSeriesBookIds(null)}
+      {!privateEnvironment && <AddToSeriesDialog bookIds={seriesBookIds} onClose={() => setSeriesBookIds(null)}
         onAdded={(series) => {
           setSeriesBookIds(null);
           setSeriesNotice(`Added to ${series.title}.`);
         }}
-        onCreateSeries={(bookIds) => navigate('/series', { state: { seriesBookIds: bookIds } })} />
+        onCreateSeries={(bookIds) => navigate('/series', { state: { seriesBookIds: bookIds } })} />}
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

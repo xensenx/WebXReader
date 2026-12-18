@@ -7,7 +7,8 @@ import { getFormatImportLimit } from '../../formats/import-limits';
 import { DEFAULT_SETTINGS, type Annotation, type BookContent, type Bookmark, type Chapter } from '../../types/book';
 import { releaseImportBuffer, reuseImportBuffer } from '../../utils';
 import type { ReaderData } from '../reader/reader-data';
-import { toPrivateLibraryBook } from './private-library';
+import { applyPrivateBookState, toPrivateLibraryBook } from './private-library';
+import { BOOK_COMPLETION_THRESHOLD } from '../series/series';
 
 export class PrivateReaderOpenError extends Error {}
 
@@ -134,6 +135,7 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
 
     const state = await session.readReaderState(bookId, signal);
     signal.throwIfAborted();
+    Object.assign(book, applyPrivateBookState(book, state));
     const progress = validation.validateRestoredProgress(state.progress ?? transferred.progress);
     const bookmarks = mergedEntities<Bookmark>(bookId, transferred.bookmarks, state.bookmarks, validation.validateRestoredBookmark);
     const annotations = mergedEntities<Annotation>(bookId, transferred.annotations, state.annotations, validation.validateRestoredAnnotation);
@@ -155,13 +157,25 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
       release,
       data: {
         kind: 'private',
-        async load(id, active) { ensureBook(id); active.throwIfAborted(); return { book, content }; },
+        async load(id, active) {
+          ensureBook(id);
+          active.throwIfAborted();
+          void update((current) => ({ ...current, libraryBook: {
+            ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), lastOpenedAt: Date.now(),
+          } })).catch(() => {});
+          return { book, content };
+        },
         async getProgress(id) { ensureBook(id); return progress ? { ...progress, bookId } : undefined; },
         async saveProgress(value) {
           ensureBook(value.bookId);
           await update((current) => {
             const previous = validation.validateRestoredProgress(current.progress);
-            return previous && previous.lastUpdatedAt > value.lastUpdatedAt ? current : { ...current, progress: { ...value } };
+            if (previous && previous.lastUpdatedAt > value.lastUpdatedAt) return current;
+            const readingStatus = value.overallProgress >= BOOK_COMPLETION_THRESHOLD ? 'completed'
+              : value.overallProgress > 0 ? 'reading' : applyPrivateBookState(book, current).readingStatus;
+            return { ...current, progress: { ...value }, libraryBook: {
+              ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), readingStatus, lastOpenedAt: Date.now(), updatedAt: Date.now(),
+            } };
           });
         },
         async listBookmarks(id) { ensureBook(id); return [...bookmarks]; },

@@ -9,6 +9,7 @@ export const PRIVATE_VAULT_DB_NAME = 'webxreader-private-vault';
 const DB_VERSION = 2;
 const HEADER_KEY = 'header';
 const RETENTION_KEY = 'retention';
+const LIBRARY_KEY = 'library';
 const STORES = ['control', 'documents', 'staging', 'chunks', 'readerState'] as const;
 type StoreName = (typeof STORES)[number];
 
@@ -159,6 +160,19 @@ export class IndexedDbVaultStorage implements VaultStorage {
     return this.#fenced(expected, STORES.filter((name) => name !== 'control'), 'readwrite', signal, (tx) => {
       for (const name of STORES) tx.store(name).clear();
     });
+  }
+
+  readLibraryState(expected: VaultHeader, signal: AbortSignal): Promise<VaultBytes | undefined> {
+    return this.#fenced(expected, [], 'readonly', signal, (tx) => {
+      tx.read(tx.store('control').get(LIBRARY_KEY), (value: unknown) => {
+        if (value !== undefined && !(value instanceof Uint8Array)) throw new Error('Malformed private library state.');
+        tx.result(value as VaultBytes | undefined);
+      });
+    });
+  }
+
+  writeLibraryState(expected: VaultHeader, data: VaultBytes, signal: AbortSignal): Promise<void> {
+    return this.#fenced(expected, [], 'readwrite', signal, (tx) => { tx.store('control').put(data, LIBRARY_KEY); });
   }
 
   beginStage(expected: VaultHeader, stage: StagedDocument, signal: AbortSignal): Promise<void> {
@@ -322,4 +336,39 @@ export function openIndexedDbVault(factory: IDBFactory = indexedDB): Promise<Ind
       resolve(new IndexedDbVaultStorage(db));
     };
   });
+}
+
+/** Inspect configuration without creating the vault or upgrading its schema. */
+export async function readExistingVaultConfiguration(signal: AbortSignal, factory: IDBFactory = indexedDB) {
+  signal.throwIfAborted();
+  const db = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
+    const request = factory.open(PRIVATE_VAULT_DB_NAME);
+    let missing = false;
+    let blocked = false;
+    request.onupgradeneeded = () => {
+      // Opening a missing database would create it. Abort that version transaction.
+      missing = true;
+      request.transaction!.abort();
+    };
+    request.onerror = () => missing ? resolve(undefined) : reject(request.error);
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('Private vault configuration is blocked by another connection.'));
+    };
+    request.onsuccess = () => {
+      if (blocked) request.result.close();
+      else resolve(request.result);
+    };
+  });
+  try {
+    signal.throwIfAborted();
+    if (!db) return undefined;
+    if (db.version > DB_VERSION || !db.objectStoreNames.contains('control')) {
+      throw new Error('Unsupported private vault storage schema.');
+    }
+    db.onversionchange = () => db.close();
+    return await new IndexedDbVaultStorage(db).readConfiguration(signal);
+  } finally {
+    db?.close();
+  }
 }

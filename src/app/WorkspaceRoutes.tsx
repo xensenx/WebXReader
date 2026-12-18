@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState, type ReactElement } from 'react';
+import { useCallback, useState, type ReactElement } from 'react';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { addSearchHistoryEntry } from '../features/search/search-history';
 import { LibraryView } from '../components/library/LibraryView';
@@ -11,8 +11,7 @@ import { ApplicationShell } from './ApplicationShell';
 import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 import { getShelfPath, isShelfId } from '../features/library/shelf-path';
 import { PrivateSessionProvider } from '../features/private-mode/PrivateSessionProvider';
-
-const PrivateModePage = lazy(() => import('../components/private-mode/PrivateModePage'));
+import PrivateModePage from '../components/private-mode/PrivateModePage';
 
 function ShelfRoute() {
   const { shelfId } = useParams();
@@ -51,9 +50,7 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
           <Route path="/settings" element={<SettingsView />} />
           <Route path="/series" element={<SeriesView />} />
           <Route path="/series/:seriesId" element={<SeriesView />} />
-          <Route path="/private-mode" element={
-            <Suspense fallback={<p role="status">Opening Private Mode…</p>}><PrivateModePage /></Suspense>
-          } />
+          <Route path="/private-mode" element={<PrivateModePage />} />
           <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
           <Route path="/about" element={<InformationPage kind="about" />} />
           <Route path={PRIVACY_PATH} element={<InformationPage kind="privacy" />} />

@@ -57,7 +57,7 @@ export function PrivateExitPrompt({ canBlock, onExit, surface }: {
   }
 
   return <Modal isOpen={blocked} onClose={cancel} title="Do you want to exit and lock Private Mode?"
-    size="sm" className={theme.theme} initialFocusRef={cancelButton}>
+    size="sm" className={`${theme.theme} ${theme.exitConfirmation}`} initialFocusRef={cancelButton}>
     <div className={confirmStyles.container}>
       <p className={confirmStyles.message}>You can lock Private Mode now or leave it temporarily unlocked.</p>
       <div className={`${confirmStyles.actions} ${styles.exitActions}`}>

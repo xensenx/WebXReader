@@ -206,7 +206,7 @@ export function LibraryCanvas(props: LibraryCanvasProps) {
         if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
         const target = event.target;
         if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target) ||
-          !target.matches('main[aria-label="Library"], [data-book-id], [data-shelf-id]') || hasNativeContextMenu(target)) return;
+          !target.matches('main[aria-keyshortcuts], [data-book-id], [data-shelf-id]') || hasNativeContextMenu(target)) return;
         event.preventDefault();
         event.stopPropagation();
         if (marquee.isRunning() || props.isDragActive()) return;

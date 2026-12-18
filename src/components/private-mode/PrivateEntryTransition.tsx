@@ -1,5 +1,6 @@
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { loadPrivateCatalog, type PrivateCatalog } from '../../features/private-mode/private-library';
+import { readPrivateOrganization, type PrivateOrganization } from '../../features/private-mode/private-library-operations';
 import type { VaultSession } from '../../core/private-storage/vault-session';
 import { Button } from '../common/Button';
 import { PrivateModeLogo } from './PrivateCredentialForms';
@@ -13,12 +14,12 @@ const ANIMATION_URL = `${import.meta.env.BASE_URL}webxreader-lock-animation.svg`
 
 export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }: {
   session: VaultSession;
-  onReady: (session: VaultSession, catalog: PrivateCatalog) => void;
+  onReady: (session: VaultSession, catalog: PrivateCatalog, organization: PrivateOrganization) => void;
   onFailure: (session: VaultSession) => void;
   onCancel: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
   const imageEvents = useRef<{ loaded(): void; failed(): void } | null>(null);
   const [image, setImage] = useState<string | null>();
   const [impact, setImpact] = useState(false);
@@ -29,7 +30,8 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
     const element = dialog.current;
     if (!element) return;
     element.showModal();
-    cancel.current?.focus();
+    // Focus the status content on entry; Tab reaches Cancel with its normal focus ring.
+    status.current?.focus({ preventScroll: true });
     return () => element.close();
   }, []);
 
@@ -106,13 +108,13 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
       });
     }
 
-    const initialize = session.checkAccess(signal).then(() => loadPrivateCatalog(session, signal));
-    void Promise.all([initialize, presented]).then(async ([catalog]) => {
+    const initialize = session.checkAccess(signal).then(() => Promise.all([loadPrivateCatalog(session, signal), readPrivateOrganization(session, signal)]));
+    void Promise.all([initialize, presented]).then(async ([[catalog, organization]]) => {
       signal.throwIfAborted();
       // Fence the handoff against credential changes during the presentation.
       await session.checkAccess(signal);
       signal.throwIfAborted();
-      ready(session, catalog);
+      ready(session, catalog, organization);
     }).catch(reportFailure);
 
     return () => {
@@ -133,8 +135,8 @@ export function PrivateEntryTransition({ session, onReady, onFailure, onCancel }
           {image && <img className={styles.entryImage} alt="" src={image} width="1320" height="1380"
             onLoad={() => imageEvents.current?.loaded()} onError={() => imageEvents.current?.failed()} />}
         </div>
-        <p role="status">Decrypting your files...</p>
-        <Button className={styles.entryCancel} ref={cancel} type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <p ref={status} tabIndex={-1} role="status">Decrypting your files...</p>
+        <Button className={styles.entryCancel} type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </dialog>
   );

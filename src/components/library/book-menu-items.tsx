@@ -6,7 +6,7 @@ import type { BookMenuActions } from './book-item-props';
 export function getBookMenuItems(book: Book, actions: BookMenuActions): MenuEntry[] {
   const isCompleted = book.readingStatus === 'completed';
   return [
-    { label: 'Add to series', icon: <Layers size={14} />, action: () => actions.onAddToSeries(book.id) },
+    ...(actions.onAddToSeries ? [{ label: 'Add to series', icon: <Layers size={14} />, action: () => actions.onAddToSeries?.(book.id) }] : []),
     ...(actions.onMoveToShelf ? [{ label: 'Move to shelf', icon: <FolderInput size={14} />, action: () => actions.onMoveToShelf?.(book.id) }] : []),
     ...(actions.onRemoveFromShelf ? [{ label: 'Remove from shelf', icon: <FolderOutput size={14} />, action: () => actions.onRemoveFromShelf?.(book.id) }] : []),
     { label: 'Edit Details', icon: <Info size={14} />, action: () => actions.onEdit(book) },
@@ -25,7 +25,7 @@ export function getBookMenuItems(book: Book, actions: BookMenuActions): MenuEntr
       icon: <Archive size={14} />,
       action: () => actions.onToggleArchive(book.id),
     },
-    { label: 'Export File', icon: <Download size={14} />, action: () => actions.onExport(book.id) },
+    ...(actions.onExport ? [{ label: 'Export File', icon: <Download size={14} />, action: () => actions.onExport?.(book.id) }] : []),
     { separator: true },
     { label: 'Delete', icon: <Trash2 size={14} />, action: () => actions.onDelete(book), danger: true },
   ];

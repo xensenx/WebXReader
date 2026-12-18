@@ -2,12 +2,12 @@ import type { PointerEvent } from 'react';
 import type { Book, ReadingStatus } from '../../types/book';
 
 export interface BookMenuActions {
-  onAddToSeries: (id: string) => void;
+  onAddToSeries?: (id: string) => void;
   onEdit: (book: Book) => void;
   onToggleFavorite: (id: string) => void;
   onUpdateStatus: (id: string, status: ReadingStatus) => void;
   onToggleArchive: (id: string) => void;
-  onExport: (id: string) => void;
+  onExport?: (id: string) => void;
   onDelete: (book: Book) => void;
   onMoveToShelf?: (id: string) => void;
   onRemoveFromShelf?: (id: string) => void;

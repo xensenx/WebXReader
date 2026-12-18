@@ -277,6 +277,10 @@
   margin: 0;
 }
 
+.entryGroup p[tabindex="-1"]:focus {
+  outline: none;
+}
+
 .entryGroup .entryCancel {
   margin-top: var(--space-1);
   transition: color 400ms ease-in-out, background-color 400ms ease-in-out;
