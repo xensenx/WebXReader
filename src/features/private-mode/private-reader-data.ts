@@ -1,7 +1,7 @@
 import type { PrivateMetadata } from '../../core/private-storage/document-manifest';
-import type { VaultSession } from '../../core/private-storage/vault-session';
-import { BACKUP_LIMITS } from '../../core/storage/backup-limits';
-import { isPlainObject } from '../../core/storage/record-validation';
+import type { PrivateDocumentReadback, VaultSession } from '../../core/private-storage/vault-session';
+import { DANGEROUS_OBJECT_KEYS, isPlainObject } from '../../core/storage/record-validation';
+import { MEGABYTE } from '../../core/storage/storage-limits';
 import { getFormat, type FormatParsedData } from '../../formats';
 import { getFormatImportLimit } from '../../formats/import-limits';
 import { DEFAULT_SETTINGS, type Annotation, type BookContent, type Bookmark, type Chapter } from '../../types/book';
@@ -9,8 +9,11 @@ import { releaseImportBuffer, reuseImportBuffer } from '../../utils';
 import type { ReaderData } from '../reader/reader-data';
 import { applyPrivateBookState, toPrivateLibraryBook } from './private-library';
 import { BOOK_COMPLETION_THRESHOLD } from '../series/series';
+import { readAnnotation, readBookmark, readBookSettings, readChapterTree, readProgress } from './private-reader-records';
+import { verifyPrivateOriginal } from './verify-private-original';
 
 export class PrivateReaderOpenError extends Error {}
+const MAX_SIDECAR_BYTES = 300 * MEGABYTE;
 
 /** Parser-generated IDs normally change on each import. Originals in the vault are immutable. */
 function stableChapters(parsed: FormatParsedData) {
@@ -28,43 +31,53 @@ function stableChapters(parsed: FormatParsedData) {
   };
 }
 
-function mergedEntities<T extends { id: string; bookId: string }>(bookId: string, original: unknown,
-  edits: unknown, validate: (value: unknown) => T | null): T[] {
+function readRecord<T extends { bookId: string }>(value: unknown, bookId: string, strict: boolean,
+  validate: (value: unknown) => T | null, legacy: (value: unknown) => T | null): T | null {
+  if (value === undefined) return null;
+  const record = validate(value) ?? (strict ? null : legacy(value));
+  if (record?.bookId === bookId) return record;
+  if (strict) throw new PrivateReaderOpenError('The book has invalid saved reading data.');
+  return null;
+}
+
+function mergedEntities<T extends { id: string; bookId: string }>(bookId: string, original: unknown, originalBookId: string,
+  edits: unknown, strict: boolean, validate: (value: unknown) => T | null, legacy: (value: unknown) => T | null): T[] {
   const result = new Map<string, T>();
   if (Array.isArray(original)) {
     for (const row of original) {
-      const value = validate(row);
-      if (value) result.set(value.id, { ...value, bookId });
+      const value = readRecord(row, originalBookId, strict, validate, legacy);
+      if (!value) continue;
+      if (strict && result.has(value.id)) throw new PrivateReaderOpenError('The book has duplicate saved reading records.');
+      result.set(value.id, { ...value, bookId });
     }
-  }
+  } else if (strict && original !== undefined) throw new PrivateReaderOpenError('The book has invalid saved reading data.');
   if (isPlainObject(edits)) {
     for (const [id, row] of Object.entries(edits)) {
+      if (DANGEROUS_OBJECT_KEYS.has(id)) {
+        if (strict) throw new PrivateReaderOpenError('The book has an invalid reading record identifier.');
+        continue;
+      }
       if (row === null) result.delete(id);
       else {
-        const value = validate(row);
+        const value = readRecord(row, bookId, strict, validate, legacy);
         if (value?.id === id) result.set(id, { ...value, bookId });
+        else if (strict) throw new PrivateReaderOpenError('The book has an invalid reading record identifier.');
       }
     }
-  }
+  } else if (strict && edits !== undefined) throw new PrivateReaderOpenError('The book has invalid saved reading data.');
   return [...result.values()];
 }
 
-/** Open just one committed book. The reader receives nothing until the complete stream authenticates. */
-export async function openPrivateReader(session: VaultSession, bookId: string, request: AbortSignal,
-  onWriteFailure?: (error: unknown) => void): Promise<{
-  data: ReaderData;
-  release: () => void;
-}> {
-  const signal = AbortSignal.any([session.signal, request]);
-  const info = await session.getDocumentInfo(bookId, signal);
-  if (!info) throw new PrivateReaderOpenError('This book is no longer in the private library.');
+/** The same authenticated payload preparation is used before transfer completion and on reader entry. */
+async function preparePrivateReader({ info, signal, read, readState }: PrivateDocumentReadback, verifyTransfer: boolean) {
+  const bookId = info.id;
   const book = toPrivateLibraryBook(info);
   const format = getFormat(book.sourceFormat);
   if (!format) throw new PrivateReaderOpenError('This book uses an unsupported format.');
   const originalSize = info.metadata.originalBytes as number;
   const sidecarSize = info.size - originalSize;
   // The transfer payload can carry both decoded text and parsed HTML plus associated records.
-  if (originalSize > getFormatImportLimit(format.id) || sidecarSize > BACKUP_LIMITS.maxDecodedBytes * 3) {
+  if (originalSize > getFormatImportLimit(format.id) || sidecarSize > MAX_SIDECAR_BYTES) {
     throw new PrivateReaderOpenError('This book exceeds the reader’s size limits.');
   }
   const bytes = new Uint8Array(originalSize);
@@ -74,19 +87,20 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
     const decoder = new TextDecoder('utf-8', { fatal: true });
     const pieces: string[] = [];
     let offset = 0;
-    await session.readDocument(bookId, (chunk) => {
+    await read((chunk) => {
       signal.throwIfAborted();
       const prefix = Math.min(Math.max(0, originalSize - offset), chunk.byteLength);
       if (prefix) bytes.set(chunk.subarray(0, prefix), offset);
       if (prefix < chunk.byteLength) pieces.push(decoder.decode(chunk.subarray(prefix), { stream: true }));
       offset += chunk.byteLength;
-    }, signal);
+    });
     signal.throwIfAborted();
     if (offset !== info.size) throw new Error('Unexpected private book length.');
 
     const validation = await import('../../core/storage/backup-validation');
     signal.throwIfAborted();
     let transferred: Record<string, unknown> = {};
+    let originalBookId = bookId;
     const content: BookContent = { bookId, format: format.id };
     if (info.metadata.representation === 'library-record') {
       pieces.push(decoder.decode());
@@ -95,26 +109,38 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
       if (!isPlainObject(raw) || raw.version !== 1 || !isPlainObject(raw.content) || raw.content.format !== format.id) {
         throw new Error('Unsupported private reader sidecar.');
       }
-      const original = validation.validateRestoredBook(raw.book, { count: 0, maxTotal: BACKUP_LIMITS.maxTocNodesPerBook });
-      if (!original || original.sourceFormat !== format.id || raw.content.bookId !== original.id) {
+      const original = raw.book;
+      if (!isPlainObject(original) || typeof original.id !== 'string' || !original.id
+        || typeof original.title !== 'string' || original.sourceFormat !== format.id || raw.content.bookId !== original.id
+        || (raw.content.rawText !== undefined && typeof raw.content.rawText !== 'string')) {
         throw new Error('Invalid private reader sidecar.');
       }
-      book.tableOfContents = original.tableOfContents;
-      if (Array.isArray(raw.content.chapters) && raw.content.chapters.length) {
-        const { sanitizeBookChapter } = await import('../../core/parsing/sanitize-reader-html');
-        signal.throwIfAborted();
-        content.chapters = validation.validateAndSanitizeBookContents([
-          { bookId, format: format.id, chapters: raw.content.chapters },
-        ], sanitizeBookChapter, new Map([[bookId, format.id]])).get(bookId)?.chapters;
-      } else if (!originalSize && typeof raw.content.rawText === 'string') {
+      originalBookId = original.id;
+      const { sanitizeBookChapter } = await import('../../core/parsing/sanitize-reader-html');
+      signal.throwIfAborted();
+      const sanitize = (html: string) => sanitizeBookChapter(html, format.id);
+      book.tableOfContents = readChapterTree(original.tableOfContents ?? [], sanitize);
+      if (raw.content.chapters !== undefined) content.chapters = readChapterTree(raw.content.chapters, sanitize);
+      if (!content.chapters?.length && !originalSize && typeof raw.content.rawText === 'string') {
         const { parseTxt } = await import('../../core/parsing/txt-parser');
         content.chapters = stableChapters({ metadata: {}, tableOfContents: [], ...parseTxt(raw.content.rawText) }).chapters;
       }
       transferred = { progress: raw.progress, bookmarks: raw.bookmarks, annotations: raw.annotations, settings: raw.bookSettings };
     }
 
-    if (originalSize && ((!format.requiresOriginalFile && !content.chapters?.length) ||
-      (format.id === 'epub' && !book.tableOfContents.length))) {
+    if (format.requiresOriginalFile && !originalSize) {
+      throw new PrivateReaderOpenError('The original file needed by this reader is missing.');
+    }
+    if (format.id === 'epub' && (verifyTransfer || !book.tableOfContents.length)) {
+      const { prepareEpubReader } = await import('../../core/parsing/epub-parser');
+      signal.throwIfAborted();
+      const needsNavigation = !book.tableOfContents.length;
+      const tableOfContents = await prepareEpubReader(bytes.buffer, { needsNavigation, verifySpine: verifyTransfer });
+      signal.throwIfAborted();
+      if (needsNavigation) book.tableOfContents = stableChapters({ metadata: {}, tableOfContents }).tableOfContents;
+    } else if (verifyTransfer && format.requiresOriginalFile) {
+      await verifyPrivateOriginal(format.id, bytes, signal);
+    } else if (originalSize && !format.requiresOriginalFile && !content.chapters?.length) {
       // The format parsers read through the existing buffer interface, so no Blob-sized copy is needed.
       const file = new File([], typeof book.originalFilename === 'string' ? book.originalFilename : 'book');
       reuseImportBuffer(file, bytes.buffer);
@@ -127,78 +153,102 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
       } finally { releaseImportBuffer(file); }
     }
     if (format.requiresOriginalFile) {
-      if (!originalSize) throw new PrivateReaderOpenError('The original file needed by this reader is missing.');
       content.originalFile = bytes.buffer;
     } else if (!content.chapters?.length) {
       throw new PrivateReaderOpenError('This book has no readable chapters.');
     }
 
-    const state = await session.readReaderState(bookId, signal);
+    const state = await readState();
     signal.throwIfAborted();
-    Object.assign(book, applyPrivateBookState(book, state));
-    const progress = validation.validateRestoredProgress(state.progress ?? transferred.progress);
-    const bookmarks = mergedEntities<Bookmark>(bookId, transferred.bookmarks, state.bookmarks, validation.validateRestoredBookmark);
-    const annotations = mergedEntities<Annotation>(bookId, transferred.annotations, state.annotations, validation.validateRestoredAnnotation);
-    const baselineSettings = validation.validateRestoredBookSettings(transferred.settings);
-    const settings = validation.validateRestoredBookSettings(Object.hasOwn(state, 'settings') ? state.settings : transferred.settings);
-    const ensureBook = (id: string) => {
-      session.signal.throwIfAborted();
-      if (id !== bookId) throw new Error('Reader operation is outside the active book.');
-    };
-    const update = async (callback: (current: PrivateMetadata) => PrivateMetadata) => {
-      try { await session.updateReaderState(bookId, callback); }
-      catch (error) { onWriteFailure?.(error); throw error; }
-    };
-    const editEntity = (key: 'bookmarks' | 'annotations', id: string, value: Bookmark | Annotation | null) => update((current) => ({
-      ...current, [key]: { ...(isPlainObject(current[key]) ? current[key] : {}), [id]: value && { ...value } },
-    }));
-    retainBytes = Boolean(content.originalFile);
-    return {
-      release,
-      data: {
-        kind: 'private',
-        async load(id, active) {
-          ensureBook(id);
-          active.throwIfAborted();
-          void update((current) => ({ ...current, libraryBook: {
-            ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), lastOpenedAt: Date.now(),
-          } })).catch(() => {});
-          return { book, content };
-        },
-        async getProgress(id) { ensureBook(id); return progress ? { ...progress, bookId } : undefined; },
-        async saveProgress(value) {
-          ensureBook(value.bookId);
-          await update((current) => {
-            const previous = validation.validateRestoredProgress(current.progress);
-            if (previous && previous.lastUpdatedAt > value.lastUpdatedAt) return current;
-            const readingStatus = value.overallProgress >= BOOK_COMPLETION_THRESHOLD ? 'completed'
-              : value.overallProgress > 0 ? 'reading' : applyPrivateBookState(book, current).readingStatus;
-            return { ...current, progress: { ...value }, libraryBook: {
-              ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), readingStatus, lastOpenedAt: Date.now(), updatedAt: Date.now(),
-            } };
-          });
-        },
-        async listBookmarks(id) { ensureBook(id); return [...bookmarks]; },
-        async saveBookmark(value) { ensureBook(value.bookId); await editEntity('bookmarks', value.id, value); },
-        deleteBookmark: (id) => editEntity('bookmarks', id, null),
-        async getSettings() { ensureBook(bookId); return { ...DEFAULT_SETTINGS, theme: 'midnight' }; },
-        async saveSettings() { throw new Error('Private reading settings belong to the active book.'); },
-        async getBookSettings(id) { ensureBook(id); return settings ? { ...settings, bookId } : undefined; },
-        async saveBookSettings(value, replace) {
-          ensureBook(value.bookId);
-          await update((current) => {
-            const previous = Object.hasOwn(current, 'settings') ? validation.validateRestoredBookSettings(current.settings) : baselineSettings;
-            return { ...current, settings: replace ? null : { ...previous, ...value, isCustomOverride: true } };
-          });
-        },
-        annotations: {
-          initial: annotations,
-          async save(value) { ensureBook(value.bookId); await editEntity('annotations', value.id, value); },
-          remove: (id) => editEntity('annotations', id, null),
-        },
-      },
-    };
+    if (state.libraryBook !== undefined) Object.assign(book, applyPrivateBookState(book, state));
+    const baselineProgress = readRecord(transferred.progress, originalBookId, verifyTransfer, readProgress, validation.validateRestoredProgress);
+    const progress = readRecord(state.progress, bookId, verifyTransfer, readProgress, validation.validateRestoredProgress) ?? baselineProgress;
+    const bookmarks = mergedEntities<Bookmark>(bookId, transferred.bookmarks, originalBookId, state.bookmarks,
+      verifyTransfer, readBookmark, validation.validateRestoredBookmark);
+    const annotations = mergedEntities<Annotation>(bookId, transferred.annotations, originalBookId, state.annotations,
+      verifyTransfer, readAnnotation, validation.validateRestoredAnnotation);
+    const baselineSettings = readRecord(transferred.settings, originalBookId, verifyTransfer, readBookSettings, validation.validateRestoredBookSettings);
+    const settings = Object.hasOwn(state, 'settings')
+      ? readRecord(state.settings ?? undefined, bookId, verifyTransfer, readBookSettings, validation.validateRestoredBookSettings)
+      : baselineSettings;
+    retainBytes = !verifyTransfer && Boolean(content.originalFile);
+    return { book, content, progress, bookmarks, annotations, baselineSettings, settings, release, validation };
   } finally {
     if (!retainBytes) release();
   }
+}
+
+export async function verifyPrivateReaderTransfer(readback: PrivateDocumentReadback): Promise<void> {
+  await preparePrivateReader(readback, true);
+}
+
+/** Open just one committed book. The reader receives nothing until the complete stream authenticates. */
+export async function openPrivateReader(session: VaultSession, bookId: string, request: AbortSignal,
+  onWriteFailure?: (error: unknown) => void): Promise<{ data: ReaderData; release: () => void }> {
+  const signal = AbortSignal.any([session.signal, request]);
+  const info = await session.getDocumentInfo(bookId, signal);
+  if (!info) throw new PrivateReaderOpenError('This book is no longer in the private library.');
+  const { book, content, progress, bookmarks, annotations, baselineSettings, settings, release, validation }
+    = await preparePrivateReader({
+      info, signal,
+      read: (consume) => session.readDocument(bookId, consume, signal),
+      readState: () => session.readReaderState(bookId, signal),
+    }, false);
+  const ensureBook = (id: string) => {
+    session.signal.throwIfAborted();
+    if (id !== bookId) throw new Error('Reader operation is outside the active book.');
+  };
+  const update = async (callback: (current: PrivateMetadata) => PrivateMetadata) => {
+    try { await session.updateReaderState(bookId, callback); }
+    catch (error) { onWriteFailure?.(error); throw error; }
+  };
+  const editEntity = (key: 'bookmarks' | 'annotations', id: string, value: Bookmark | Annotation | null) => update((current) => ({
+    ...current, [key]: { ...(isPlainObject(current[key]) ? current[key] : {}), [id]: value && { ...value } },
+  }));
+  return {
+    release,
+    data: {
+      kind: 'private',
+      async load(id, active) {
+        ensureBook(id);
+        active.throwIfAborted();
+        void update((current) => ({ ...current, libraryBook: {
+          ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), lastOpenedAt: Date.now(),
+        } })).catch(() => {});
+        return { book, content };
+      },
+      async getProgress(id) { ensureBook(id); return progress ? { ...progress, bookId } : undefined; },
+      async saveProgress(value) {
+        ensureBook(value.bookId);
+        await update((current) => {
+          const previous = readProgress(current.progress) ?? validation.validateRestoredProgress(current.progress);
+          if (previous && previous.lastUpdatedAt > value.lastUpdatedAt) return current;
+          const readingStatus = value.overallProgress >= BOOK_COMPLETION_THRESHOLD ? 'completed'
+            : value.overallProgress > 0 ? 'reading' : applyPrivateBookState(book, current).readingStatus;
+          return { ...current, progress: { ...value }, libraryBook: {
+            ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), readingStatus, lastOpenedAt: Date.now(), updatedAt: Date.now(),
+          } };
+        });
+      },
+      async listBookmarks(id) { ensureBook(id); return [...bookmarks]; },
+      async saveBookmark(value) { ensureBook(value.bookId); await editEntity('bookmarks', value.id, value); },
+      deleteBookmark: (id) => editEntity('bookmarks', id, null),
+      async getSettings() { ensureBook(bookId); return { ...DEFAULT_SETTINGS, theme: 'midnight' }; },
+      async saveSettings() { throw new Error('Private reading settings belong to the active book.'); },
+      async getBookSettings(id) { ensureBook(id); return settings ? { ...settings, bookId } : undefined; },
+      async saveBookSettings(value, replace) {
+        ensureBook(value.bookId);
+        await update((current) => {
+          const previous = Object.hasOwn(current, 'settings')
+            ? (readBookSettings(current.settings) ?? validation.validateRestoredBookSettings(current.settings)) : baselineSettings;
+          return { ...current, settings: replace ? null : { ...previous, ...value, isCustomOverride: true } };
+        });
+      },
+      annotations: {
+        initial: annotations,
+        async save(value) { ensureBook(value.bookId); await editEntity('annotations', value.id, value); },
+        remove: (id) => editEntity('annotations', id, null),
+      },
+    },
+  };
 }

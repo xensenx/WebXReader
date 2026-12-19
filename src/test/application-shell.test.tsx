@@ -8,6 +8,8 @@ import {
   addBook,
   clearDatabase,
   clearSettings,
+  deleteVerifiedLibraryOriginal,
+  getLibraryTransferSnapshot,
   getSettings,
   saveBookContent,
   saveProgress,
@@ -168,6 +170,22 @@ it('resumes the latest available book across views and hides private and reader 
   expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
   await user.click(back);
   expect(await screen.findByRole('heading', { name: 'Stats is coming in a future update' })).toBeInTheDocument();
+});
+
+it('closes an ordinary reader after its source deletion commits', async () => {
+  await addBook(book('a', 'An ordinary book'));
+  await saveBookContent({ bookId: 'a', format: 'txt', chapters: [{
+    id: 'first', title: 'First chapter', level: 0, order: 0, content: '<p>Ordinary reader content.</p>',
+  }] });
+  renderWorkspace('/read/a');
+  expect(await screen.findByText('Ordinary reader content.')).toBeInTheDocument();
+  const signal = new AbortController().signal;
+  await act(async () => {
+    const snapshot = await getLibraryTransferSnapshot('a', true, signal);
+    expect(await deleteVerifiedLibraryOriginal(snapshot, signal)).toBe('deleted');
+  });
+  expect(await screen.findByText('This book is no longer in the Library.')).toBeInTheDocument();
+  expect(screen.queryByText('Ordinary reader content.')).not.toBeInTheDocument();
 });
 
 it('retracts Continue Reading into the sidebar with temporary tint and restores without repeating highlight', async () => {

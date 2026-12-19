@@ -2,6 +2,7 @@ import { webcrypto } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { IDBFactory } from 'fake-indexeddb';
+import JSZip from 'jszip';
 import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -16,8 +17,12 @@ import { openIndexedDbVault, PRIVATE_VAULT_DB_NAME } from '../core/private-stora
 import { VaultSession } from '../core/private-storage/vault-session';
 import { RECOVERY_QUESTIONS } from '../features/private-mode/credentials';
 import { bookMetadata } from '../features/private-mode/private-library';
+import { transferLibraryBook } from '../features/private-mode/private-import';
+import * as privateReaderData from '../features/private-mode/private-reader-data';
+import * as epubParser from '../core/parsing/epub-parser';
+import { openReaderEpub } from '../formats/engines/epub-document-policy';
 import { DEFAULT_SETTINGS, type Book } from '../types/book';
-import { clearDatabase, createShelf, getBook, listBooks, listShelves, saveBookBundle, saveSettings, saveTermsAcceptance } from '../core/storage/database';
+import { clearDatabase, createShelf, getBook, getBookContent, listBooks, listShelves, saveBookBundle, saveSettings, saveTermsAcceptance } from '../core/storage/database';
 import { configurePrivateMode, readPrivateConfiguration, setPrivateRetention, unlockPrivateMode } from '../features/private-mode/vault-access';
 import * as vaultAccess from '../features/private-mode/vault-access';
 import { CredentialWorker } from './private-vault-test-worker';
@@ -64,6 +69,32 @@ const field = (name: string) => screen.getByLabelText(name, { exact: true });
 const waitPrompt = () => screen.findByRole('button', { name: 'Forgot password?' });
 const exitDialog = () => screen.getByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' });
 const navigateLink = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name }));
+
+async function storeOrdinaryEpub(missingNavigation = false) {
+  // JSZip and fake IndexedDB use host buffers, matching the existing Uint8Array worker bridge.
+  vi.stubGlobal('ArrayBuffer', Object.getPrototypeOf(Buffer.alloc(0).buffer).constructor);
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip');
+  zip.file('META-INF/container.xml', '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+    '<rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+  zip.file('OPS/book.opf', '<package version="3.0" unique-identifier="id" xmlns="http://www.idpf.org/2007/opf">' +
+    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">fixture</dc:identifier><dc:title>Ordinary EPUB</dc:title></metadata>' +
+    '<manifest><item id="one" href="chapter.xhtml" media-type="application/xhtml+xml"/>' +
+    (missingNavigation ? '<item id="nav" href="absent.xhtml" media-type="application/xhtml+xml" properties="nav"/>' : '') +
+    '</manifest><spine><itemref idref="one"/></spine></package>');
+  zip.file('OPS/chapter.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>First</title></head>' +
+    '<body><p>EPUB chapter bytes.</p></body></html>');
+  const originalFile = await zip.generateAsync({ type: 'arraybuffer' });
+  const book: Book = {
+    id: 'ordinary-epub', title: 'Ordinary EPUB', author: 'Author', description: '', language: '',
+    publisher: '', publicationDate: '', identifiers: {}, sourceFormat: 'epub', originalFilename: 'ordinary.epub',
+    fileSize: originalFile.byteLength, contentHash: 'epub-fixture', importedAt: 1, updatedAt: 1, userTags: [], userRating: null,
+    favorite: false, archived: false, readingStatus: 'unread', lastOpenedAt: null, totalChapters: 1,
+    tableOfContents: [{ id: 'keep-chapter-id', title: 'First', href: 'chapter.xhtml', level: 0, order: 0 }],
+  };
+  await saveBookBundle(book, { bookId: book.id, format: 'epub', originalFile });
+  return book;
+}
 
 async function unlockFromPrompt() {
   await waitPrompt();
@@ -489,6 +520,86 @@ describe('Private Mode routes and settings', () => {
     expect(screen.getByText('Ordinary book two')).toBeInTheDocument();
     expect(await listBooks()).toHaveLength(2);
     await clearDatabase();
+  }, 15000);
+
+  it('verifies an EPUB with a retained TOC and opens the moved original through the shared EPUB loader', async () => {
+    await clearDatabase();
+    const source = await storeOrdinaryEpub();
+    const ordinary = await getBookContent(source.id);
+    expect(await epubParser.parseEpub(ordinary!.originalFile!)).toMatchObject({ metadata: { title: source.title } });
+    const connection = await configurePrivateMode(PASSWORD, ANSWERS, signal());
+    try {
+      expect(await transferLibraryBook(connection.session, source.id, 'move', signal(), () => {})).toBe('moved');
+      expect(await getBook(source.id)).toBeUndefined();
+      const [id] = await connection.session.listDocumentIds();
+      const reader = await privateReaderData.openPrivateReader(connection.session, id, signal());
+      try {
+        const loaded = await reader.data.load(id, signal());
+        expect(loaded.book?.tableOfContents).toEqual(source.tableOfContents);
+        const { book } = openReaderEpub(loaded.content!.originalFile!);
+        try {
+          await book.ready;
+          expect(await book.spine.first().render(book.load.bind(book))).toContain('EPUB chapter bytes.');
+        } finally { book.destroy(); }
+      } finally { reader.release(); }
+    } finally { connection.dispose(); }
+  }, 15000);
+
+  it('reports dependency initialization failure in the Copy results without showing a private destination', async () => {
+    await seed();
+    await clearDatabase();
+    const source = await storeOrdinaryEpub();
+    vi.spyOn(epubParser, 'prepareEpubReader').mockRejectedValueOnce(new SyntaxError('Private dependency detail'));
+    app();
+    await unlockFromPrompt();
+    fireEvent.click(await screen.findByRole('button', { name: 'Import from Library' }));
+    const picker = screen.getByRole('dialog', { name: 'Import from Library' });
+    fireEvent.click(await within(picker).findByRole('checkbox', { name: /Ordinary EPUB/ }));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Copy to Private Mode' }));
+    expect(await screen.findByText('0 copied, 1 failed.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not verify the private copy. The original was kept.');
+    expect(screen.queryByText(source.title)).toBeNull();
+    expect(screen.queryByText('Private dependency detail')).toBeNull();
+    expect(await getBook(source.id)).toEqual(source);
+  }, 15000);
+
+  it('rejects an EPUB with a missing navigation resource before publishing the Move destination', async () => {
+    await clearDatabase();
+    const source = await storeOrdinaryEpub(true);
+    const connection = await configurePrivateMode(PASSWORD, ANSWERS, signal());
+    try {
+      expect(await transferLibraryBook(connection.session, source.id, 'move', signal(), () => {})).toBe('verification-failed');
+      expect(await getBook(source.id)).toEqual(source);
+      expect(await connection.session.listDocumentIds()).toEqual([]);
+    } finally { connection.dispose(); }
+  }, 15000);
+
+  it('contains a rejected lazy EPUB module and disposes the decrypted private reader input', async () => {
+    await clearDatabase();
+    const source = await storeOrdinaryEpub();
+    const connection = await configurePrivateMode(PASSWORD, ANSWERS, signal());
+    try {
+      expect(await transferLibraryBook(connection.session, source.id, 'copy', signal(), () => {})).toBe('copied');
+    } finally { connection.dispose(); }
+    const open = privateReaderData.openPrivateReader;
+    const released = vi.fn();
+    const openSpy = vi.spyOn(privateReaderData, 'openPrivateReader').mockImplementation(async (...args) => {
+      const reader = await open(...args);
+      return { ...reader, release() { reader.release(); released(); } };
+    });
+    vi.doMock('../formats/engines/EpubReader', () => { throw new SyntaxError('Private module-loading detail'); });
+    try {
+      app();
+      await unlockFromPrompt();
+      fireEvent.click(await screen.findByText(source.title));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the EPUB reader.');
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(released).toHaveBeenCalledOnce();
+      expect(screen.queryByText('Private module-loading detail')).toBeNull();
+      expect(screen.queryByText('Unexpected Application Error!')).toBeNull();
+      click('Back to Private Library');
+      expect(await screen.findByText(source.title)).toBeInTheDocument();
+    } finally { vi.doUnmock('../formats/engines/EpubReader'); }
   }, 15000);
 
   it('shows only selected recovery questions and revokes temporary authorization on cancellation', async () => {

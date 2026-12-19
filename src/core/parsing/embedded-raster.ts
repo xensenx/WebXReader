@@ -448,6 +448,14 @@ export function validateRasterBytes(
   return header;
 }
 
+export function validateReaderImage(bytes: Uint8Array) {
+  return validateRasterBytes(bytes, {
+    maxBytes: Math.max(bytes.byteLength, 65_536),
+    maxDimension: IMAGE_LIMITS.maxDimension,
+    maxPixels: IMAGE_LIMITS.maxPixels,
+  });
+}
+
 export function embeddedRasterUrl(
   bytes: Uint8Array | null,
   beforeEncode?: (chars: number) => void,

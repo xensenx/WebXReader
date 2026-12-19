@@ -31,6 +31,7 @@ import { getStoredBookCover } from '../../assets/covers/default-book-cover';
 import { normalizeSafeUserSettings } from './preferences-validation';
 import { isPlainObject, readOwn } from './record-validation';
 import { BROWSER_QUOTA_ERROR, isStorageQuotaError, libraryLimitError, normalizeStorageLimit } from './storage-limits';
+import { publishOrdinaryBookDeletion } from './ordinary-book-deletion';
 
 const DB_NAME = 'webxreader';
 const DB_VERSION = 4;
@@ -283,7 +284,41 @@ export async function addBook(book: Book): Promise<void> {
 }
 
 export async function updateBook(book: Book): Promise<void> {
-  await withTransaction(STORES.books, 'readwrite', (store) => store.put(book));
+  await writeForExistingBook(book.id, [], {
+    update(current, tx) {
+      if (sameBookIdentity(current, book)) tx.objectStore(STORES.books).put(book);
+    },
+  });
+}
+
+function sameBookIdentity(current: Book, expected: Book): boolean {
+  return current.contentHash === expected.contentHash && current.importedAt === expected.importedAt
+    && current.sourceFormat === expected.sourceFormat;
+}
+
+async function writeForExistingBook(bookId: string, stores: Exclude<StoreName, typeof STORES.books>[],
+  operation: { write: (tx: IDBTransaction) => void } | { update: (book: Book, tx: IDBTransaction) => void },
+): Promise<void> {
+  const db = await getDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORES.books, ...stores], 'readwrite');
+    const books = tx.objectStore(STORES.books);
+    if ('update' in operation) {
+      const request = books.get(bookId);
+      request.onsuccess = () => {
+        const book = request.result as Book | undefined;
+        if (book) operation.update(book, tx);
+      };
+    } else {
+      // Child writes only need existence. Avoid cloning a parent's cover and TOC on each save.
+      const request = books.getKey(bookId);
+      request.onsuccess = () => {
+        if (request.result !== undefined) operation.write(tx);
+      };
+    }
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('Could not save library data.'));
+  });
 }
 
 export type BookFlagChanges = Partial<Pick<Book, 'favorite' | 'archived' | 'readingStatus' | 'updatedAt'>>;
@@ -525,9 +560,9 @@ function equalTransferRecords(left: unknown, right: unknown): boolean {
 }
 
 /** Guard deletion and its ordinary referential cleanup with one readwrite transaction. */
-export async function deleteVerifiedLibraryOriginal(snapshot: LibraryTransferSnapshot, signal: AbortSignal): Promise<boolean> {
+export async function deleteVerifiedLibraryOriginal(snapshot: LibraryTransferSnapshot, signal: AbortSignal) {
   if (!snapshot.book || snapshot.organized
-    || (snapshot.content?.originalFile instanceof Blob && !snapshot.content.storageRevision)) return false;
+    || (snapshot.content?.originalFile instanceof Blob && !snapshot.content.storageRevision)) return 'changed';
   return deleteLibraryBooks([snapshot.book.id], { snapshot, signal });
 }
 
@@ -535,21 +570,22 @@ export async function deleteBooks(ids: string[]): Promise<void> {
   await deleteLibraryBooks(ids);
 }
 
-async function deleteLibraryBooks(ids: string[], guard?: { snapshot: LibraryTransferSnapshot; signal: AbortSignal }): Promise<boolean> {
-  if (ids.length === 0) return false;
+async function deleteLibraryBooks(ids: string[], guard?: { snapshot: LibraryTransferSnapshot; signal: AbortSignal }): Promise<'deleted' | 'changed' | 'missing'> {
+  if (ids.length === 0) return 'missing';
   guard?.signal.throwIfAborted();
   const db = await getDb();
   guard?.signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(BOOK_DELETION_STORES, 'readwrite');
-    let deleting = false;
+    let result: 'deleted' | 'changed' | 'missing' = 'changed';
     const abort = () => {
       try { tx.abort(); } catch { /* IndexedDB already committed or aborted. */ }
     };
     guard?.signal.addEventListener('abort', abort, { once: true });
     tx.oncomplete = () => {
       guard?.signal.removeEventListener('abort', abort);
-      resolve(deleting);
+      if (result === 'deleted') publishOrdinaryBookDeletion(ids);
+      resolve(result);
     };
     tx.onabort = () => {
       guard?.signal.removeEventListener('abort', abort);
@@ -558,14 +594,15 @@ async function deleteLibraryBooks(ids: string[], guard?: { snapshot: LibraryTran
     };
     if (guard) {
       readTransferSnapshot(tx, ids[0], (current) => {
-        if (!guard.signal.aborted && !current.organized && equalTransferRecords(guard.snapshot, current)) {
+        if (!current.book) result = 'missing';
+        else if (!guard.signal.aborted && !current.organized && equalTransferRecords(guard.snapshot, current)) {
           queueBookDeletion(tx, ids);
-          deleting = true;
+          result = 'deleted';
         }
       });
     } else {
       queueBookDeletion(tx, ids);
-      deleting = true;
+      result = 'deleted';
     }
   });
 }
@@ -893,17 +930,20 @@ export async function getStoredBookContent(bookId: string): Promise<StoredBookCo
   const content = await withTransaction<TransferBookContent | undefined>(STORES.bookContent, 'readonly', (store) => store.get(bookId));
   if (content && content.originalFile && content.format === 'mht') {
     delete content.originalFile;
-    const db = await getDb();
-    const tx = db.transaction(STORES.bookContent, 'readwrite');
-    const store = tx.objectStore(STORES.bookContent);
-    const request = store.get(bookId);
-    request.onsuccess = () => {
-      const current = request.result as TransferBookContent | undefined;
-      if (current?.format === 'mht' && current.originalFile) {
-        delete current.originalFile;
-        store.put(stampContent(current));
-      }
-    };
+    void writeForExistingBook(bookId, [STORES.bookContent], {
+      update(book, tx) {
+        if (book.sourceFormat !== 'mht') return;
+        const store = tx.objectStore(STORES.bookContent);
+        const request = store.get(bookId);
+        request.onsuccess = () => {
+          const current = request.result as TransferBookContent | undefined;
+          if (current?.format === 'mht' && current.originalFile) {
+            delete current.originalFile;
+            store.put(stampContent(current));
+          }
+        };
+      },
+    }).catch(() => {});
   }
   if (!content) return undefined;
   const { storageRevision: _revision, ...payload } = content;
@@ -923,7 +963,34 @@ export async function hasBookContent(bookId: string): Promise<boolean> {
 }
 
 export async function saveBookContent(content: BookContent): Promise<void> {
-  await withTransaction(STORES.bookContent, 'readwrite', (store) => store.put(stampContent(content)));
+  await writeForExistingBook(content.bookId, [STORES.bookContent], {
+    update(book, tx) {
+      if (book.sourceFormat === content.format) tx.objectStore(STORES.bookContent).put(stampContent(content));
+    },
+  });
+}
+
+/** A delayed reader migration may update only the content and TOC it actually loaded. */
+export async function saveMhtmlChapterMigration(
+  expectedBook: Book, expectedContent: BookContent, chapters: NonNullable<BookContent['chapters']>,
+  tableOfContents: Book['tableOfContents'],
+): Promise<void> {
+  await writeForExistingBook(expectedBook.id, [STORES.bookContent], {
+    update(book, tx) {
+      if (!sameBookIdentity(book, expectedBook) || book.sourceFormat !== 'mht'
+        || !equalTransferRecords(book.tableOfContents, expectedBook.tableOfContents)) return;
+      const store = tx.objectStore(STORES.bookContent);
+      const request = store.get(book.id);
+      request.onsuccess = () => {
+        const current = request.result as TransferBookContent | undefined;
+        if (current?.format !== 'mht' || current.rawText !== expectedContent.rawText
+          || !equalTransferRecords(current.chapters, expectedContent.chapters)) return;
+        const { originalFile: _originalFile, ...content } = current;
+        store.put(stampContent({ ...content, chapters }));
+        tx.objectStore(STORES.books).put({ ...book, tableOfContents, totalChapters: chapters.length });
+      };
+    },
+  });
 }
 
 // ============================================================
@@ -935,7 +1002,7 @@ export async function getCover(bookId: string): Promise<{ bookId: string; data: 
 }
 
 export async function saveCover(bookId: string, data: string): Promise<void> {
-  await withTransaction(STORES.covers, 'readwrite', (store) => store.put({ bookId, data }));
+  await writeForExistingBook(bookId, [STORES.covers], { write: (tx) => tx.objectStore(STORES.covers).put({ bookId, data }) });
 }
 
 // ============================================================
@@ -1067,7 +1134,7 @@ export async function listBookmarks(bookId: string): Promise<Bookmark[]> {
 }
 
 export async function saveBookmark(bookmark: Bookmark): Promise<void> {
-  await withTransaction(STORES.bookmarks, 'readwrite', (store) => store.put(bookmark));
+  await writeForExistingBook(bookmark.bookId, [STORES.bookmarks], { write: (tx) => tx.objectStore(STORES.bookmarks).put(bookmark) });
 }
 
 export async function deleteBookmark(id: string): Promise<void> {
@@ -1083,7 +1150,7 @@ export async function listAnnotations(bookId: string): Promise<Annotation[]> {
 }
 
 export async function saveAnnotation(annotation: Annotation): Promise<void> {
-  await withTransaction(STORES.annotations, 'readwrite', (store) => store.put(annotation));
+  await writeForExistingBook(annotation.bookId, [STORES.annotations], { write: (tx) => tx.objectStore(STORES.annotations).put(annotation) });
 }
 
 export async function deleteAnnotation(id: string): Promise<void> {
@@ -1163,7 +1230,9 @@ export async function getBookSettings(bookId: string): Promise<BookSettings | un
 }
 
 export async function saveBookSettings(settings: BookSettings): Promise<void> {
-  await withTransaction(STORES.bookSettings, 'readwrite', (store) => store.put(normalizeReaderTypography(settings)));
+  await writeForExistingBook(settings.bookId, [STORES.bookSettings], {
+    write: (tx) => tx.objectStore(STORES.bookSettings).put(normalizeReaderTypography(settings)),
+  });
 }
 
 // ============================================================
@@ -1863,7 +1932,10 @@ export async function clearDatabase(): Promise<void> {
     for (const name of storeNames) {
       tx.objectStore(name).clear();
     }
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      publishOrdinaryBookDeletion(null);
+      resolve();
+    };
     tx.onerror = () => reject(new Error(`Failed to clear database: ${tx.error?.message}`));
   });
 }

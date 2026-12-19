@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import type { Book, ComicFitMode } from '../../types/book';
 import { naturalCompare } from '../../core/parsing/comic-archive';
-import { IMAGE_LIMITS, validateImageDimensionValues, validateRasterBytes } from '../../core/parsing/embedded-raster';
+import { IMAGE_LIMITS, validateImageDimensionValues, validateReaderImage } from '../../core/parsing/embedded-raster';
 import styles from './ImageReader.module.css';
 
 export interface ImageZoomAnchor {
@@ -173,14 +173,7 @@ export const ImageReader = memo(
       setError(null);
       setNaturalSize(null);
 
-      const header = validateRasterBytes(
-        new Uint8Array(fileData),
-        {
-          maxBytes: Math.max(fileData.byteLength, 65536),
-          maxDimension: IMAGE_LIMITS.maxDimension,
-          maxPixels: IMAGE_LIMITS.maxPixels,
-        },
-      );
+      const header = validateReaderImage(new Uint8Array(fileData));
       if (!header) {
         setObjectUrl(null);
         setError('Image is corrupted, unsupported, or exceeds safe dimension limits.');

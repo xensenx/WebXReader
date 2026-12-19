@@ -6,7 +6,7 @@ import {
 import { decryptManifest, decryptPrivateRecord, documentContext, encryptManifest, encryptPrivateRecord, type DocumentManifest, type PrivateMetadata } from './document-manifest.ts';
 import {
   browserVaultLock, isVaultObjectId, VaultConflictError,
-  type VaultBytes, type VaultExclusiveLock, type VaultStorage,
+  type StagedDocument, type VaultBytes, type VaultExclusiveLock, type VaultStorage,
 } from './vault-storage.ts';
 
 interface VaultSessionOptions {
@@ -28,6 +28,19 @@ export interface PrivateDocumentInfo {
 
 /** Borrow a verified segment for the callback. The vault wipes its buffer on return or cancellation. */
 export type DocumentChunkConsumer = (bytes: VaultBytes, signal: AbortSignal) => void | Promise<void>;
+
+export interface PrivateDocumentReadback {
+  info: PrivateDocumentInfo;
+  signal: AbortSignal;
+  read(consume: DocumentChunkConsumer): Promise<void>;
+  readState(): Promise<PrivateMetadata>;
+}
+
+export class UnpublishedStageCleanupError extends Error {
+  constructor(cause: unknown) {
+    super('The encrypted staging data could not be cleared.', { cause });
+  }
+}
 
 export interface RetainedVaultSession {
   resume(): VaultSession;
@@ -188,6 +201,19 @@ export class VaultSession {
   }
 
   async createDocument(source: ByteSource, metadata: PrivateMetadata, signal?: AbortSignal): Promise<string> {
+    const document = await this.#createDocument(source, metadata, signal);
+    this.signal.throwIfAborted();
+    signal?.throwIfAborted();
+    return document.documentId;
+  }
+
+  async createVerifiedDocument(source: ByteSource, metadata: PrivateMetadata,
+    verify: (readback: PrivateDocumentReadback) => Promise<void>, signal: AbortSignal): Promise<StagedDocument> {
+    return this.#createDocument(source, metadata, signal, verify);
+  }
+
+  async #createDocument(source: ByteSource, metadata: PrivateMetadata, signal?: AbortSignal,
+    verify?: (readback: PrivateDocumentReadback) => Promise<void>): Promise<StagedDocument> {
     const access = this.#access(signal);
     const size = source.size;
     const ciphertextSize = tinkCiphertextSize(size);
@@ -196,12 +222,11 @@ export class VaultSession {
       read: (offset, length, operationSignal = access.signal) =>
         abortable(operationSignal, () => source.read(offset, length, operationSignal)),
     };
-    const id = await this.#exclusive('staging', access.signal, async () => {
+    return this.#exclusive('staging', access.signal, async () => {
       this.#check(access);
       await this.#storage.cleanStages(access.header, access.signal);
       const stage = { documentId: generateVaultObjectId(), generationId: generateVaultObjectId() };
       await this.#storage.beginStage(access.header, stage, access.signal);
-      let published = false;
       try {
         let offset = 0;
         let chunkCount = 0;
@@ -219,20 +244,31 @@ export class VaultSession {
           ...stage, version: 1, profile: TINK_STREAM_PROFILE, plaintextSize: size, ciphertextSize, bodyHeader, metadata,
         }, access.signal);
         const verified = await decryptManifest(access.crypto, stage, manifest, access.signal);
-        await this.#readBody(access, verified);
+        if (verify) {
+          let body: Promise<void> | undefined;
+          await verify({
+            info: { id: stage.documentId, size: verified.plaintextSize, metadata: verified.metadata },
+            signal: access.signal,
+            read: (consume) => body ??= this.#readBody(access, verified, consume),
+            // Transferred reading state is in the sidecar. An unpublished generation has no reader overlay.
+            readState: async () => ({}),
+          });
+          if (!body) throw new Error('The staged document was not read back.');
+          await body;
+        } else await this.#readBody(access, verified);
         this.#check(access);
         await this.#storage.publishStage(access.header, stage, manifest, chunkCount, access.signal);
-        published = true;
-        return stage.documentId;
-      } finally {
-        if (!published) {
-          // Best effort on failure. The durable staging row lets the next writer recover.
-          await this.#storage.discardStage(stage).catch(() => {});
+        return stage;
+      } catch (failure) {
+        try {
+          await this.#storage.discardStage(access.header.vaultId, stage);
+        } catch {
+          // The durable staging row lets the next authorized writer recover.
+          if (verify) throw new UnpublishedStageCleanupError(failure);
         }
+        throw failure;
       }
     });
-    this.#check(access);
-    return id;
   }
 
   async listDocumentIds(signal?: AbortSignal): Promise<string[]> {
@@ -350,19 +386,22 @@ export class VaultSession {
     });
   }
 
-  /** Keep the verified generation and credential revision stable through a dependent commit. */
-  async withVerifiedDocument<T>(documentId: string, commit: (info: PrivateDocumentInfo, signal: AbortSignal) => Promise<T>,
+  /** Reauthenticate the exact published generation and fence the dependent commit. */
+  async withVerifiedDocument<T>(document: StagedDocument,
+    commit: (readerStateChanged: boolean, signal: AbortSignal) => Promise<T>,
     signal?: AbortSignal): Promise<T> {
     const access = this.#access(signal);
+    const { documentId, generationId } = document;
     if (!isVaultObjectId(documentId)) throw new Error('Malformed private document identifier.');
     return this.#exclusive(`document:${documentId}`, access.signal, async () => {
       const manifest = await this.#loadManifest(access, documentId);
-      if (!manifest) throw new Error('Private document not found.');
+      if (!manifest || manifest.generationId !== generationId) throw new Error('The published private document changed.');
       await this.#readBody(access, manifest);
+      const readerStateChanged = Object.keys(await this.#readerState(access, manifest)).length > 0;
       return this.#exclusive('credentials', access.signal, async () => {
         await this.#checkDocument(access, manifest);
         this.#check(access);
-        return commit({ id: documentId, size: manifest.plaintextSize, metadata: manifest.metadata }, access.signal);
+        return commit(readerStateChanged, access.signal);
       });
     });
   }

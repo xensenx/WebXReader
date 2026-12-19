@@ -33,6 +33,7 @@ import { getVolumeLabel } from '../../features/series/volume-order';
 import type { Book, BookContent, Chapter, Bookmark } from '../../types/book';
 
 import type { ArchiveReaderHandle } from '../../formats/engines/ZipReader';
+import { LazyEpubReader } from '../../formats/engines/LazyEpubReader';
 import { ScrollReader } from './ScrollReader';
 import { PaginatedReader, type PaginatedReaderHandle } from './PaginatedReader';
 import { DoubleSidedReader } from './DoubleSidedReader';
@@ -55,14 +56,12 @@ import {
 } from '../../formats';
 
 import { ordinaryReaderData, type ReaderData } from '../../features/reader/reader-data';
+import { getBook } from '../../core/storage/database';
+import { subscribeOrdinaryBookDeletion } from '../../core/storage/ordinary-book-deletion';
 import { ReaderAnnotations } from './ReaderAnnotations';
 import styles from './ReaderView.module.css';
 
 // These engines are large and are loaded on demand when opening their respective formats.
-const EpubReader = lazy(async () => {
-  const module = await import('../../formats/engines/EpubReader');
-  return { default: module.EpubReader };
-});
 const PdfReader = lazy(async () => {
   const module = await import('../../formats/engines/PdfReader');
   return { default: module.PdfReader };
@@ -160,7 +159,7 @@ function findChapter(chapters: readonly Chapter[], target: string): Chapter | un
 export function ReaderView() {
   const { bookId } = useParams<{ bookId: string }>();
   const navigate = useNavigate();
-  const { state: navigationState } = useLocation();
+  const { state: navigationState, key: readerLocationKey } = useLocation();
   const fromSeries: unknown = navigationState?.fromSeries;
   const fromShelf: unknown = navigationState?.fromShelf;
   const fromWorkspace = typeof navigationState?.previousAppPage === 'string';
@@ -171,11 +170,49 @@ export function ReaderView() {
   const goBack = () => fromWorkspace ? workspaceBack.goBack() : navigate(returnPath);
   const seriesContext = useBookSeries(bookId);
   const openOrdinaryImage = useCallback((id: string) => navigate(`/read/${id}`), [navigate]);
+  const [deletedLocationKey, setDeletedLocationKey] = useState<string>();
+  useEffect(() => {
+    if (!bookId) return;
+    let active = true;
+    const checkBook = () => {
+      void getBook(bookId).then((book) => {
+        if (active && !book) setDeletedLocationKey(readerLocationKey);
+      }).catch(() => {});
+    };
+    const unsubscribe = subscribeOrdinaryBookDeletion((ids) => {
+      if (!ids) checkBook();
+      else if (ids.includes(bookId)) setDeletedLocationKey(readerLocationKey);
+    });
+    window.addEventListener('focus', checkBook);
+    window.addEventListener('pageshow', checkBook);
+    return () => {
+      active = false;
+      unsubscribe();
+      window.removeEventListener('focus', checkBook);
+      window.removeEventListener('pageshow', checkBook);
+    };
+  }, [bookId, readerLocationKey]);
+  if (deletedLocationKey === readerLocationKey) {
+    return <ReaderOpenError message="This book is no longer in the Library." goBack={goBack} backLabel={backLabel} />;
+  }
   return <ReaderSurface bookId={bookId} data={ordinaryReaderData} seriesContext={seriesContext} goBack={goBack} backLabel={backLabel}
     adjacentState={{ fromSeries, fromShelf }} openOrdinaryImage={openOrdinaryImage} />;
 }
 
-export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, adjacentState, openOrdinaryImage, onAdjacent, canGoPrevious, canGoNext }: {
+function ReaderOpenError({ message, goBack, backLabel }: { message: string; goBack: () => void; backLabel: string }) {
+  return (
+    <div className={styles.container}>
+      <div className={styles.loadingOrError}>
+        <AlertCircle size={40} style={{ color: 'var(--color-danger)' }} />
+        <h2 className={styles.errorTitle}>Unable to Open Novel</h2>
+        <p className={styles.errorMessage}>{message}</p>
+        <Button variant="primary" icon={<ArrowLeft size={16} />} onClick={goBack}>{backLabel}</Button>
+      </div>
+    </div>
+  );
+}
+
+export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, adjacentState, openOrdinaryImage, onAdjacent, canGoPrevious, canGoNext, onEpubLoadFailure }: {
   bookId?: string;
   data: ReaderData;
   seriesContext?: ReturnType<typeof useBookSeries>;
@@ -186,6 +223,7 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
   onAdjacent?: (direction: -1 | 1) => void;
   canGoPrevious?: boolean;
   canGoNext?: boolean;
+  onEpubLoadFailure?: () => void;
 }) {
   const privateMode = data.kind === 'private';
   const returnLabel = backLabel.replace(/^Back /, 'Return ');
@@ -195,6 +233,14 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
   const [content, setContent] = useState<BookContent | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const handleEpubLoadFailure = useCallback(() => {
+    if (onEpubLoadFailure) onEpubLoadFailure();
+    else {
+      setError('Could not load the EPUB reader.');
+      setBook(null);
+      setContent(null);
+    }
+  }, [onEpubLoadFailure]);
 
   // Active navigation / reading state
   const [activeChapterId, setActiveChapterId] = useState<string>('');
@@ -681,22 +727,7 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
   }
 
   if (error || !book || !content) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.loadingOrError}>
-          <AlertCircle size={40} style={{ color: 'var(--color-danger)' }} />
-          <h2 className={styles.errorTitle}>Unable to Open Novel</h2>
-          <p className={styles.errorMessage}>{error || 'Book data could not be retrieved.'}</p>
-          <Button
-            variant="primary"
-            icon={<ArrowLeft size={16} />}
-            onClick={goBack}
-          >
-            {backLabel}
-          </Button>
-        </div>
-      </div>
-    );
+    return <ReaderOpenError message={error || 'Book data could not be retrieved.'} goBack={goBack} backLabel={backLabel} />;
   }
 
   // Determine which reader to render
@@ -906,6 +937,7 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
               fileData={content.originalFile!}
               book={book}
               archiveType={book?.sourceFormat as 'zip' | 'rar'}
+              onEpubLoadFailure={onEpubLoadFailure}
               initialSubPath={restoreLocation?.chapterId}
               initialPage={restoreLocation?.pageIndex !== undefined ? restoreLocation.pageIndex + 1 : 1}
               initialProgressFraction={restoreLocation?.overallProgress}
@@ -950,7 +982,8 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
               invertColors={readerSettings.invertColors}
             />
           ) : isEpub ? (
-            <EpubReader
+            <LazyEpubReader
+              onLoadFailure={handleEpubLoadFailure}
               ref={epubReaderRef}
               fileData={content.originalFile!}
               settings={effectiveReaderSettings}

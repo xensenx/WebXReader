@@ -21,6 +21,25 @@ interface OutlineNode {
   items?: OutlineNode[];
 }
 
+export async function verifyPdfReaderInput(bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const task = pdfjsLib.getDocument({ data: bytes, verbosity: -1, useSystemFonts: true });
+  let disposal: Promise<void> | undefined;
+  const dispose = () => disposal ??= task.destroy();
+  const abort = () => { void dispose().catch(() => {}); };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    const pdf = await task.promise;
+    signal.throwIfAborted();
+    if (!pdf.numPages) throw new Error('The PDF has no readable pages.');
+    await pdf.getPage(1);
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener('abort', abort);
+    await dispose();
+  }
+}
+
 /**
  * Extracts a thumbnail cover from the first page of the PDF.
  */

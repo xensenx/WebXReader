@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { VaultSession } from '../../core/private-storage/vault-session';
 import { VaultConflictError } from '../../core/private-storage/vault-storage';
 import { openPrivateReader, PrivateReaderOpenError } from '../../features/private-mode/private-reader-data';
@@ -23,8 +23,14 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
   const [opened, setOpened] = useState<Awaited<ReturnType<typeof openPrivateReader>>>();
   const [error, setError] = useState('');
   const [writeError, setWriteError] = useState('');
+  const disposeReader = useRef<() => void>(undefined);
   const invalidated = useRef(onInvalidated);
   useLayoutEffect(() => { invalidated.current = onInvalidated; }, [onInvalidated]);
+  const onEpubLoadFailure = useCallback(() => {
+    disposeReader.current?.();
+    setOpened(undefined);
+    setError('Could not load the EPUB reader.');
+  }, []);
 
   useLayoutEffect(() => {
     const node = root.current;
@@ -48,7 +54,17 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
       if (failure instanceof VaultConflictError) invalidated.current();
       else setError(failure instanceof PrivateReaderOpenError ? failure.message : 'Could not authenticate or read this private book.');
     });
-    return () => { lifetime.abort(); clearTransientSearchHighlight(); release?.(); };
+    const dispose = () => {
+      lifetime.abort();
+      clearTransientSearchHighlight();
+      release?.();
+      release = undefined;
+    };
+    disposeReader.current = dispose;
+    return () => {
+      dispose();
+      if (disposeReader.current === dispose) disposeReader.current = undefined;
+    };
   }, [bookId, session]);
 
   const backLabel = 'Back to Private Library';
@@ -62,7 +78,7 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
       <p role="alert">{error}</p><Button onClick={onBack}>{backLabel}</Button>
     </main> : opened ? <ReaderPrivacy.Provider value={true}>
       <ReaderSurface bookId={bookId} data={opened.data} goBack={onBack} backLabel={backLabel}
-        onAdjacent={onAdjacent} canGoPrevious={canGoPrevious} canGoNext={canGoNext} />
+        onAdjacent={onAdjacent} canGoPrevious={canGoPrevious} canGoNext={canGoNext} onEpubLoadFailure={onEpubLoadFailure} />
     </ReaderPrivacy.Provider> : loading}
   </div>;
 }

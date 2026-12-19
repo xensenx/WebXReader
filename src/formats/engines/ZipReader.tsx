@@ -70,14 +70,11 @@ import { parseDocx } from '../../core/parsing/docx-parser';
 import { parseDoc } from '../../core/parsing/doc-parser';
 import { parseMht } from '../../core/parsing/mht-parser';
 import { openRarArchiveSession } from '../../core/parsing/rar-parser';
+import { LazyEpubReader } from './LazyEpubReader';
 
 const PdfReader = lazy(async () => {
   const module = await import('./PdfReader');
   return { default: module.PdfReader };
-});
-const EpubReader = lazy(async () => {
-  const module = await import('./EpubReader');
-  return { default: module.EpubReader };
 });
 const CbzReader = lazy(async () => {
   const module = await import('./CbzReader');
@@ -121,6 +118,7 @@ export interface ArchiveReaderProps {
   zoomAnchor?: any;
   onProgressUpdate?: (chapterId: string, progressFraction: number, pageIndex: number) => void;
   onToggleControls?: () => void;
+  onEpubLoadFailure?: () => void;
 }
 
 export type ZipReaderProps = ArchiveReaderProps;
@@ -163,6 +161,7 @@ export const ArchiveReader = memo(function ArchiveReader({
   zoomAnchor,
   onProgressUpdate,
   onToggleControls,
+  onEpubLoadFailure,
 }: ArchiveReaderProps) {
   const privateReader = useReaderPrivacy();
   const effectiveType: 'zip' | 'rar' = archiveType || (book?.sourceFormat === 'rar' ? 'rar' : 'zip');
@@ -723,7 +722,13 @@ export const ArchiveReader = memo(function ArchiveReader({
               zoomAnchor={zoomAnchor}
             />
           ) : entry.kind === 'epub' && fileBuffer ? (
-            <EpubReader
+            <LazyEpubReader
+              onLoadFailure={() => {
+                if (privateReader) new Uint8Array(fileBuffer).fill(0);
+                closeSubReader();
+                if (onEpubLoadFailure) onEpubLoadFailure();
+                else setToastMessage('Could not load the EPUB reader.');
+              }}
               ref={registerSubReader}
               fileData={fileBuffer}
               settings={readerSettings}

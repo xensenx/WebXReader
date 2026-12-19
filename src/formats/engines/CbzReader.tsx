@@ -27,7 +27,6 @@ import {
 } from 'react';
 import JSZip from 'jszip';
 import { openBudgetedZip, readZipEntryLimited, ZIP_LIMITS } from '../../core/parsing/zip-budget';
-import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-raster';
 import { ActiveImageBudget } from '../../core/security/active-image-budget';
 import { COMIC_ARCHIVE_TOTAL_BYTES } from '../../core/parsing/archive-size-limits';
 import type { ParserBudget } from '../../core/security/resource-budget';
@@ -37,6 +36,7 @@ import {
   isImageFileName,
   shouldIgnoreEntry,
   detectComicFormat,
+  validateComicPage,
 } from '../../core/parsing/comic-archive';
 import {
   openComicArchiveSession,
@@ -434,11 +434,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         const blob = await pageLoaderRef.current(pageIndex);
         if (!blob || generation !== archiveGenerationRef.current) return undefined;
         if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
-        const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
-          maxBytes: ZIP_LIMITS.entryBytes,
-          maxDimension: IMAGE_LIMITS.maxDimension,
-          maxPixels: IMAGE_LIMITS.maxPixels,
-        });
+        const header = validateComicPage(new Uint8Array(await blob.arrayBuffer()));
         if (!header || generation !== archiveGenerationRef.current) return undefined;
         // Archive entries are typed by file extension. Serve validated bytes
         // under their detected raster type rather than dropping mislabeled pages.

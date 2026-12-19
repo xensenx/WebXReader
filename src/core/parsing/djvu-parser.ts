@@ -232,15 +232,7 @@ function extractCoverFromPage1(doc: WasmDocument, quiet?: boolean): string | und
   }
 }
 
-/**
- * Parses a DjVu (.djvu, .djv) document buffer.
- */
-export async function parseDjvu(
-  data: ArrayBuffer | Uint8Array,
-  options: DjvuParseOptions = {}
-): Promise<DjvuParseResult> {
-  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-
+async function openDjvuDocument(bytes: Uint8Array): Promise<WasmDocument> {
   if (bytes.length < 8) {
     throw new Error('Not a valid DjVu file: file is smaller than DjVu header signature (8 bytes).');
   }
@@ -263,13 +255,31 @@ export async function parseDjvu(
   // 2. Initialize WASM module and open document
   await ensureDjvuInitialized();
 
-  let doc: WasmDocument;
   try {
-    doc = WasmDocument.from_bytes(bytes);
+    return WasmDocument.from_bytes(bytes);
   } catch (err) {
     throw new Error(`Failed to parse DjVu file: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+}
+
+export async function verifyDjvuReaderInput(bytes: Uint8Array): Promise<void> {
+  const doc = await openDjvuDocument(bytes);
+  try {
+    if (!doc.page_count()) throw new Error('Invalid DjVu file: document contains 0 pages.');
+    withDjvuPage(doc, 0, () => undefined);
+  } finally {
+    doc.free();
+  }
+}
+
+/** Parses a DjVu (.djvu, .djv) document buffer. */
+export async function parseDjvu(
+  data: ArrayBuffer | Uint8Array,
+  options: DjvuParseOptions = {},
+): Promise<DjvuParseResult> {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const doc = await openDjvuDocument(bytes);
   try {
     const totalPages = doc.page_count();
     if (totalPages === 0) {

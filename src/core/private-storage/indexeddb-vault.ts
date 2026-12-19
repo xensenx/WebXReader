@@ -22,6 +22,7 @@ interface Transaction<T> {
 function transaction<T>(
   db: IDBDatabase, stores: StoreName[], mode: IDBTransactionMode, signal: AbortSignal | undefined,
   work: (tx: Transaction<T>) => void,
+  returnCommittedResult = false,
 ): Promise<T> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -38,7 +39,7 @@ function transaction<T>(
     const cleanup = () => signal?.removeEventListener('abort', abort);
     tx.oncomplete = () => {
       cleanup();
-      if (signal?.aborted) reject(signal.reason);
+      if (signal?.aborted && !returnCommittedResult) reject(signal.reason);
       else resolve(result);
     };
     tx.onabort = () => {
@@ -95,13 +96,14 @@ export class IndexedDbVaultStorage implements VaultStorage {
   #fenced<T>(
     expected: VaultHeader, stores: StoreName[], mode: IDBTransactionMode, signal: AbortSignal | undefined,
     work: (tx: Transaction<T>) => void,
+    returnCommittedResult = false,
   ): Promise<T> {
     return transaction(this.#db, ['control', ...stores], mode, signal, (tx) => {
       tx.read(tx.store('control').get(HEADER_KEY), (stored) => {
         if (stored === undefined || !sameVaultHeader(parseVaultHeader(stored), expected)) throw new VaultConflictError();
         work(tx);
       });
-    });
+    }, returnCommittedResult);
   }
 
   readHeader(signal?: AbortSignal): Promise<VaultHeader | undefined> {
@@ -183,7 +185,7 @@ export class IndexedDbVaultStorage implements VaultStorage {
         if (existing !== undefined) throw new Error('Private vault generation identifier already in use.');
         tx.store('staging').add(stage.documentId, stage.generationId);
       });
-    });
+    }, true);
   }
 
   writeStageChunk(expected: VaultHeader, stage: StagedDocument, offset: number, ciphertext: VaultBytes, signal: AbortSignal): Promise<void> {
@@ -216,15 +218,16 @@ export class IndexedDbVaultStorage implements VaultStorage {
           staging.delete(stage.generationId);
         });
       });
-    });
+    }, true);
   }
 
-  discardStage(stage: StagedDocument): Promise<void> {
-    return transaction(this.#db, ['documents', 'staging', 'chunks'], 'readwrite', undefined, (tx) => {
-      const staging = tx.store('staging');
-      tx.read(staging.get(stage.generationId), (owner) => {
-        if (owner !== stage.documentId) return;
-        this.#removeUnpublishedGeneration(tx, stage.generationId);
+  discardStage(vaultId: string, stage: StagedDocument): Promise<void> {
+    return transaction(this.#db, ['control', 'documents', 'staging', 'chunks'], 'readwrite', undefined, (tx) => {
+      tx.read(tx.store('control').get(HEADER_KEY), (header) => {
+        if (!header || parseVaultHeader(header).vaultId !== vaultId) return;
+        tx.read(tx.store('staging').get(stage.generationId), (owner) => {
+          if (owner === stage.documentId) this.#removeUnpublishedGeneration(tx, stage.generationId);
+        });
       });
     });
   }

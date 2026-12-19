@@ -5,6 +5,7 @@
 
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId } from '../../utils';
+import { ZIP_LIMITS } from './archive-size-limits';
 
 export interface ComicInfoBookmark {
   imageIndex: number;
@@ -313,8 +314,16 @@ export function buildTableOfContents(
 /**
  * Extracts a cover image data URL from image bytes or a Blob.
  */
-import { COVER_LIMITS, validateImageDimensionValues, validateRasterBytes } from './embedded-raster';
+import { COVER_LIMITS, IMAGE_LIMITS, validateImageDimensionValues, validateRasterBytes } from './embedded-raster';
 import { computeSafeCanvasSize, releaseCanvas } from '../../formats/engines/page-raster-budget';
+
+export function validateComicPage(bytes: Uint8Array) {
+  return validateRasterBytes(bytes, {
+    maxBytes: ZIP_LIMITS.entryBytes,
+    maxDimension: IMAGE_LIMITS.maxDimension,
+    maxPixels: IMAGE_LIMITS.maxPixels,
+  });
+}
 
 export async function extractCoverDataUrl(
   source: Blob | Uint8Array,

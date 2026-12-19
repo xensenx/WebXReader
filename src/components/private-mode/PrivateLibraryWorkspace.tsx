@@ -151,6 +151,10 @@ export function PrivateLibraryWorkspace({ session, initial, initialOrganization,
     setRefreshFailed(false);
     let completed = 0;
     let kept = 0;
+    let alreadyRemoved = 0;
+    let cancelledWithCopy = 0;
+    let placementFailed = 0;
+    let needsReview = 0;
     let failed = 0;
     const issues = new Set<string>();
     const total = task.operation === 'file' ? task.files.length : task.ids.length;
@@ -167,11 +171,28 @@ export function PrivateLibraryWorkspace({ session, initial, initialOrganization,
         try {
           if (task.operation === 'file') {
             await addToShelf(await importPrivateFile(session, task.files[index], request, report));
+            completed++;
           } else {
             const result = await transferLibraryBook(session, task.ids[index], task.operation, request, report, addToShelf);
-            if (result === 'original-kept') kept++;
+            switch (result) {
+              case 'copied':
+              case 'moved': completed++; break;
+              case 'original-kept': kept++; break;
+              case 'original-missing': alreadyRemoved++; break;
+              case 'cancelled': break;
+              case 'cancelled-with-copy': cancelledWithCopy++; break;
+              case 'shelf-placement-failed': placementFailed++; break;
+              case 'destination-needs-review': needsReview++; break;
+              case 'verification-failed':
+                failed++;
+                issues.add('Could not verify the private copy. The original was kept.');
+                break;
+              case 'staging-cleanup-pending':
+                if (!request.aborted) failed++;
+                issues.add('The original was kept. Unpublished encrypted data will be cleared at a later authorized import.');
+                break;
+            }
           }
-          completed++;
         } catch (error) {
           if (error instanceof VaultConflictError && active()) { callbacks.current.onInvalidated(); return; }
           if (!request.aborted && active()) { failed++; issues.add(privateImportMessage(error)); }
@@ -186,7 +207,17 @@ export function PrivateLibraryWorkspace({ session, initial, initialOrganization,
         work.current = null;
         setProgress(undefined);
         const verb = task.operation === 'move' ? 'moved' : task.operation === 'copy' ? 'copied' : 'imported';
-        setSummary(`${completed - kept} ${verb}${kept ? `, ${kept} copied without removing the originals` : ''}${failed ? `, ${failed} failed` : ''}.${request.aborted ? ' Import cancelled.' : ''}`);
+        const results = [`${completed} ${verb}`];
+        if (kept) results.push(`${kept} copied with the originals kept`);
+        if (alreadyRemoved) results.push(`${alreadyRemoved} copied after the originals were removed elsewhere`);
+        if (cancelledWithCopy) results.push(`${cancelledWithCopy} kept as verified private ${cancelledWithCopy === 1 ? 'copy' : 'copies'} after cancellation`);
+        if (placementFailed) results.push(`${placementFailed} copied to the Private Library outside the selected Shelf`);
+        if (needsReview) {
+          results.push(`${needsReview} private ${needsReview === 1 ? 'destination needs' : 'destinations need'} review`);
+          issues.add('A private entry was published before an integrity check failed. The original was kept. Check the entry before retrying.');
+        }
+        if (failed) results.push(`${failed} failed`);
+        setSummary(`${results.join(', ')}.${request.aborted ? ' Import cancelled.' : ''}`);
         setErrors([...issues]);
       }
     }

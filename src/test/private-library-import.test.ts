@@ -1,17 +1,19 @@
 // @vitest-environment node
 import { IDBFactory } from 'fake-indexeddb';
+import JSZip from 'jszip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TINK_SEGMENT_SIZE } from '../core/crypto/tink-streaming';
 import { openIndexedDbVault, PRIVATE_VAULT_DB_NAME, type IndexedDbVaultStorage } from '../core/private-storage/indexeddb-vault';
 import { VaultSession } from '../core/private-storage/vault-session';
 import type { StoredDocument, VaultExclusiveLock } from '../core/private-storage/vault-storage';
 import {
-  addBook, clearDatabase, getBook, getBookSettings, getProgress, listAnnotations, listBookmarks, listBooks,
-  saveAnnotation, saveBookContent, saveBookSettings, saveBookmark, saveCover, saveProgress, saveSeries,
+  addBook, clearDatabase, getBook, getBookContent, getBookSettings, getCover, getProgress, listAnnotations, listBookmarks, listBooks,
+  saveAnnotation, saveBookContent, saveBookSettings, saveBookmark, saveCover, saveProgress, saveSeries, updateBook, updateBookAndCover,
 } from '../core/storage/database';
 import { importPrivateFile, transferLibraryBook } from '../features/private-mode/private-import';
 import { bookMetadata, loadPrivateCatalog } from '../features/private-mode/private-library';
 import { openPrivateReader } from '../features/private-mode/private-reader-data';
+import { ordinaryReaderData } from '../features/reader/reader-data';
 import { getRequiredFormat } from '../formats';
 import type { Book } from '../types/book';
 import { CredentialWorker } from './private-vault-test-worker';
@@ -135,11 +137,11 @@ it('copies the saved reader state, cover and both content representations while 
 it('deletes only after the committed generation is fully verified and removes the ordinary related records', async () => {
   const saved = await seedOrdinary();
   const verify = session.withVerifiedDocument.bind(session);
-  const gate = vi.spyOn(session, 'withVerifiedDocument').mockImplementation((id, commit, signal) =>
-    verify(id, async (info, active) => {
+  const gate = vi.spyOn(session, 'withVerifiedDocument').mockImplementation((document, commit, signal) =>
+    verify(document, async (changed, active) => {
       expect(await getBook(BOOK.id)).toEqual(saved);
-      expect(await session.listDocumentIds()).toEqual([id]);
-      return commit(info, active);
+      expect(await session.listDocumentIds()).toEqual([document.documentId]);
+      return commit(changed, active);
     }, signal));
   expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('moved');
   expect(gate).toHaveBeenCalledOnce();
@@ -149,31 +151,337 @@ it('deletes only after the committed generation is fully verified and removes th
   expect(await listAnnotations(BOOK.id)).toEqual([]);
 });
 
+it('moves a TXT title edited to 2,049 characters and opens it with its saved reading data', async () => {
+  await seedOrdinary();
+  const title = 'T'.repeat(2049);
+  const chapterId = 'chapter-0';
+  await updateBook({ ...BOOK, tableOfContents: [{ ...BOOK.tableOfContents[0], id: chapterId }] });
+  await updateBookAndCover({ ...BOOK, title }, COVER);
+  await saveProgress({ ...(await getProgress(BOOK.id))!, chapterId });
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('moved');
+  expect(await getBook(BOOK.id)).toBeUndefined();
+  const [id] = await session.listDocumentIds();
+  const reader = await openPrivateReader(session, id, request());
+  try {
+    const { book, content } = await reader.data.load(id, request());
+    expect(book).toMatchObject({ title, author: BOOK.author, userTags: BOOK.userTags, coverImage: COVER });
+    expect(content?.chapters?.[0]).toMatchObject({ id: chapterId, content: expect.stringContaining('Ordinary parsed full text') });
+    expect(await reader.data.getProgress(id)).toMatchObject({ bookId: id, chapterId, overallProgress: 0.6, pageIndex: 0 });
+    expect(await reader.data.listBookmarks(id)).toEqual([expect.objectContaining({ bookId: id, label: 'Saved ordinary bookmark' })]);
+    expect(reader.data.annotations?.initial).toEqual([expect.objectContaining({ bookId: id, note: 'Ordinary annotation' })]);
+    expect(await reader.data.getBookSettings(id)).toMatchObject({ bookId: id, fontSize: 21 });
+  } finally { reader.release(); }
+});
+
+it('copies a large valid TOC and chapter tree without limiting long reader locators or labels to backup field sizes', async () => {
+  await seedOrdinary();
+  const locator = 'section-'.repeat(170);
+  const cfi = `epubcfi(/6/2[${'x'.repeat(1200)}]!/4/2/1:0)`;
+  const title = 'C'.repeat(2049);
+  const label = 'L'.repeat(2049);
+  const chapters = Array.from({ length: 5001 }, (_, order) => ({
+    id: order === 0 ? locator : `chapter-${order}`,
+    title: order === 0 ? title : `Chapter ${order}`, level: 0, order, content: '<p>Text.</p>',
+  }));
+  const tableOfContents = chapters.map(({ content: _html, ...item }) => item);
+  await updateBook({ ...BOOK, tableOfContents, totalChapters: chapters.length });
+  await saveBookContent({ bookId: BOOK.id, format: 'txt', chapters });
+  const progress = (await getProgress(BOOK.id))!;
+  await saveProgress({ ...progress, chapterId: locator, epubCfi: cfi, pageIndex: 11.25 });
+  const [bookmark] = await listBookmarks(BOOK.id);
+  await saveBookmark({ ...bookmark, chapterId: locator, epubCfi: cfi, label });
+  expect(await transferLibraryBook(session, BOOK.id, 'copy', request(), report)).toBe('copied');
+  const [id] = await session.listDocumentIds();
+  const reader = await openPrivateReader(session, id, request());
+  try {
+    const { book, content } = await reader.data.load(id, request());
+    expect(book?.tableOfContents).toEqual(tableOfContents);
+    expect(content?.chapters).toHaveLength(5001);
+    expect(content?.chapters?.[0]).toMatchObject({ title, id: locator });
+    expect(await reader.data.getProgress(id)).toMatchObject({ bookId: id, chapterId: locator, epubCfi: cfi, pageIndex: 11.25 });
+    expect(await reader.data.listBookmarks(id)).toEqual([{ ...bookmark, bookId: id, chapterId: locator, epubCfi: cfi, label }]);
+    expect(await getBook(BOOK.id)).toBeDefined();
+  } finally { reader.release(); }
+});
+
+it.each(['copy', 'move'] as const)('retains the ordinary source when %s reaches a format that requires missing original bytes', async (operation) => {
+  const book = { ...BOOK, sourceFormat: 'pdf' as const, originalFilename: 'unavailable.pdf' };
+  await addBook(book);
+  await saveBookContent({ bookId: book.id, format: 'pdf', rawText: 'A legacy raw text record' });
+  expect(await transferLibraryBook(session, book.id, operation, request(), report)).toBe('verification-failed');
+  expect(await session.listDocumentIds()).toEqual([]);
+  expect(await raw('staging', (store) => store.count())).toBe(0);
+  expect(await raw('chunks', (store) => store.count())).toBe(0);
+  expect(await getBook(book.id)).toEqual(book);
+  expect(await getBookContent(book.id)).toMatchObject({ rawText: 'A legacy raw text record' });
+});
+
+it('keeps the source when original image bytes fail the destination format validation', async () => {
+  const book = { ...BOOK, sourceFormat: 'png' as const, originalFilename: 'damaged.png' };
+  const originalFile = new TextEncoder().encode('This is not a PNG').buffer;
+  await addBook(book);
+  await saveBookContent({ bookId: book.id, format: 'png', originalFile });
+  expect(await transferLibraryBook(session, book.id, 'move', request(), report)).toBe('verification-failed');
+  expect(await loadPrivateCatalog(session, request())).toEqual({ books: [], unavailable: 0 });
+  expect(await getBook(book.id)).toEqual(book);
+  expect((await getBookContent(book.id))?.originalFile).toEqual(originalFile);
+});
+
+it.each([true, false])('validates bounded comic page bytes before publishing a Copy (readable: %s)', async (readable) => {
+  const book = { ...BOOK, sourceFormat: 'cbz' as const, originalFilename: 'comic.cbz' };
+  const archive = new JSZip();
+  archive.file('page-1.png', readable ? Buffer.from(COVER.split(',')[1], 'base64') : 'Unreadable page bytes');
+  const originalFile = await archive.generateAsync({ type: 'arraybuffer' });
+  await addBook(book);
+  await saveBookContent({ bookId: book.id, format: 'cbz', originalFile });
+  expect(await transferLibraryBook(session, book.id, 'copy', request(), report)).toBe(readable ? 'copied' : 'verification-failed');
+  expect(await getBook(book.id)).toEqual(book);
+  const ids = await session.listDocumentIds();
+  expect(ids).toHaveLength(readable ? 1 : 0);
+  if (readable) {
+    const reader = await openPrivateReader(session, ids[0], request());
+    try {
+      expect((await reader.data.load(ids[0], request())).content?.originalFile).toEqual(originalFile);
+    } finally { reader.release(); }
+  }
+});
+
+it('rejects destructive transfer when a saved locator cannot pass the private reader safety boundary', async () => {
+  const saved = await seedOrdinary();
+  const [bookmark] = await listBookmarks(BOOK.id);
+  await saveBookmark({ ...bookmark, epubCfi: 'epubcfi(<invalid>)' });
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('verification-failed');
+  expect(await session.listDocumentIds()).toEqual([]);
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  expect(await listBookmarks(BOOK.id)).toEqual([{ ...bookmark, epubCfi: 'epubcfi(<invalid>)' }]);
+});
+
+it('keeps the source when the private publication transaction fails', async () => {
+  const saved = await seedOrdinary();
+  vi.spyOn(storage, 'publishStage').mockRejectedValueOnce(new DOMException('Could not commit', 'QuotaExceededError'));
+  await expect(transferLibraryBook(session, BOOK.id, 'move', request(), report)).rejects.toMatchObject({ name: 'QuotaExceededError' });
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  expect(await getBookContent(BOOK.id)).toBeDefined();
+  expect(await session.listDocumentIds()).toEqual([]);
+});
+
+it('keeps a failed generation out of the catalog and discards only its unpublished chunks', async () => {
+  const saved = await seedOrdinary();
+  const existing = await importPrivateFile(session, new File(['Existing private book'], 'existing.txt'), request(), report);
+  const existingChunkCount = await raw('chunks', (store) => store.count());
+  const create = session.createVerifiedDocument.bind(session);
+  vi.spyOn(session, 'createVerifiedDocument').mockImplementation((source, metadata, verify, signal) =>
+    create(source, metadata, async (readback) => {
+      expect(await session.listDocumentIds()).toEqual([existing]);
+      await session.updateReaderState(existing, () => ({ libraryBook: { title: 'Other-tab edit' } }));
+      const [stageId] = await raw('staging', (store) => store.getAllKeys());
+      const chunkKey = [stageId, 0];
+      const chunk = await raw('chunks', (store) => store.get(chunkKey));
+      chunk[0] ^= 1;
+      await raw('chunks', (store) => store.put(chunk, chunkKey));
+      await verify(readback);
+    }, signal));
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('verification-failed');
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  expect(await raw('staging', (store) => store.count())).toBe(0);
+  expect(await raw('chunks', (store) => store.count())).toBe(existingChunkCount);
+  expect((await loadPrivateCatalog(session, request())).books).toMatchObject([{ id: existing, title: 'Other-tab edit' }]);
+});
+
+it('reports pending cleanup if an exact-stage discard fails and recovers only unpublished data on the next import', async () => {
+  const saved = await seedOrdinary();
+  const existing = await importPrivateFile(session, new File(['Existing private book'], 'existing.txt'), request(), report);
+  const [bookmark] = await listBookmarks(BOOK.id);
+  await saveBookmark({ ...bookmark, epubCfi: 'epubcfi(<invalid>)' });
+  vi.spyOn(storage, 'discardStage').mockRejectedValueOnce(new Error('Storage connection closed.'));
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('staging-cleanup-pending');
+  expect(await session.listDocumentIds()).toEqual([existing]);
+  expect(await raw('staging', (store) => store.count())).toBe(1);
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  const imported = await importPrivateFile(session, new File(['Next private book'], 'next.txt'), request(), report);
+  expect(await raw('staging', (store) => store.count())).toBe(0);
+  expect(await session.listDocumentIds()).toEqual([existing, imported].sort());
+  expect((await fullBody(existing)).toString()).toBe('Existing private book');
+});
+
+it.each(['cancel', 'lock'])('does not publish a destination when %s interrupts the staged reader verification', async (operation) => {
+  const saved = await seedOrdinary();
+  const controller = new AbortController();
+  const create = session.createVerifiedDocument.bind(session);
+  vi.spyOn(session, 'createVerifiedDocument').mockImplementation((source, metadata, verify, signal) =>
+    create(source, metadata, async (readback) => {
+      expect(await raw('staging', (store) => store.count())).toBe(1);
+      expect(await raw('documents', (store) => store.count())).toBe(0);
+      if (operation === 'lock') session.lock();
+      else controller.abort();
+      await verify(readback);
+    }, signal));
+  expect(await transferLibraryBook(session, BOOK.id, 'move', controller.signal, report)).toBe('cancelled');
+  expect(await raw('staging', (store) => store.count())).toBe(0);
+  expect(await raw('documents', (store) => store.count())).toBe(0);
+  expect(await getBook(BOOK.id)).toEqual(saved);
+});
+
+it('retains a verified destination when cancellation races the committed publication receipt', async () => {
+  const saved = await seedOrdinary();
+  const controller = new AbortController();
+  const publish = storage.publishStage.bind(storage);
+  vi.spyOn(storage, 'publishStage').mockImplementation(async (...args) => {
+    await publish(...args);
+    controller.abort();
+  });
+  expect(await transferLibraryBook(session, BOOK.id, 'move', controller.signal, report)).toBe('cancelled-with-copy');
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  const [id] = await session.listDocumentIds();
+  const reader = await openPrivateReader(session, id, request());
+  reader.release();
+});
+
+it('retains both books if another reader edits the verified destination before source deletion', async () => {
+  const saved = await seedOrdinary();
+  const result = await transferLibraryBook(session, BOOK.id, 'move', request(), report, (id) =>
+    session.updateReaderState(id, () => ({ libraryBook: { title: 'Edited private copy' } })));
+  expect(result).toBe('original-kept');
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  expect((await loadPrivateCatalog(session, request())).books).toMatchObject([{ title: 'Edited private copy' }]);
+});
+
+it('keeps a verified copy available if its requested shelf placement fails', async () => {
+  const saved = await seedOrdinary();
+  const result = await transferLibraryBook(session, BOOK.id, 'move', request(), report, async () => {
+    throw new Error('Private shelf removed concurrently.');
+  });
+  expect(result).toBe('shelf-placement-failed');
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  const [id] = await session.listDocumentIds();
+  const reader = await openPrivateReader(session, id, request());
+  reader.release();
+});
+
+it('retains the source when another authenticated tab changes the vault credentials after publication', async () => {
+  const saved = await seedOrdinary();
+  const credential = { kind: 'password', password } as const;
+  const other = await VaultSession.unlock(storage, credential, { exclusiveLock });
+  try {
+    await expect(transferLibraryBook(session, BOOK.id, 'move', request(), report, async () => {
+      await other.replaceCredential(other.credentialRevision, credential, { kind: 'password', password: 'replacement test password' });
+    })).rejects.toMatchObject({ name: 'VaultConflictError' });
+    expect(await getBook(BOOK.id)).toEqual(saved);
+    const [id] = await other.listDocumentIds();
+    const reader = await openPrivateReader(other, id, request());
+    reader.release();
+  } finally { other.lock(); }
+}, 15000);
+
+it('preserves the source when the vault locks immediately after private publication', async () => {
+  const saved = await seedOrdinary();
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report, async () => {
+    session.lock();
+  })).toBe('cancelled-with-copy');
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  const fresh = await VaultSession.unlock(storage, { kind: 'password', password }, { exclusiveLock });
+  try {
+    const [id] = await fresh.listDocumentIds();
+    const reader = await openPrivateReader(fresh, id, request());
+    reader.release();
+  } finally { fresh.lock(); }
+});
+
+it('keeps the ordinary source when committed reader-state ciphertext fails authentication', async () => {
+  const saved = await seedOrdinary();
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report, async (id) => {
+    await session.updateReaderState(id, () => ({ libraryBook: { lastOpenedAt: 10 } }));
+    const [key] = await raw('readerState', (store) => store.getAllKeys());
+    const ciphertext = await raw('readerState', (store) => store.get(key));
+    ciphertext[ciphertext.length - 1] ^= 1;
+    await raw('readerState', (store) => store.put(ciphertext, key));
+  })).toBe('destination-needs-review');
+  expect(await session.listDocumentIds()).toHaveLength(1);
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  expect(await listBookmarks(BOOK.id)).toHaveLength(1);
+});
+
+it('does not recreate ordinary records when a stale reader and other writers persist after a completed Move', async () => {
+  await seedOrdinary();
+  const { book, content } = await ordinaryReaderData.load(BOOK.id, request());
+  const progress = (await getProgress(BOOK.id))!;
+  const [bookmark] = await listBookmarks(BOOK.id);
+  const [annotation] = await listAnnotations(BOOK.id);
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('moved');
+  await Promise.all([
+    updateBook({ ...book!, title: 'Late title' }),
+    saveBookContent({ ...content!, rawText: 'Late content' }),
+    saveCover(BOOK.id, COVER),
+    ordinaryReaderData.saveBookmark({ ...bookmark, label: 'Late bookmark' }),
+    saveAnnotation({ ...annotation, note: 'Late note' }),
+    ordinaryReaderData.saveBookSettings({ bookId: BOOK.id, updatedAt: 40, lineHeight: 1.9 }),
+    ordinaryReaderData.saveProgress({ ...progress, lastUpdatedAt: 41 }),
+  ]);
+  expect(await getBook(BOOK.id)).toBeUndefined();
+  expect(await getBookContent(BOOK.id)).toBeUndefined();
+  expect(await getCover(BOOK.id)).toBeUndefined();
+  expect(await getBookSettings(BOOK.id)).toBeUndefined();
+  expect(await getProgress(BOOK.id)).toBeUndefined();
+  expect(await listBookmarks(BOOK.id)).toEqual([]);
+  expect(await listAnnotations(BOOK.id)).toEqual([]);
+});
+
 it('keeps the ordinary original if committed ciphertext fails authentication', async () => {
   const saved = await seedOrdinary();
   const verify = session.withVerifiedDocument.bind(session);
-  vi.spyOn(session, 'withVerifiedDocument').mockImplementation(async (id, commit, signal) => {
+  vi.spyOn(session, 'withVerifiedDocument').mockImplementation(async (document, commit, signal) => {
     const [key] = await raw('chunks', (store) => store.getAllKeys());
     const chunk = await raw('chunks', (store) => store.get(key));
     chunk[0] ^= 1;
     await raw('chunks', (store) => store.put(chunk, key));
-    return verify(id, commit, signal);
+    return verify(document, commit, signal);
   });
-  await expect(transferLibraryBook(session, BOOK.id, 'move', request(), report)).rejects.toThrow('Could not verify');
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('destination-needs-review');
+  expect(await session.listDocumentIds()).toHaveLength(1);
   expect(await getBook(BOOK.id)).toEqual(saved);
   expect(await listAnnotations(BOOK.id)).toHaveLength(1);
+});
+
+it('reports a replaced destination as requiring review without deleting it or another private book', async () => {
+  const saved = await seedOrdinary();
+  const existing = await importPrivateFile(session, new File(['Existing private book'], 'existing.txt'), request(), report);
+  let replacedId = '';
+  let replacement: StoredDocument | undefined;
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report, async (id) => {
+    replacedId = id;
+    const published = await raw('documents', (store) => store.get(id)) as StoredDocument;
+    replacement = { ...published, generationId: 'b'.repeat(32) };
+    await raw('documents', (store) => store.put(replacement, id));
+  })).toBe('destination-needs-review');
+  expect(await getBook(BOOK.id)).toEqual(saved);
+  expect(await raw('documents', (store) => store.get(replacedId))).toEqual(replacement);
+  expect((await fullBody(existing)).toString()).toBe('Existing private book');
 });
 
 it('keeps an original whose associated records changed during verification', async () => {
   await seedOrdinary();
   const verify = session.withVerifiedDocument.bind(session);
-  vi.spyOn(session, 'withVerifiedDocument').mockImplementation(async (id, commit, signal) => {
+  vi.spyOn(session, 'withVerifiedDocument').mockImplementation(async (document, commit, signal) => {
     await saveBookSettings({ bookId: BOOK.id, fontSize: 27, updatedAt: 12 });
-    return verify(id, commit, signal);
+    return verify(document, commit, signal);
   });
   expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('original-kept');
   expect(await getBookSettings(BOOK.id)).toMatchObject({ fontSize: 27 });
   expect(await session.listDocumentIds()).toHaveLength(1);
+});
+
+it('reports that a competing Move removed the original without counting this transfer as a Move', async () => {
+  await seedOrdinary();
+  expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report, async () => {
+    expect(await transferLibraryBook(session, BOOK.id, 'move', request(), report)).toBe('moved');
+  })).toBe('original-missing');
+  expect(await getBook(BOOK.id)).toBeUndefined();
+  const ids = await session.listDocumentIds();
+  expect(ids).toHaveLength(2);
+  for (const id of ids) {
+    const reader = await openPrivateReader(session, id, request());
+    reader.release();
+  }
 });
 
 it('verifies and moves an older Blob-backed original without materializing it as an ordinary ArrayBuffer', async () => {
@@ -227,12 +535,12 @@ it('keeps the original if cancellation arrives after private publication but bef
   const saved = await seedOrdinary();
   const controller = new AbortController();
   const verify = session.withVerifiedDocument.bind(session);
-  vi.spyOn(session, 'withVerifiedDocument').mockImplementation((id, commit, signal) =>
-    verify(id, (info, active) => {
+  vi.spyOn(session, 'withVerifiedDocument').mockImplementation((document, commit, signal) =>
+    verify(document, (changed, active) => {
       controller.abort();
-      return commit(info, active);
+      return commit(changed, active);
     }, signal));
-  await expect(transferLibraryBook(session, BOOK.id, 'move', controller.signal, report)).rejects.toThrow();
+  expect(await transferLibraryBook(session, BOOK.id, 'move', controller.signal, report)).toBe('cancelled-with-copy');
   expect(await getBook(BOOK.id)).toEqual(saved);
   expect(await session.listDocumentIds()).toHaveLength(1);
 });

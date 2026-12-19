@@ -1,14 +1,19 @@
 import { blobByteSource, type ByteSource } from '../../core/crypto/tink-streaming';
-import type { PrivateMetadata } from '../../core/private-storage/document-manifest';
-import type { VaultSession } from '../../core/private-storage/vault-session';
+import { UnpublishedStageCleanupError, type VaultSession } from '../../core/private-storage/vault-session';
 import { VaultConflictError } from '../../core/private-storage/vault-storage';
 import { deleteVerifiedLibraryOriginal, getLibraryTransferSnapshot, getSettings } from '../../core/storage/database';
 import { BROWSER_QUOTA_ERROR, isStorageQuotaError } from '../../core/storage/storage-limits';
 import { isBookFormat } from '../../core/storage/record-validation';
 import { configuredFileLimitError, titleFromFilename, validateImportFile } from '../import/import-file-validation';
-import { bookMetadata, catalogCover, toPrivateLibraryBook, transferByteSource } from './private-library';
+import { bookMetadata, catalogCover, transferByteSource } from './private-library';
+import { verifyPrivateReaderTransfer } from './private-reader-data';
 
 type ReportProgress = (phase: 'preparing' | 'encrypting' | 'verifying', fraction?: number) => void;
+type TransferOperation = 'copy' | 'move';
+type TransferPhase = 'preparing' | 'verifying' | 'publishing' | 'shelf' | 'readback' | 'removing';
+export type LibraryTransferResult = 'copied' | 'moved' | 'original-kept' | 'original-missing'
+  | 'verification-failed' | 'cancelled' | 'cancelled-with-copy' | 'staging-cleanup-pending'
+  | 'destination-needs-review' | 'shelf-placement-failed';
 
 export class PrivateImportError extends Error {}
 
@@ -18,10 +23,9 @@ export function privateImportMessage(error: unknown): string {
   return 'Could not save this book in Private Mode.';
 }
 
-async function publishBook(session: VaultSession, source: ByteSource, metadata: PrivateMetadata,
-  signal: AbortSignal, report: ReportProgress) {
+function reportSource(source: ByteSource, report: ReportProgress): ByteSource {
   report('encrypting', 0);
-  const id = await session.createDocument({
+  return {
     size: source.size,
     async read(offset, length, readSignal) {
       const bytes = await source.read(offset, length, readSignal);
@@ -34,8 +38,7 @@ async function publishBook(session: VaultSession, source: ByteSource, metadata: 
       else report('encrypting', fraction);
       return bytes;
     },
-  }, metadata, signal);
-  return id;
+  };
 }
 
 export async function importPrivateFile(session: VaultSession, file: File, request: AbortSignal, report: ReportProgress) {
@@ -69,14 +72,10 @@ export async function importPrivateFile(session: VaultSession, file: File, reque
       readingStatus: 'unread', lastOpenedAt: null, totalChapters: parsed.tableOfContents.length || 1,
     }, file.size, 'file');
   })();
-  return publishBook(session, blobByteSource(file), metadata, signal, report);
+  return session.createDocument(reportSource(blobByteSource(file), report), metadata, signal);
 }
 
-export async function transferLibraryBook(session: VaultSession, bookId: string, operation: 'copy' | 'move',
-  request: AbortSignal, report: ReportProgress, onCommitted?: (id: string) => Promise<void>): Promise<'copied' | 'moved' | 'original-kept'> {
-  const signal = AbortSignal.any([session.signal, request]);
-  await session.checkAccess(signal);
-  report('preparing');
+async function prepareLibraryTransfer(bookId: string, operation: TransferOperation, signal: AbortSignal) {
   const snapshot = await getLibraryTransferSnapshot(bookId, operation === 'move', signal);
   signal.throwIfAborted();
   const { book, content } = snapshot;
@@ -102,27 +101,50 @@ export async function transferLibraryBook(session: VaultSession, bookId: string,
     bookSettings: snapshot.bookSettings,
   })], { type: 'application/json' });
   const metadata = bookMetadata(catalog, originalBytes, 'library-record', snapshot.progress?.overallProgress);
-  const source = transferByteSource(originalFile, sidecar);
-  const id = await publishBook(session, source, metadata, signal, report);
-  await onCommitted?.(id);
-  if (operation === 'copy') return 'copied';
+  return { snapshot, metadata, source: transferByteSource(originalFile, sidecar) };
+}
 
-  // Move authenticates the committed representation again before opening any ordinary write transaction.
-  let verified = false;
+export async function transferLibraryBook(session: VaultSession, bookId: string, operation: TransferOperation,
+  request: AbortSignal, report: ReportProgress, addToShelf?: (id: string) => Promise<void>): Promise<LibraryTransferResult> {
+  const signal = AbortSignal.any([session.signal, request]);
+  const transfer: { phase: TransferPhase } = { phase: 'preparing' };
+  let published = false;
   try {
-    return await session.withVerifiedDocument(id, async (info, deleteSignal) => {
-      if (info.size !== source.size || JSON.stringify(info.metadata) !== JSON.stringify(metadata)) {
-        throw new Error('The committed metadata does not match.');
-      }
-      toPrivateLibraryBook(info);
-      verified = true;
-      return await deleteVerifiedLibraryOriginal(snapshot, deleteSignal) ? 'moved' : 'original-kept';
+    await session.checkAccess(signal);
+    report('preparing');
+    const { snapshot, metadata, source } = await prepareLibraryTransfer(bookId, operation, signal);
+    const document = await session.createVerifiedDocument(reportSource(source, report), metadata, async (readback) => {
+      transfer.phase = 'verifying';
+      await verifyPrivateReaderTransfer(readback);
+      transfer.phase = 'publishing';
+    }, signal);
+    published = true;
+    signal.throwIfAborted();
+    transfer.phase = 'shelf';
+    await addToShelf?.(document.documentId);
+
+    transfer.phase = 'readback';
+    return await session.withVerifiedDocument(document, async (readerStateChanged, deleteSignal) => {
+      if (operation === 'copy') return 'copied';
+      if (readerStateChanged) return 'original-kept';
+      transfer.phase = 'removing';
+      const deletion = await deleteVerifiedLibraryOriginal(snapshot, deleteSignal);
+      if (deletion === 'deleted') return 'moved';
+      return deletion === 'missing' ? 'original-missing' : 'original-kept';
     }, signal);
   } catch (error) {
-    signal.throwIfAborted();
+    if (error instanceof UnpublishedStageCleanupError) {
+      if (error.cause instanceof VaultConflictError) throw error.cause;
+      return 'staging-cleanup-pending';
+    }
+    if (signal.aborted) return published ? 'cancelled-with-copy' : 'cancelled';
     if (error instanceof VaultConflictError) throw error;
-    throw new PrivateImportError(verified
-      ? 'Could not remove the ordinary original. The verified private copy was kept.'
-      : 'Could not verify the private copy. The original was kept.');
+    switch (transfer.phase) {
+      case 'verifying': return 'verification-failed';
+      case 'shelf': return 'shelf-placement-failed';
+      case 'readback': return 'destination-needs-review';
+      case 'removing': return 'original-kept';
+      default: throw error;
+    }
   }
 }

@@ -42,7 +42,7 @@ export interface VaultStorage {
   readChunk(expected: VaultHeader, generationId: string, offset: number, signal: AbortSignal): Promise<VaultBytes | undefined>;
   publishStage(expected: VaultHeader, stage: StagedDocument, manifest: VaultBytes, chunkCount: number, signal: AbortSignal): Promise<void>;
   // Hold the writer lock during cleanup; discardStage may run after the session has been revoked.
-  discardStage(stage: StagedDocument): Promise<void>;
+  discardStage(vaultId: string, stage: StagedDocument): Promise<void>;
   cleanStages(expected: VaultHeader, signal: AbortSignal): Promise<number>;
   listDocumentIds(expected: VaultHeader, signal: AbortSignal): Promise<string[]>;
   readDocument(expected: VaultHeader, documentId: string, signal: AbortSignal): Promise<StoredDocument | undefined>;
