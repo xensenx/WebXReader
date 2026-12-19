@@ -5,6 +5,7 @@ import { ReaderSettings } from '../components/reader/ReaderSettings';
 import { useReaderSettings } from '../hooks/useReaderSettings';
 import type { EffectiveReaderSettings } from '../hooks/useReaderSettings';
 import {
+  addBook,
   clearDatabase,
   clearSettings,
   getSettings,
@@ -286,6 +287,12 @@ describe('Reader Settings Enhancements', () => {
     beforeEach(async () => {
       await clearDatabase();
       await clearSettings();
+      await addBook({
+        id: bookId, title: 'Reader settings test book', author: '', description: '', language: '',
+        publisher: '', publicationDate: '', identifiers: {}, sourceFormat: 'txt', originalFilename: 'settings.txt',
+        fileSize: 0, contentHash: bookId, importedAt: 1, updatedAt: 1, userTags: [], userRating: null,
+        favorite: false, archived: false, readingStatus: 'unread', lastOpenedAt: null, tableOfContents: [], totalChapters: 0,
+      });
     });
 
     afterEach(async () => {

@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * Universal Comic Reader (CBZ, CBR, CB7) for WebXReader.
  *
@@ -26,7 +27,6 @@ import {
 } from 'react';
 import JSZip from 'jszip';
 import { openBudgetedZip, readZipEntryLimited, ZIP_LIMITS } from '../../core/parsing/zip-budget';
-import { IMAGE_LIMITS, validateRasterBytes } from '../../core/parsing/embedded-raster';
 import { ActiveImageBudget } from '../../core/security/active-image-budget';
 import { COMIC_ARCHIVE_TOTAL_BYTES } from '../../core/parsing/archive-size-limits';
 import type { ParserBudget } from '../../core/security/resource-budget';
@@ -36,6 +36,7 @@ import {
   isImageFileName,
   shouldIgnoreEntry,
   detectComicFormat,
+  validateComicPage,
 } from '../../core/parsing/comic-archive';
 import {
   openComicArchiveSession,
@@ -77,6 +78,7 @@ export interface CbzReaderProps {
   readingDirection?: ComicReadingDirection;
   fitMode?: ComicFitMode;
   pageGap?: number;
+  onPageCount?: (count: number) => void;
   onProgressUpdate: (chapterId: string, progressFraction: number, pageIndex: number) => void;
   onToggleControls?: () => void;
   readerZoom?: number;
@@ -308,6 +310,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
     readingDirection = 'ltr',
     fitMode = 'contain',
     pageGap = 16,
+    onPageCount,
     onProgressUpdate,
     onToggleControls,
     readerZoom = 1,
@@ -319,6 +322,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
   },
   ref
 ) {
+  const privateReader = useReaderPrivacy();
   const isContinuous = readingMode === 'scroll';
   const isHorizontal = readingMode === 'horizontal';
   const isSpreadMode = readingMode === 'vertical';
@@ -327,6 +331,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [totalPages, setTotalPages] = useState<number>(0);
+  useEffect(() => { if (totalPages > 0) onPageCount?.(totalPages); }, [totalPages, onPageCount]);
   const [currentPage, setCurrentPage] = useState(Math.max(1, initialPage));
   const [commonAspectRatio, setCommonAspectRatio] = useState<number>(0.68);
   const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
@@ -429,11 +434,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         const blob = await pageLoaderRef.current(pageIndex);
         if (!blob || generation !== archiveGenerationRef.current) return undefined;
         if (blob.size > ZIP_LIMITS.entryBytes) return undefined;
-        const header = validateRasterBytes(new Uint8Array(await blob.arrayBuffer()), {
-          maxBytes: ZIP_LIMITS.entryBytes,
-          maxDimension: IMAGE_LIMITS.maxDimension,
-          maxPixels: IMAGE_LIMITS.maxPixels,
-        });
+        const header = validateComicPage(new Uint8Array(await blob.arrayBuffer()));
         if (!header || generation !== archiveGenerationRef.current) return undefined;
         // Archive entries are typed by file extension. Serve validated bytes
         // under their detected raster type rather than dropping mislabeled pages.
@@ -455,7 +456,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         return url;
       } catch (err) {
         if (!blobUrlsRef.current.has(pageIndex)) decodedImagesRef.current.release(pageIndex);
-        console.error(`Failed to load comic page ${pageIndex + 1}:`, err);
+        if (!privateReader) console.error(`Failed to load comic page ${pageIndex + 1}:`, err);
         return undefined;
       } finally {
         pendingPagesRef.current.delete(pageIndex);
@@ -463,7 +464,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
       pendingPagesRef.current.set(pageIndex, load);
       return load;
     },
-    [totalPages]
+    [privateReader, totalPages]
   );
 
   // Parse archive and extract sorted image entries (ZIP, RAR, or 7z)
@@ -498,7 +499,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
 
         const budgetOptions = budgetOptionsRef.current;
         if (formatType === 'cbr' || formatType === 'cb7') {
-          const session = await openComicArchiveSession(fileData, formatType, budgetOptions);
+          const session = await openComicArchiveSession(fileData, formatType, budgetOptions, privateReader);
           if (!active) {
             session.close();
             return;
@@ -552,7 +553,7 @@ export const CbzReader = forwardRef<CbzReaderHandle, CbzReaderProps>(function Cb
         sessionRef.current = null;
       }
     };
-  }, [fileData, format]);
+  }, [fileData, format, privateReader]);
 
   useEffect(() => {
     for (const [index, url] of blobUrlsRef.current) {

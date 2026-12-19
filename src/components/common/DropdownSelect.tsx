@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import styles from './DropdownSelect.module.css';
+import { OverlayThemeContext } from './overlay-theme';
 
 export interface DropdownSelectOption {
   value: string;
@@ -14,6 +15,7 @@ interface DropdownSelectProps {
   onChange: (value: string) => void;
   ariaLabel: string;
   className?: string;
+  disabled?: boolean;
 }
 
 interface MenuPosition {
@@ -34,8 +36,11 @@ export function DropdownSelect({
   onChange,
   ariaLabel,
   className,
+  disabled = false,
 }: DropdownSelectProps) {
+  const overlayTheme = useContext(OverlayThemeContext);
   const [isOpen, setIsOpen] = useState(false);
+  if (disabled && isOpen) setIsOpen(false);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -162,7 +167,7 @@ export function DropdownSelect({
         <div
           ref={menuRef}
           id={menuId}
-          className={`${styles.menu} ${isOpen ? styles.menuOpen : ''} ${menuPosition.opensUp ? styles.menuOpensUp : ''}`}
+          className={`${styles.menu} ${isOpen ? styles.menuOpen : ''} ${menuPosition.opensUp ? styles.menuOpensUp : ''} ${overlayTheme ?? ''}`}
           style={{
             left: menuPosition.left,
             width: menuPosition.width,
@@ -182,6 +187,7 @@ export function DropdownSelect({
               type="button"
               role="option"
               aria-selected={value === option.value}
+              disabled={disabled}
               tabIndex={-1}
               onKeyDown={(event) => handleOptionKeyDown(event, index)}
               onClick={() => {
@@ -206,6 +212,7 @@ export function DropdownSelect({
           ref={triggerRef}
           className={styles.trigger}
           type="button"
+          disabled={disabled}
           aria-label={ariaLabel}
           aria-haspopup="listbox"
           aria-expanded={isOpen}

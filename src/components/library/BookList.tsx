@@ -36,13 +36,14 @@ export const BookList = memo(function BookList({
   onPointerDown,
   shouldSuppressClick,
 }: BookItemProps) {
+  const interactive = Boolean(selectionMode || onOpen);
   const handleRowClick = () => {
     if (selectionDisabled || shouldSuppressClick?.()) return;
     if (selectionMode) {
       onToggleSelection?.(book.id);
       return;
     }
-    onOpen(book.id);
+    onOpen?.(book.id);
   };
 
   const getStatusClass = () => {
@@ -77,12 +78,13 @@ export const BookList = memo(function BookList({
       data-grouping-candidate={isGroupingPending ? 'true' : undefined}
       data-grouping-target={isGroupingTarget ? 'true' : undefined}
       onPointerDown={onPointerDown && ((event) => onPointerDown(event, reorderId ?? book.id))}
-      onClick={handleRowClick}
-      role={selectionMode ? 'checkbox' : 'button'}
-      tabIndex={0}
+      onClick={interactive ? handleRowClick : undefined}
+      role={selectionMode ? 'checkbox' : interactive ? 'button' : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      data-static={!interactive || undefined}
       aria-keyshortcuts={actions ? "Shift+F10 ContextMenu" : undefined}
       onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
+        if (!interactive || e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           handleRowClick();

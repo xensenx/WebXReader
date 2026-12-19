@@ -16,7 +16,7 @@
   padding-inline: max(var(--space-3), env(safe-area-inset-left)) max(var(--space-3), env(safe-area-inset-right));
   align-items: center;
   gap: var(--space-3);
-  background: var(--shell-bg);
+  background: var(--shell-sidebar-bg, var(--shell-bg));
   border-bottom: 1px solid var(--shell-divider);
 }
 
@@ -182,7 +182,7 @@
     margin-inline-start: calc(-1 * var(--space-1));
   }
 
-  .actions .toggle {
+  .actions > .toggle {
     margin-inline-end: calc(-1 * var(--space-1));
   }
 
@@ -195,4 +195,9 @@
   .brandLogo { width: 25px; height: 18px; }
   .brandName { font-size: 19px; }
   .betaBadge { min-height: 24px; }
+  .header[data-private-lock] .brandName { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (width < 380px) {
+  .header[data-private-lock] .actions { gap: var(--space-1); }
 }

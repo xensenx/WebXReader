@@ -248,6 +248,8 @@ export function SearchInput({
         id={inputId}
         ref={assignInputRef}
         type="text"
+        autoComplete={privateMode ? "off" : undefined}
+        spellCheck={privateMode ? false : undefined}
         className={styles.input}
         value={localValue}
         onChange={handleChange}

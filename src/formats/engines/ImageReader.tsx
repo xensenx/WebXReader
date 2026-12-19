@@ -21,7 +21,6 @@ import {
   forwardRef,
   memo,
 } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -30,9 +29,8 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import type { Book, ComicFitMode } from '../../types/book';
-import { listBooks } from '../../core/storage/database';
 import { naturalCompare } from '../../core/parsing/comic-archive';
-import { IMAGE_LIMITS, validateImageDimensionValues, validateRasterBytes } from '../../core/parsing/embedded-raster';
+import { IMAGE_LIMITS, validateImageDimensionValues, validateReaderImage } from '../../core/parsing/embedded-raster';
 import styles from './ImageReader.module.css';
 
 export interface ImageZoomAnchor {
@@ -56,6 +54,8 @@ export interface ImageReaderProps {
   fileData: ArrayBuffer;
   format?: 'png' | 'jpeg' | string;
   book?: Book;
+  listSiblings?: () => Promise<Book[]>;
+  openSibling?: (id: string) => void;
   fitMode?: ComicFitMode;
   readerZoom?: number;
   zoomAnchor?: ImageZoomAnchor;
@@ -119,6 +119,8 @@ export const ImageReader = memo(
       fileData,
       format = 'jpeg',
       book,
+      listSiblings,
+      openSibling,
       fitMode = 'contain',
       readerZoom = 1,
       zoomAnchor,
@@ -127,8 +129,6 @@ export const ImageReader = memo(
     },
     ref
   ) {
-    const navigate = useNavigate();
-
     const [objectUrl, setObjectUrl] = useState<string | null>(null);
     const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
     const [loading, setLoading] = useState(true);
@@ -173,14 +173,7 @@ export const ImageReader = memo(
       setError(null);
       setNaturalSize(null);
 
-      const header = validateRasterBytes(
-        new Uint8Array(fileData),
-        {
-          maxBytes: Math.max(fileData.byteLength, 65536),
-          maxDimension: IMAGE_LIMITS.maxDimension,
-          maxPixels: IMAGE_LIMITS.maxPixels,
-        },
-      );
+      const header = validateReaderImage(new Uint8Array(fileData));
       if (!header) {
         setObjectUrl(null);
         setError('Image is corrupted, unsupported, or exceeds safe dimension limits.');
@@ -223,7 +216,8 @@ export const ImageReader = memo(
       let isMounted = true;
       async function loadSiblings() {
         try {
-          const allBooks = await listBooks();
+          if (!listSiblings || !openSibling || !currentBookId) return;
+          const allBooks = await listSiblings();
           if (!isMounted) return;
 
           const images = allBooks.filter(
@@ -245,7 +239,7 @@ export const ImageReader = memo(
       return () => {
         isMounted = false;
       };
-    }, [currentBookId, isArchived]);
+    }, [currentBookId, isArchived, listSiblings, openSibling]);
 
     const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
       const img = e.currentTarget;
@@ -276,10 +270,10 @@ export const ImageReader = memo(
         const targetIndex = currentIndex + offset;
         if (targetIndex >= 0 && targetIndex < siblingImages.length) {
           const target = siblingImages[targetIndex];
-          navigate(`/read/${target.id}`);
+          openSibling?.(target.id);
         }
       },
-      [currentIndex, siblingImages, navigate]
+      [currentIndex, siblingImages, openSibling]
     );
 
     // Keyboard navigation (ArrowLeft/ArrowRight)

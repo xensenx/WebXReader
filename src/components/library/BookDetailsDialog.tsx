@@ -21,13 +21,14 @@ interface BookDetailsDialogProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (updatedBook: Book) => Promise<void>;
+  privateMode?: boolean;
 }
 
 function getImageError(error: unknown): string {
   return error instanceof Error ? error.message : 'Could not load this cover image.';
 }
 
-export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetailsDialogProps) {
+export function BookDetailsDialog({ book, isOpen, onClose, onSave, privateMode = false }: BookDetailsDialogProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState(book?.title ?? '');
   const [author, setAuthor] = useState(book?.author || '');
@@ -183,7 +184,7 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Edit Details" size="md">
-      <form onSubmit={handleSubmit} className={styles.form}>
+      <form onSubmit={handleSubmit} className={styles.form} autoComplete={privateMode ? 'off' : undefined} spellCheck={privateMode ? false : undefined}>
         <div className={styles.topSection}>
           <div className={styles.primaryFields}>
             <div className={styles.field}>
@@ -272,7 +273,7 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
                 tabIndex={-1}
                 aria-label="Choose a cover image from your device"
               />
-              <div className={styles.urlRow}>
+              {!privateMode && <div className={styles.urlRow}>
                 <label htmlFor="cover-image-url" className={styles.visuallyHidden}>Direct image URL</label>
                 <input
                   id="cover-image-url"
@@ -294,7 +295,7 @@ export function BookDetailsDialog({ book, isOpen, onClose, onSave }: BookDetails
                 >
                   Use image
                 </Button>
-              </div>
+              </div>}
               <p className={styles.coverHelp}>
                 Square or unusually wide or tall images work, but the portrait thumbnail may crop the edges.
               </p>

@@ -19,6 +19,7 @@ export interface DjvuParseResult {
 }
 
 export interface DjvuParseOptions {
+  quiet?: boolean;
   /** Maximum pages to scan for text extraction (default: 200) */
   maxTextPages?: number;
 }
@@ -187,7 +188,7 @@ function extractIffBookmarks(bytes: Uint8Array, totalPages: number): Chapter[] {
 /**
  * Extracts a cover image thumbnail from the first page of the DjVu document.
  */
-function extractCoverFromPage1(doc: WasmDocument): string | undefined {
+function extractCoverFromPage1(doc: WasmDocument, quiet?: boolean): string | undefined {
   let canvas: HTMLCanvasElement | undefined;
   try {
     if (typeof document === 'undefined') return undefined;
@@ -224,22 +225,14 @@ function extractCoverFromPage1(doc: WasmDocument): string | undefined {
       return canvas.toDataURL('image/jpeg', 0.85);
     });
   } catch (err) {
-    console.warn('Could not extract DjVu cover thumbnail:', err);
+    if (!quiet) console.warn('Could not extract DjVu cover thumbnail:', err);
     return undefined;
   } finally {
     releaseCanvas(canvas);
   }
 }
 
-/**
- * Parses a DjVu (.djvu, .djv) document buffer.
- */
-export async function parseDjvu(
-  data: ArrayBuffer | Uint8Array,
-  options: DjvuParseOptions = {}
-): Promise<DjvuParseResult> {
-  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-
+async function openDjvuDocument(bytes: Uint8Array): Promise<WasmDocument> {
   if (bytes.length < 8) {
     throw new Error('Not a valid DjVu file: file is smaller than DjVu header signature (8 bytes).');
   }
@@ -262,13 +255,31 @@ export async function parseDjvu(
   // 2. Initialize WASM module and open document
   await ensureDjvuInitialized();
 
-  let doc: WasmDocument;
   try {
-    doc = WasmDocument.from_bytes(bytes);
+    return WasmDocument.from_bytes(bytes);
   } catch (err) {
     throw new Error(`Failed to parse DjVu file: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+}
+
+export async function verifyDjvuReaderInput(bytes: Uint8Array): Promise<void> {
+  const doc = await openDjvuDocument(bytes);
+  try {
+    if (!doc.page_count()) throw new Error('Invalid DjVu file: document contains 0 pages.');
+    withDjvuPage(doc, 0, () => undefined);
+  } finally {
+    doc.free();
+  }
+}
+
+/** Parses a DjVu (.djvu, .djv) document buffer. */
+export async function parseDjvu(
+  data: ArrayBuffer | Uint8Array,
+  options: DjvuParseOptions = {},
+): Promise<DjvuParseResult> {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const doc = await openDjvuDocument(bytes);
   try {
     const totalPages = doc.page_count();
     if (totalPages === 0) {
@@ -280,7 +291,7 @@ export async function parseDjvu(
     const tableOfContents = extractIffBookmarks(bytes, totalPages);
 
     // 4. Extract cover image thumbnail from page 1
-    const coverImage = extractCoverFromPage1(doc);
+    const coverImage = extractCoverFromPage1(doc, options.quiet);
 
     // 5. Extract text layers for full-text search
     const maxScan = options.maxTextPages ?? 200;

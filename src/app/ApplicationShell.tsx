@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Plus, Upload } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
+import { Library, Plus, Upload } from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { FileDropOverlay } from '../components/common/FileDropOverlay';
 import { MainPageHeader } from '../components/common/MainPageHeader';
@@ -22,8 +22,10 @@ import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 import { getAppNavigationState } from './navigation';
 import { useSettingsContext } from './providers/useSettingsContext';
 import { useWorkspaceViewport } from './use-workspace-viewport';
-import type { WorkspaceContext } from './workspace-context';
+import type { PrivatePresentation, WorkspaceContext } from './workspace-context';
+import type { PrivateLibraryEnvironment } from '../features/library/library-environment';
 import styles from './ApplicationShell.module.css';
+import privateModeTheme from '../components/private-mode/PrivateModeTheme.module.css';
 
 const SIDEBAR_ID = 'workspace-sidebar';
 const MOBILE_MENU_ID = 'workspace-menu';
@@ -47,8 +49,6 @@ function getHeaderPageTitle(pathname: string): string | undefined {
       return 'About WebXReader';
     case '/stats':
       return 'Stats';
-    case '/private-mode':
-      return 'Private mode';
     default:
       return undefined;
   }
@@ -62,9 +62,10 @@ interface ApplicationShellProps {
 
 export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: ApplicationShellProps) {
   const { pathname } = useLocation();
+  const isPrivate = !!useMatch('/private-mode');
   const navigate = useNavigate();
   const { settings, updateSettings } = useSettingsContext();
-  const library = useBooks();
+  const library = useBooks(!isPrivate);
   const [fallbackSearchHistory, setFallbackSearchHistory] = useState<string[]>([]);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const closeMobileMenu = useCallback(() => setOverlay((current) => current === 'donate' ? current : null), []);
@@ -95,12 +96,18 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   const librarySearch = search.shelfId === shelfId ? search.query : getLibraryViewState(shelfId).searchQuery;
   const { shelves, shelvesLoading, shelvesError, refreshShelves } = useShelves(isLibrary);
   const isSeriesBrowser = pathname === '/series';
-  const isPrivate = pathname === '/private-mode';
-  const hasTools = isLibrary || isSeriesBrowser;
-  const hasSearch = isLibrary || isSeriesBrowser;
-  const canImport = !isPrivate && !blocked;
+  const [privatePresentation, setPrivatePresentation] = useState<PrivatePresentation>('ordinary');
+  const [privateEnvironment, setPrivateLibraryEnvironment] = useState<PrivateLibraryEnvironment>();
+  const privateThemed = isPrivate && privatePresentation !== 'ordinary';
+  const privateReading = isPrivate && privatePresentation === 'reader';
+  const privateLibrary = privateThemed && !privateReading && !privateEnvironment?.signal.aborted ? privateEnvironment : undefined;
+  const hasLibrary = isLibrary || !!privateLibrary;
+  const hasTools = hasLibrary || isSeriesBrowser;
+  const hasSearch = hasLibrary || isSeriesBrowser;
+  const canImport = (!isPrivate || !!privateLibrary) && !blocked;
   const pageTitle = getHeaderPageTitle(pathname);
-  const expanded = typeof settings.sidebarExpanded === 'boolean' ? settings.sidebarExpanded : wide;
+  const sidebarExpanded = privateLibrary ? privateLibrary.settings.sidebarExpanded : settings.sidebarExpanded;
+  const expanded = typeof sidebarExpanded === 'boolean' ? sidebarExpanded : wide;
   const menuOpen = mobile && (overlay === 'menu' || overlay === 'returned-to-menu');
   const donating = overlay === 'donate' || (mobile && overlay === 'donate-from-menu');
   const showInlineToolsContainer = hasTools && !overlayTools;
@@ -109,8 +116,11 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   const showDrawerTools = hasTools && toolsOpen && overlayTools;
   const toolsHost = overlayTools ? drawerToolsHost : inlineToolsHost;
 
-  const resumeBook = useResumeBook(library.books, !isPrivate && !blocked && !library.loading && !library.error);
-  const continueReadingRetracted = settings.continueReadingRetracted === true;
+  const ordinaryResumeBook = useResumeBook(library.books, !isPrivate && !blocked && !library.loading && !library.error);
+  const privateResumeBook = privateLibrary?.library.books.filter((book) => !book.archived &&
+    (book.readingStatus === 'reading' || (book.lastOpenedAt ?? 0) > 0)).sort((first, second) => (second.lastOpenedAt ?? 0) - (first.lastOpenedAt ?? 0))[0];
+  const resumeBook = isPrivate ? privateResumeBook : ordinaryResumeBook;
+  const continueReadingRetracted = (privateLibrary ? privateLibrary.settings : settings).continueReadingRetracted === true;
   const effectiveStripPhase: ContinueReadingTransition =
     resumeBook && stripTransition?.bookId === resumeBook.id ? stripTransition.phase : 'idle';
   const effectiveRetractHighlight = Boolean(resumeBook && highlightBookId === resumeBook.id);
@@ -130,6 +140,12 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   }, []);
 
   useEffect(() => clearContinueReadingTimers, [clearContinueReadingTimers]);
+  useLayoutEffect(() => {
+    clearContinueReadingTimers();
+    // oxlint-disable-next-line react/set-state-in-effect -- Drop private transition identifiers when the workspace lifetime changes.
+    setStripTransition(null);
+    setHighlightBookId(null);
+  }, [isPrivate, privatePresentation, clearContinueReadingTimers]);
 
   useEffect(() => {
     if (!hasTools) setToolsActiveFiltersState(false);
@@ -209,9 +225,14 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   }
 
   const resume = useCallback(async (id: string) => {
+    if (privateLibrary) {
+      privateLibrary.openBook(id, privateLibrary.library.books.map((book) => book.id));
+      return;
+    }
+    if (isPrivate) return;
     if (await hasBookContent(id).catch(() => false)) openBook(id);
     else await library.refreshBooks();
-  }, [library, openBook]);
+  }, [library, openBook, privateLibrary, isPrivate]);
 
   function retractContinueReading() {
     if (!resumeBook) return;
@@ -233,7 +254,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
         setHighlightBookId(null);
       }, 1150);
     }
-    void updateSettings({ continueReadingRetracted: true }).catch(() => {});
+    void (privateLibrary ? privateLibrary.updateSettings({ continueReadingRetracted: true }) : updateSettings({ continueReadingRetracted: true })).catch(() => {});
   }
 
   function restoreContinueReading() {
@@ -251,21 +272,24 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
         setStripTransition(null);
       }, 220);
     }
-    void updateSettings({ continueReadingRetracted: false }).catch(() => {});
+    void (privateLibrary ? privateLibrary.updateSettings({ continueReadingRetracted: false }) : updateSettings({ continueReadingRetracted: false })).catch(() => {});
   }
 
   const workspaceContext = useMemo<WorkspaceContext>(() => ({
-    library,
-    shelves,
-    shelvesLoading,
-    shelvesError,
-    refreshShelves,
-    librarySearch,
-    setLibrarySearch,
+    setPrivatePresentation,
+    setPrivateLibraryEnvironment,
+    library: privateLibrary ? privateLibrary.library : library,
+    refreshOrdinaryLibrary: library.refreshBooks,
+    shelves: privateLibrary ? privateLibrary.shelves : shelves,
+    shelvesLoading: privateLibrary ? privateLibrary.shelvesLoading : shelvesLoading,
+    shelvesError: privateLibrary ? privateLibrary.shelvesError : shelvesError,
+    refreshShelves: privateLibrary ? privateLibrary.refreshShelves : refreshShelves,
+    librarySearch: privateLibrary ? privateLibrary.librarySearch : librarySearch,
+    setLibrarySearch: privateLibrary ? privateLibrary.setLibrarySearch : setLibrarySearch,
     seriesSearch,
     setSeriesSearch,
-    openImport,
-    openBook,
+    openImport: privateLibrary ? privateLibrary.openImport : openImport,
+    openBook: privateLibrary ? (id) => privateLibrary.openBook(id, privateLibrary.library.books.map((book) => book.id)) : openBook,
     toolsHost,
     toolsOpen: hasTools && (toolsOpen || effectiveToolsClosing),
     openTools,
@@ -275,6 +299,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
     registerSeriesCreate,
   }), [
     library,
+    privateLibrary,
     shelves,
     shelvesLoading,
     shelvesError,
@@ -305,10 +330,11 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
     [isPrivate, onRecordSearch],
   );
 
-  const headerSearch = isLibrary ? (
+  const headerSearch = hasLibrary ? (
     <SearchInput
-      value={librarySearch}
-      onChange={setLibrarySearch}
+      key={privateLibrary ? `private:${privateLibrary.shelfId ?? 'root'}` : 'ordinary-library'}
+      value={privateLibrary ? privateLibrary.librarySearch : librarySearch}
+      onChange={privateLibrary ? privateLibrary.setLibrarySearch : setLibrarySearch}
       placeholder="Search by title, author, or tags"
       history={activeSearchHistory}
       onCommitQuery={recordSearch}
@@ -325,7 +351,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
     />
   ) : undefined;
 
-  const headerActions = isLibrary ? (
+  const headerActions = hasLibrary ? (<>
     <Button
       className={styles.primaryActionButton}
       type="button"
@@ -334,11 +360,16 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
       icon={<Upload size={15} />}
       aria-label="Import Book"
       title="Import Book"
-      onClick={openImport}
+      disabled={privateLibrary?.importBusy}
+      onClick={privateLibrary ? privateLibrary.openImport : openImport}
     >
       <span className={styles.primaryActionLabel}>Import Book</span>
     </Button>
-  ) : isSeriesBrowser && seriesCreateState ? (
+    {privateLibrary && <Button className={styles.primaryActionButton} type="button" size="sm" icon={<Library size={15} />}
+      aria-label="Import from Library" title="Import from Library" disabled={privateLibrary.importBusy} onClick={privateLibrary.importFromLibrary}>
+      <span className={styles.primaryActionLabel}>Import from Library</span>
+    </Button>}
+  </>) : isSeriesBrowser && seriesCreateState ? (
     <Button
       className={styles.primaryActionButton}
       type="button"
@@ -359,7 +390,8 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
   return (
     <>
       <div
-        className={styles.shell}
+        className={privateThemed ? `${styles.shell} ${privateModeTheme.theme}` : styles.shell}
+        data-private-reading={privateReading || undefined}
         data-search={hasSearch || undefined}
         data-resume={showBottomStrip || undefined}
         data-expanded={expanded || undefined}
@@ -378,19 +410,24 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
           setDraggingFiles(false);
           if (!canImport || importRequest || !isFileDrop(event)) return;
           event.preventDefault();
-          if (event.dataTransfer.files.length) setImportRequest({ files: Array.from(event.dataTransfer.files), shelfId });
+          if (event.dataTransfer.files.length) {
+            const files = Array.from(event.dataTransfer.files);
+            if (privateLibrary) privateLibrary.dropFiles(files);
+            else setImportRequest({ files, shelfId });
+          }
         }}
       >
-        <MainPageHeader
+        {!privateReading && <MainPageHeader
           mobile={mobile}
           expanded={mobile ? menuOpen : expanded}
           navigationId={mobile ? MOBILE_MENU_ID : SIDEBAR_ID}
           toggleRef={toggleRef}
           onToggleNavigation={() => {
             if (mobile) setOverlay('menu');
-            else void updateSettings({ sidebarExpanded: !expanded }).catch(() => {});
+            else void (privateLibrary ? privateLibrary.updateSettings({ sidebarExpanded: !expanded }) : updateSettings({ sidebarExpanded: !expanded })).catch(() => {});
           }}
           pageTitle={pageTitle}
+          dialogClassName={privateThemed ? privateModeTheme.theme : undefined}
           search={headerSearch}
           searchLabel={isSeriesBrowser ? 'Series' : 'Library'}
           actions={headerActions}
@@ -398,12 +435,13 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
           toolsId={TOOLS_PANEL_ID}
           toolsToggleRef={toolsToggleRef}
           toolsHasActiveFilters={hasTools && toolsActiveFilters}
-          toolsHasSelectedBooks={isLibrary && toolsHasSelectedBooks}
+          toolsHasSelectedBooks={hasLibrary && toolsHasSelectedBooks}
           onToggleTools={hasTools ? () => setToolsVisibility(!toolsOpen) : undefined}
-        />
+          onLockAndExit={privateLibrary?.onLockAndExit}
+        />}
 
         <div className={styles.body}>
-          {!mobile && (
+          {!mobile && !privateReading && (
             <aside className={styles.sidebar} id={SIDEBAR_ID}>
               <WorkspaceNavigation
                 collapsed={!expanded}
@@ -448,6 +486,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
 
       <Modal
         isOpen={menuOpen || donating}
+        className={privateThemed ? privateModeTheme.theme : undefined}
         onClose={closeOverlay}
         restoreScroll={false}
         title={donating ? 'Donate' : 'Menu'}
@@ -474,6 +513,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
 
       <Modal
         isOpen={showDrawerTools}
+        className={privateThemed ? privateModeTheme.theme : undefined}
         onClose={closeTools}
         restoreScroll={false}
         placement="end"
@@ -486,7 +526,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
       </Modal>
 
       {canImport && draggingFiles && <FileDropOverlay />}
-      {canImport && (
+      {canImport && !isPrivate && (
         <ImportDialog
           isOpen={importRequest !== undefined}
           initialFiles={importRequest?.files}

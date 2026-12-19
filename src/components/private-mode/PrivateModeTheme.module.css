@@ -1,0 +1,77 @@
+.theme,
+.transition {
+  --private-bg: #06061c;
+  --private-text: #e8eaf6;
+  --private-secondary-text: #a0a3bc;
+  --private-hover: #19193b;
+}
+
+.theme.exitConfirmation {
+  --color-overlay: rgb(0 0 16 / 85%);
+}
+
+.theme {
+  color-scheme: dark;
+  --color-bg: var(--private-bg);
+  --color-bg-secondary: #090921;
+  --color-bg-tertiary: #10102c;
+  --color-surface: #10102c;
+  --color-surface-hover: var(--private-hover);
+  --color-surface-active: #19193b;
+  --color-border: #242442;
+  --color-border-light: #242442;
+  --color-control-border: #5b5d7b;
+  --color-text: var(--private-text);
+  --color-text-secondary: var(--private-secondary-text);
+  --color-text-tertiary: #a0a3bc;
+  --color-text-inverse: #06061c;
+  --color-accent: #60a5fa;
+  --color-accent-hover: #93c5fd;
+  --color-accent-light: rgb(96 165 250 / 19%);
+  --color-danger: #ffb4c0;
+  --color-danger-hover: #ffd5db;
+  --color-danger-light: rgb(255 180 192 / 16%);
+  --color-success: #99ebc0;
+  --color-success-light: rgb(153 235 192 / 16%);
+  --color-warning: #ffe19b;
+  --color-warning-light: rgb(255 225 155 / 16%);
+  --color-shadow: rgb(0 0 27 / 30%);
+  --color-shadow-lg: rgb(0 0 27 / 50%);
+  --color-overlay: rgb(0 0 32 / 75%);
+  --shadow-sm: 0 1px 2px var(--color-shadow);
+  --shadow-md: 0 2px 8px var(--color-shadow);
+  --shadow-lg: 0 4px 16px var(--color-shadow-lg);
+  --shadow-xl: 0 8px 32px var(--color-shadow-lg);
+  --cover-placeholder-start: var(--color-surface);
+  --cover-placeholder-end: var(--color-surface);
+  --reader-bg: var(--private-bg);
+  --reader-text: var(--color-text);
+  --reader-text-secondary: var(--color-text-secondary);
+  --reader-link: var(--color-accent);
+  --reader-selection: var(--color-accent-light);
+  --reader-backdrop: var(--private-bg);
+  --reader-flow-backdrop: var(--private-bg);
+  --reader-media-backdrop: var(--private-bg);
+  --reader-stage-backdrop: var(--private-bg);
+  --reader-paper-link: #1d4ed8;
+  --reader-archive-link: #1e40af;
+  --reader-dark-link: var(--color-accent);
+  --reader-control-bg: var(--color-surface);
+  --reader-control-hover: var(--color-surface-hover);
+  --reader-control-border: var(--color-border);
+  --reader-control-text: var(--color-text);
+  --reader-control-muted: var(--color-text-secondary);
+  --reader-control-selected: var(--color-accent);
+  --reader-control-selected-text: var(--color-text-inverse);
+  --shell-sidebar-bg: var(--color-bg);
+  --shell-bg: var(--color-bg);
+  --shell-divider: var(--color-border-light);
+  --shell-surface: var(--color-surface);
+  --shell-surface-hover: var(--color-surface-hover);
+  --shell-strip-bg: var(--color-surface);
+  color: var(--color-text);
+}
+
+@media print {
+  .theme { display: none !important; }
+}

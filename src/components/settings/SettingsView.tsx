@@ -11,6 +11,7 @@ import {
   BookOpen,
   Keyboard,
   ShieldCheck,
+  LockKeyhole,
   Database,
   Download,
   Upload,
@@ -40,6 +41,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { LibraryNameField } from './LibraryNameField';
 import { StorageSettings } from './StorageSettings';
 import { ThemePicker } from './ThemePicker';
+import PrivateModeSettings from './PrivateModeSettings';
 import styles from './SettingsView.module.css';
 
 export type SettingsSectionId =
@@ -47,6 +49,7 @@ export type SettingsSectionId =
   | 'reading-options'
   | 'keyboard-shortcuts'
   | 'storage-privacy'
+  | 'private-mode'
   | 'backup-restoration';
 
 export interface SettingsSectionItem {
@@ -80,6 +83,12 @@ export const SETTINGS_SECTIONS: SettingsSectionItem[] = [
     label: 'Local storage and privacy',
     icon: ShieldCheck,
     description: 'Browser quota, persistence status, and local data policy',
+  },
+  {
+    id: 'private-mode',
+    label: 'Private Mode',
+    icon: LockKeyhole,
+    description: 'Manage your private vault credentials',
   },
   {
     id: 'backup-restoration',
@@ -564,6 +573,9 @@ export function SettingsView() {
 
           {/* 4. Local storage and privacy */}
           {activeSection === 'storage-privacy' && <StorageSettings />}
+          {activeSection === 'private-mode' && (
+            <PrivateModeSettings />
+          )}
 
           {/* 5. Backup and restoration */}
           {activeSection === 'backup-restoration' && (

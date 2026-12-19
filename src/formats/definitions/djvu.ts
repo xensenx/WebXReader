@@ -20,10 +20,10 @@ export const djvuFormat: FormatDefinition = {
     search: true,
     customTypography: false,
   },
-  async parse(file: File): Promise<FormatParsedData> {
+  async parse(file: File, context): Promise<FormatParsedData> {
     const { parseDjvu } = await import('../../core/parsing/djvu-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
-    const { metadata, tableOfContents, coverImage, rawText } = await parseDjvu(arrayBuffer);
+    const { metadata, tableOfContents, coverImage, rawText } = await parseDjvu(arrayBuffer, context.privateImport ? { maxTextPages: 0, quiet: true } : undefined);
 
     return {
       metadata,

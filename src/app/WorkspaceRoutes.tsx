@@ -10,6 +10,8 @@ import { SeriesView } from '../components/series/SeriesView';
 import { ApplicationShell } from './ApplicationShell';
 import { PRIVACY_PATH, TERMS_PATH, WELCOME_PATH } from './legal';
 import { getShelfPath, isShelfId } from '../features/library/shelf-path';
+import { PrivateSessionProvider } from '../features/private-mode/PrivateSessionProvider';
+import PrivateModePage from '../components/private-mode/PrivateModePage';
 
 function ShelfRoute() {
   const { shelfId } = useParams();
@@ -30,7 +32,7 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
   const libraryBlocked = Boolean(welcomeDialog);
   const library = <LibraryView onReady={libraryBlocked ? markLibraryReady : undefined} />;
   return (
-    <>
+    <PrivateSessionProvider>
       <Routes>
         <Route path="/read/:bookId" element={<ReaderView />} />
         <Route
@@ -48,7 +50,7 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
           <Route path="/settings" element={<SettingsView />} />
           <Route path="/series" element={<SeriesView />} />
           <Route path="/series/:seriesId" element={<SeriesView />} />
-          <Route path="/private-mode" element={<PlannedFeaturePage title="Private mode" />} />
+          <Route path="/private-mode" element={<PrivateModePage />} />
           <Route path="/stats" element={<PlannedFeaturePage title="Stats" />} />
           <Route path="/about" element={<InformationPage kind="about" />} />
           <Route path={PRIVACY_PATH} element={<InformationPage kind="privacy" />} />
@@ -57,6 +59,6 @@ export default function WorkspaceRoutes({ welcomeDialog }: { welcomeDialog?: Rea
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       {libraryReady && welcomeDialog}
-    </>
+    </PrivateSessionProvider>
   );
 }

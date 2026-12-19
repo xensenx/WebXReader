@@ -251,7 +251,8 @@ export function openLocalEpub(bytes: ArrayBuffer, options?: OpenLocalEpubOptions
     unarchive?: () => Promise<unknown>;
     opening?: { reject: (err: unknown) => void };
     loaded?: { manifest?: Promise<unknown> };
-    loading?: { manifest?: { reject: (err: unknown) => void } };
+    loading?: { manifest?: { reject: (err: unknown) => void }; navigation?: { reject: (err: unknown) => void } };
+    loadNavigation?: (...args: unknown[]) => Promise<unknown>;
   };
   mutableBook.archive = archive;
   mutableBook.replacements = async () => {};
@@ -262,6 +263,15 @@ export function openLocalEpub(bytes: ArrayBuffer, options?: OpenLocalEpubOptions
     return zip;
   };
 
+  const loadNavigation = mutableBook.loadNavigation?.bind(book);
+  if (loadNavigation) {
+    // EPUB.js attaches a success-only continuation here. Settle book.ready
+    // when navigation fails so import and reader initialization can clean up.
+    mutableBook.loadNavigation = (...args) => loadNavigation(...args).catch((error) => {
+      mutableBook.loading?.navigation?.reject(error);
+    });
+  }
+  void book.ready.catch(() => {});
   mutableBook.opened?.catch(() => {});
   mutableBook.loaded?.manifest?.catch(() => {});
   void book.open(bytes as unknown as string, 'binary').catch((err) => {

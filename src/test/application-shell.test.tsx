@@ -8,6 +8,8 @@ import {
   addBook,
   clearDatabase,
   clearSettings,
+  deleteVerifiedLibraryOriginal,
+  getLibraryTransferSnapshot,
   getSettings,
   saveBookContent,
   saveProgress,
@@ -123,12 +125,19 @@ it('shows route-specific actions and hides search, import, and tools on non-tool
     ['Terms of Use', 'Terms of Use'],
     ['About', 'About WebXReader'],
     ['Stats', 'Stats'],
-    ['Private mode', 'Private mode'],
-  ]) {
+    ['Private mode', null],
+  ] as const) {
     fireEvent.click(navigation().getByRole('link', { name: linkName }));
-    expect(header.getByRole('heading', { level: 1, name: expectedTitle })).toBeInTheDocument();
-    expect(header.queryByText('WebXReader')).toBeNull();
-    expect(header.queryByRole('button', { name: 'Beta' })).toBeNull();
+    if (expectedTitle) {
+      expect(header.getByRole('heading', { level: 1, name: expectedTitle })).toBeInTheDocument();
+      expect(header.queryByText('WebXReader')).toBeNull();
+      expect(header.queryByRole('button', { name: 'Beta' })).toBeNull();
+    } else {
+      expect(await screen.findByRole('heading', { level: 1, name: 'Private Mode' })).toBeInTheDocument();
+      expect(header.queryByRole('heading')).toBeNull();
+      expect(header.getByText('WebXReader')).toBeInTheDocument();
+      expect(header.getByRole('button', { name: 'Beta' })).toBeInTheDocument();
+    }
     expect(header.queryByRole('button', { name: 'Import Book' })).toBeNull();
     expect(header.queryByRole('button', { name: /tools/i })).toBeNull();
     expect(header.queryByRole('search')).toBeNull();
@@ -161,6 +170,22 @@ it('resumes the latest available book across views and hides private and reader 
   expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
   await user.click(back);
   expect(await screen.findByRole('heading', { name: 'Stats is coming in a future update' })).toBeInTheDocument();
+});
+
+it('closes an ordinary reader after its source deletion commits', async () => {
+  await addBook(book('a', 'An ordinary book'));
+  await saveBookContent({ bookId: 'a', format: 'txt', chapters: [{
+    id: 'first', title: 'First chapter', level: 0, order: 0, content: '<p>Ordinary reader content.</p>',
+  }] });
+  renderWorkspace('/read/a');
+  expect(await screen.findByText('Ordinary reader content.')).toBeInTheDocument();
+  const signal = new AbortController().signal;
+  await act(async () => {
+    const snapshot = await getLibraryTransferSnapshot('a', true, signal);
+    expect(await deleteVerifiedLibraryOriginal(snapshot, signal)).toBe('deleted');
+  });
+  expect(await screen.findByText('This book is no longer in the Library.')).toBeInTheDocument();
+  expect(screen.queryByText('Ordinary reader content.')).not.toBeInTheDocument();
 });
 
 it('retracts Continue Reading into the sidebar with temporary tint and restores without repeating highlight', async () => {

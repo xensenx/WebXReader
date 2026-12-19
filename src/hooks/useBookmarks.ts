@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import type { Bookmark } from '../types/book';
-import { listBookmarks, saveBookmark, deleteBookmark as removeBookmarkDb } from '../core/storage/database';
+import { ordinaryReaderData, type ReaderData } from '../features/reader/reader-data';
 import { generateId } from '../utils';
 
 interface UseBookmarksResult {
@@ -15,7 +15,7 @@ interface UseBookmarksResult {
   updateBookmark: (id: string, partial: Partial<Pick<Bookmark, 'label' | 'selectedText'>>) => Promise<void>;
 }
 
-export function useBookmarks(bookId: string): UseBookmarksResult {
+export function useBookmarks(bookId: string, source: ReaderData = ordinaryReaderData): UseBookmarksResult {
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -27,12 +27,12 @@ export function useBookmarks(bookId: string): UseBookmarksResult {
 
     async function load() {
       try {
-        const saved = await listBookmarks(bookId);
+        const saved = await source.listBookmarks(bookId);
         if (!cancelled) {
           setBookmarks(saved.sort((a, b) => a.createdAt - b.createdAt));
         }
       } catch (err) {
-        console.error('Failed to load bookmarks:', err);
+        if (source.kind === 'library') console.error('Failed to load bookmarks:', err);
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -45,7 +45,7 @@ export function useBookmarks(bookId: string): UseBookmarksResult {
     return () => {
       cancelled = true;
     };
-  }, [bookId]);
+  }, [bookId, source]);
 
   const addBookmark = useCallback(
     async (data: Omit<Bookmark, 'id' | 'bookId' | 'createdAt'>): Promise<Bookmark> => {
@@ -55,17 +55,17 @@ export function useBookmarks(bookId: string): UseBookmarksResult {
         bookId,
         createdAt: Date.now(),
       };
-      await saveBookmark(bookmark);
+      await source.saveBookmark(bookmark);
       setBookmarks((prev) => [...prev, bookmark].sort((a, b) => a.createdAt - b.createdAt));
       return bookmark;
     },
-    [bookId]
+    [bookId, source]
   );
 
   const removeBookmark = useCallback(async (id: string) => {
-    await removeBookmarkDb(id);
+    await source.deleteBookmark(id);
     setBookmarks((prev) => prev.filter((b) => b.id !== id));
-  }, []);
+  }, [source]);
 
   const updateBookmark = useCallback(
     async (id: string, partial: Partial<Pick<Bookmark, 'label' | 'selectedText'>>) => {
@@ -74,9 +74,9 @@ export function useBookmarks(bookId: string): UseBookmarksResult {
           if (b.id === id) {
             const newBookmark = { ...b, ...partial };
             // Persist asynchronously
-            saveBookmark(newBookmark).catch((err) =>
-              console.error('Failed to update bookmark:', err)
-            );
+            source.saveBookmark(newBookmark).catch((err) => {
+              if (source.kind === 'library') console.error('Failed to update bookmark:', err);
+            });
             return newBookmark;
           }
           return b;
@@ -84,7 +84,7 @@ export function useBookmarks(bookId: string): UseBookmarksResult {
         return updated;
       });
     },
-    []
+    [source]
   );
 
   return { bookmarks, loading, addBookmark, removeBookmark, updateBookmark };

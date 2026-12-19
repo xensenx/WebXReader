@@ -21,10 +21,10 @@ export const pdfFormat: FormatDefinition = {
     search: true,
     customTypography: false,
   },
-  async parse(file: File): Promise<FormatParsedData> {
+  async parse(file: File, context): Promise<FormatParsedData> {
     const { parsePdf } = await import('../../core/parsing/pdf-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
-    const { metadata, tableOfContents, coverImage } = await parsePdf(arrayBuffer);
+    const { metadata, tableOfContents, coverImage } = await parsePdf(arrayBuffer, context.privateImport);
 
     return {
       metadata,

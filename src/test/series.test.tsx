@@ -297,12 +297,16 @@ describe('Series', () => {
     expect(await screen.findByRole('heading', { name: 'Original Series' })).toBeInTheDocument();
   });
 
-  it.each(['Stats', 'Private mode'])('treats %s as a main page with route-aware header titles', async (tab) => {
+  it.each([
+    { tab: 'Stats', heading: 'Stats is coming in a future update', header: 'Stats' },
+    { tab: 'Private mode', heading: 'Private Mode', header: null },
+  ])('treats $tab as a main page with route-aware headings', async ({ tab, heading, header }) => {
     renderBrowserLibrary('/series');
     openMenuPage(tab);
-    const heading = `${tab} is coming in a future update`;
     await screen.findByRole('heading', { name: heading });
-    expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: tab })).toBeInTheDocument();
+    const banner = within(screen.getByRole('banner'));
+    if (header) expect(banner.getByRole('heading', { level: 1, name: header })).toBeInTheDocument();
+    else expect(banner.queryByRole('heading')).toBeNull();
     openMenuPage('Privacy Policy');
     expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();

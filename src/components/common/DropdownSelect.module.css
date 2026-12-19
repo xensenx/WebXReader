@@ -21,9 +21,14 @@
   transition: background-color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.trigger:hover {
+.trigger:not(:disabled):hover {
   background-color: var(--color-surface-hover);
   border-color: var(--color-accent);
+}
+
+.trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .trigger:focus-visible {

@@ -53,6 +53,32 @@ function navItemsToChapters(items: NavItem[], startOrder: number = 0): Chapter[]
   return chapters;
 }
 
+async function readNavigation(book: ReturnType<typeof openLocalEpub>): Promise<Chapter[]> {
+  const navigation = await book.loaded.navigation;
+  if (navigation?.toc?.length) return navItemsToChapters(navigation.toc as NavItem[]);
+  const chapters: Chapter[] = [];
+  book.spine?.each((item: { href: string }) => {
+    const order = chapters.length;
+    chapters.push({ id: generateId(), title: `Section ${order + 1}`, href: item.href, level: 0, order });
+  });
+  return chapters;
+}
+
+/** Exercise the reader's package and first spine load without mounting a rendition or extracting a cover. */
+export async function prepareEpubReader(arrayBuffer: ArrayBuffer,
+  options: { needsNavigation: boolean; verifySpine: boolean }): Promise<Chapter[]> {
+  const book = openLocalEpub(arrayBuffer);
+  try {
+    await book.ready;
+    const first = book.spine.first();
+    if (!first) throw new Error('The EPUB has no readable spine.');
+    if (options.verifySpine) await first.load(book.load.bind(book));
+    return options.needsNavigation ? await readNavigation(book) : [];
+  } finally {
+    book.destroy();
+  }
+}
+
 /**
  * Parses an EPUB file from an ArrayBuffer.
  *
@@ -91,28 +117,7 @@ export async function parseEpub(
       }
     }
 
-    // Extract table of contents from navigation
-    const navigation = await book.loaded.navigation;
-    let tableOfContents: Chapter[] = [];
-
-    if (navigation && navigation.toc && navigation.toc.length > 0) {
-      tableOfContents = navItemsToChapters(navigation.toc as NavItem[]);
-    } else {
-      // Fallback: create chapters from spine items
-      const spine = book.spine;
-      if (spine) {
-        let order = 0;
-        spine.each((item: { href: string; idref: string; index: number }) => {
-          tableOfContents.push({
-            id: generateId(),
-            title: `Section ${order + 1}`,
-            href: item.href,
-            level: 0,
-            order: order++,
-          });
-        });
-      }
-    }
+    const tableOfContents = await readNavigation(book);
 
     // Extract cover image
     const coverImage = await extractEpubCover(zip).catch(() => undefined);
