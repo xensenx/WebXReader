@@ -1,8 +1,10 @@
-﻿import { act, render, screen, waitFor } from '@testing-library/react';
+﻿import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import JSZip from 'jszip';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { ReaderPrivacy } from '../features/reader/reader-privacy';
+import { SearchPanel } from '../components/reader/SearchPanel';
 import { ArchiveReader, type ArchiveReaderHandle } from '../formats/engines/ZipReader';
 import { DEFAULT_SETTINGS } from '../types/book';
 import { createSyntheticRar, SAMPLE_JPEG } from './comic-test-helpers';
@@ -178,5 +180,67 @@ describe('Archive navigation', () => {
       chargeSpy.mockRestore();
       releaseSpy.mockRestore();
     }
+  });
+
+  it('applies browser input privacy attributes to archive and panel search only in private mode', async () => {
+    const data = await archiveBytes('zip');
+    const ordinary = render(
+      <ArchiveReader
+        fileData={data}
+        archiveType="zip"
+        readerSettings={{ ...DEFAULT_SETTINGS, readingMode: 'scroll' }}
+      />,
+    );
+    const ordinaryInput = await screen.findByPlaceholderText('Search archive files…');
+    expect(ordinaryInput).not.toHaveAttribute('autocomplete');
+    expect(ordinaryInput).not.toHaveAttribute('autocorrect');
+    expect(ordinaryInput).not.toHaveAttribute('autocapitalize');
+    expect(ordinaryInput).not.toHaveAttribute('spellcheck');
+    ordinary.unmount();
+
+    const ref = createRef<ArchiveReaderHandle>();
+    const privateView = render(
+      <ReaderPrivacy.Provider value={true}>
+        <ArchiveReader
+          ref={ref}
+          fileData={data}
+          archiveType="zip"
+          readerSettings={{ ...DEFAULT_SETTINGS, readingMode: 'scroll' }}
+        />
+      </ReaderPrivacy.Provider>,
+    );
+    const privateInput = await screen.findByPlaceholderText('Search archive files…');
+    expect(privateInput).toHaveAttribute('autocomplete', 'off');
+    expect(privateInput).toHaveAttribute('autocorrect', 'off');
+    expect(privateInput).toHaveAttribute('autocapitalize', 'off');
+    expect(privateInput).toHaveAttribute('spellcheck', 'false');
+    fireEvent.click(await screen.findByText('folder'));
+    fireEvent.change(privateInput, { target: { value: 'second' } });
+    expect(await screen.findByText('second.txt')).toBeInTheDocument();
+    expect(screen.queryByText('resume.txt')).not.toBeInTheDocument();
+    privateView.unmount();
+
+    const chapters = [{ id: 'c1', title: 'Chapter 1', content: '<p>Sensitive passage</p>', level: 0, order: 0 }];
+    const ordinarySearch = render(
+      <SearchPanel isOpen onClose={() => {}} chapters={chapters} onSelectResult={() => {}} />,
+    );
+    const ordinaryPanelInput = screen.getByRole('textbox', { name: 'Search this book…' });
+    expect(ordinaryPanelInput).not.toHaveAttribute('autocomplete');
+    expect(ordinaryPanelInput).not.toHaveAttribute('autocorrect');
+    expect(ordinaryPanelInput).not.toHaveAttribute('autocapitalize');
+    expect(ordinaryPanelInput).not.toHaveAttribute('spellcheck');
+    ordinarySearch.unmount();
+
+    render(
+      <SearchPanel isOpen privateMode onClose={() => {}} chapters={chapters} onSelectResult={() => {}} />,
+    );
+    const privatePanelInput = screen.getByRole('textbox', { name: 'Search this book…' });
+    expect(privatePanelInput).toHaveAttribute('autocomplete', 'off');
+    expect(privatePanelInput).toHaveAttribute('autocorrect', 'off');
+    expect(privatePanelInput).toHaveAttribute('autocapitalize', 'off');
+    expect(privatePanelInput).toHaveAttribute('spellcheck', 'false');
+    fireEvent.change(privatePanelInput, { target: { value: 'Sensitive' } });
+    fireEvent.keyDown(privatePanelInput, { key: 'Enter' });
+    expect(await screen.findByText('Found 1 result')).toBeInTheDocument();
   });
 });

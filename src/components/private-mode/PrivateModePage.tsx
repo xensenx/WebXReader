@@ -61,7 +61,7 @@ function RiskAcknowledgement({ pending, error, onBack, onCancel, onSubmit }: {
       <ul className={styles.risks}>
         <li>Private Mode encrypts your books and files and stores them in this browser. WebXReader keeps no external copy of your credentials or encrypted library.</li>
         <li>If you lose both your password and recovery answers, your encrypted library will be inaccessible. There is no developer override or universal recovery password.</li>
-        <li>Clearing browser storage, losing your device, or storage corruption may permanently remove your library. You are responsible for keeping independent backups of important books and files.</li>
+        <li>Clearing browser storage, losing your device, or storage corruption may permanently remove your library. Ordinary Library backups do not include Private Mode, and Private Mode backups are currently unavailable, so keep independent backups of important books and files.</li>
       </ul>
       <label className={styles.questionChoice}>
         <input type="checkbox" required checked={acknowledged} disabled={pending}

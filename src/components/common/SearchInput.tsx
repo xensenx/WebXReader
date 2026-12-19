@@ -249,6 +249,8 @@ export function SearchInput({
         ref={assignInputRef}
         type="text"
         autoComplete={privateMode ? "off" : undefined}
+        autoCorrect={privateMode ? "off" : undefined}
+        autoCapitalize={privateMode ? "off" : undefined}
         spellCheck={privateMode ? false : undefined}
         className={styles.input}
         value={localValue}

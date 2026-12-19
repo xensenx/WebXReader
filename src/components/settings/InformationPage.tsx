@@ -278,8 +278,9 @@ function PrivacyPolicy() {
             General site preferences, including your theme, default reading settings, library
             layout, sort order, and import preferences, are stored separately in this browser's
             local storage. If the browser blocks local storage, WebXReader uses a separate
-            preferences record in IndexedDB. Clearing library data in WebXReader leaves these
-            preferences in place. To remove them too, clear this site's data in your browser.
+            preferences record in IndexedDB. Clearing ordinary library data in WebXReader leaves these
+            preferences and any separate Private Mode data in place. To remove everything, clear
+            Private Mode separately or clear this site's data in your browser.
           </p>
           <p>
             The offline feature may also save the application shell and static app files in Cache
@@ -291,8 +292,10 @@ function PrivacyPolicy() {
         <section className={styles.proseSection}>
           <h3>Backups and imported books</h3>
           <p>
-            Exporting a backup creates a file on your device when you choose to do so. Restoring a
-            backup reads the file you select in your browser; WebXReader does not upload it.
+            Exporting an ordinary Library backup creates a file on your device when you choose to do
+            so. Restoring a backup reads the file you select in your browser; WebXReader does not
+            upload it. Ordinary Library backups exclude Private Mode, and encrypted Private Mode
+            backup and restoration are not currently available.
           </p>
           <p>
             Imported publications may contain links or references to remote resources. If you open

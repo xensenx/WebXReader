@@ -15,6 +15,7 @@ interface SearchPanelProps {
   chapters: Chapter[];
   searchProvider?: ReaderSearchProvider;
   onSelectResult: (result: ReaderSearchResult, query: string) => void;
+  privateMode?: boolean;
 }
 
 export function SearchPanel({
@@ -24,6 +25,7 @@ export function SearchPanel({
   chapters,
   searchProvider,
   onSelectResult,
+  privateMode = false,
 }: SearchPanelProps) {
   const [query, setQuery] = useState('');
   const [remoteResults, setRemoteResults] = useState<ReaderSearchResult[]>([]);
@@ -140,6 +142,7 @@ export function SearchPanel({
             value={query}
             onChange={setQuery}
             placeholder="Search this book…"
+            privateMode={privateMode}
           />
         </div>
 

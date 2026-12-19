@@ -46,7 +46,7 @@ export function PrivateLibraryTransfer({ signal, onClose, onTransfer }: {
     {moveIds && <div className={styles.dialogText}>
       <p>{moveIds.length === 1 ? 'The selected book will be encrypted and verified before its ordinary Library original is removed.' :
         `Each of the ${moveIds.length} selected books will be encrypted and verified before its ordinary Library original is removed.`}</p>
-      <p>Books assigned to a Shelf or Series can be copied. Moving a book removes its ordinary Library entry and cannot guarantee secure erasure of older browser storage or backups.</p>
+      <p>Books assigned to a Shelf or Series can be copied. Moving removes the ordinary Library copy and cannot guarantee secure erasure of older browser storage or backups. Private copies are not included in ordinary Library backups, and Private Mode backups are currently unavailable.</p>
       <div className={styles.actions}>
         <Button ref={backButton} onClick={close}>Back</Button>
         <Button variant="danger" onClick={() => onTransfer(moveIds, 'move')}>Confirm Move</Button>

@@ -37,13 +37,14 @@ function selectedQuote(stage: HTMLElement | null, chapterId: string, cfi?: strin
   }
 }
 
-export function ReaderAnnotations({ store, bookId, stage, chapterId, progress, onSelect }: {
+export function ReaderAnnotations({ store, bookId, stage, chapterId, progress, onSelect, privateMode = false }: {
   store: NonNullable<ReaderData['annotations']>;
   bookId: string;
   stage: RefObject<HTMLElement | null>;
   chapterId: string;
   progress: Pick<ReadingProgress, 'epubCfi' | 'overallProgress'> | null;
   onSelect: (bookmark: Bookmark) => void;
+  privateMode?: boolean;
 }) {
   const [annotations, setAnnotations] = useState(store.initial);
   const [open, setOpen] = useState(false);
@@ -103,7 +104,15 @@ export function ReaderAnnotations({ store, bookId, stage, chapterId, progress, o
         {error && <p role="alert">{error}</p>}
         {(quote || editing) ? <>
           <blockquote>{(quote ?? editing)?.selectedText}</blockquote>
-          <label>Note <textarea value={note} maxLength={10_000} onChange={(event) => setNote(event.target.value)} /></label>
+          <label>Note <textarea
+            value={note}
+            maxLength={10_000}
+            autoComplete={privateMode ? 'off' : undefined}
+            autoCorrect={privateMode ? 'off' : undefined}
+            autoCapitalize={privateMode ? 'off' : undefined}
+            spellCheck={privateMode ? false : undefined}
+            onChange={(event) => setNote(event.target.value)}
+          /></label>
           <Button variant="primary" loading={pending} onClick={() => void save()}>{editing ? 'Save note' : 'Save highlight'}</Button>
         </> : <p>Select text in the book, then open Highlights and notes to save it.</p>}
         {annotations.map((annotation) => <div key={annotation.id} className={styles.annotation}>

@@ -415,12 +415,30 @@ describe('Private Mode routes and settings', () => {
     expect(read).toHaveBeenCalledTimes(1);
     const title = screen.getByText('Protected reader title');
     expect(title.closest('.theme')).not.toBeNull();
+    // Document search inside the private reader applies browser input privacy attributes and remains functional.
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    const searchField = screen.getByRole('textbox', { name: 'Search this book…' });
+    expect(searchField).toHaveAttribute('autocomplete', 'off');
+    expect(searchField).toHaveAttribute('autocorrect', 'off');
+    expect(searchField).toHaveAttribute('autocapitalize', 'off');
+    expect(searchField).toHaveAttribute('spellcheck', 'false');
+    fireEvent.change(searchField, { target: { value: 'encrypted' } });
+    fireEvent.keyDown(searchField, { key: 'Enter' });
+    expect(await screen.findByText('Found 1 result')).toBeInTheDocument();
+    click('Close search');
+    expect(screen.queryByRole('dialog', { name: 'Search in Book' })).not.toBeInTheDocument();
+
     const selection = document.getSelection()!;
     const range = document.createRange();
     range.selectNodeContents(screen.getByText('encrypted document'));
     selection.removeAllRanges();
     selection.addRange(range);
     click('Highlights and notes');
+    const noteField = field('Note');
+    expect(noteField).toHaveAttribute('autocomplete', 'off');
+    expect(noteField).toHaveAttribute('autocorrect', 'off');
+    expect(noteField).toHaveAttribute('autocapitalize', 'off');
+    expect(noteField).toHaveAttribute('spellcheck', 'false');
     fill('Note', 'Private note from the reader');
     click('Save highlight');
     expect(await screen.findByText('Private note from the reader')).toBeInTheDocument();

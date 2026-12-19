@@ -964,6 +964,10 @@ export const ArchiveReader = memo(function ArchiveReader({
                 type="text"
                 className={styles.searchInput}
                 placeholder="Search archive files…"
+                autoComplete={privateReader ? 'off' : undefined}
+                autoCorrect={privateReader ? 'off' : undefined}
+                autoCapitalize={privateReader ? 'off' : undefined}
+                spellCheck={privateReader ? false : undefined}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />

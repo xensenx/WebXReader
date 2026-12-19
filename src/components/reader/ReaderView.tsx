@@ -809,7 +809,7 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
           </>}
           {data.annotations && <ReaderAnnotations store={data.annotations} bookId={book.id} stage={readerStageRef}
             chapterId={activeChapterId} progress={liveProgress}
-            onSelect={handleSelectBookmark} />}
+            onSelect={handleSelectBookmark} privateMode={privateMode} />}
           <button
             className={`${styles.iconBtn} ${tocOpen ? styles.iconBtnActive : ''}`}
             onClick={() => setTocOpen((p) => !p)}
@@ -1124,6 +1124,7 @@ export function ReaderSurface({ bookId, data, seriesContext, goBack, backLabel, 
         chapters={chapters}
         searchProvider={isArchive ? searchArchiveEntries : isEpub || isPdf || isDjvu ? searchProvider : undefined}
         title={isArchive ? 'Search Archive Entries' : undefined}
+        privateMode={privateMode}
         onSelectResult={(result, query) => {
           if (isArchive) archiveReaderRef.current?.goToEntry(result.chapterId);
           else handleSelectSearchResult(result, query);

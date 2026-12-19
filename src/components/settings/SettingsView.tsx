@@ -172,10 +172,10 @@ export function SettingsView() {
         ? ` ${omittedTableOfContents} books were saved without their table of contents because it exceeds the backup limits; the rest of their data is included.`
         : '';
       setStatusMessage((mode === 'metadata-only'
-        ? 'Reading-data backup downloaded. It contains no document files; save those separately.'
+        ? 'Ordinary Library reading-data backup downloaded. It contains no document files or Private Mode data; save source books separately.'
         : missingContent
-          ? `Backup downloaded. ${missingContent} books have metadata only because their document content is unavailable.`
-          : 'Complete backup file downloaded.') + tocNotice);
+          ? `Library backup downloaded. ${missingContent} books have metadata only because their document content is unavailable. Private Mode is not included.`
+          : 'Library backup downloaded. It contains ordinary Library data only; Private Mode is not included.') + tocNotice);
     } catch (err) {
       alert(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -585,7 +585,7 @@ export function SettingsView() {
                 <div className={styles.cardTitleGroup}>
                   <h2 className={styles.cardTitle}>Backup & Restoration</h2>
                   <p className={styles.cardDesc}>
-                    Export, import, reset preferences, or wipe library data
+                    Export, restore, reset preferences, or clear ordinary Library data. Private Mode is separate; encrypted Private Mode backup and restoration are not currently available.
                   </p>
                 </div>
               </div>
@@ -594,7 +594,8 @@ export function SettingsView() {
                 <div className={styles.rowCol}>
                   <span className={styles.rowLabel}>Export Library Backup</span>
                   <span className={styles.rowDesc}>
-                    Save a JSON backup of books, available document content, reading data, and settings.
+                    Save a JSON backup of ordinary Library books, available document content, reading data, and settings.
+                    Private Mode books and reading data are not included; encrypted Private Mode backup and restoration are not currently available.
                     The JSON file limit is 100 MB. Books without stored content are identified as metadata only; larger books can be exported individually.
                   </span>
                 </div>
@@ -612,7 +613,7 @@ export function SettingsView() {
                 <div className={styles.rowCol}>
                   <span className={styles.rowLabel}>Export Reading Data Only</span>
                   <span className={styles.rowDesc}>
-                    Save book details, progress, bookmarks, annotations, series, and settings without document files. Use this when the full JSON backup exceeds 100 MB; export source books separately.
+                    Save ordinary Library book details, progress, bookmarks, annotations, series, and settings without document files or Private Mode data. Use this when the ordinary JSON backup exceeds 100 MB; export source books separately.
                   </span>
                 </div>
                 <Button variant="secondary" size="sm" icon={<Download size={15} />}
@@ -625,7 +626,7 @@ export function SettingsView() {
                 <div className={styles.rowCol}>
                   <span className={styles.rowLabel}>Restore Library Backup</span>
                   <span className={styles.rowDesc}>
-                    Restore books and personal reading data from a previously saved WebXReader JSON file. Existing books are left untouched.
+                    Restore ordinary Library books and reading data from a previously saved WebXReader JSON file. Private Mode is not affected; encrypted Private Mode restoration is not currently available. Existing ordinary books are left untouched.
                   </span>
                 </div>
                 <div>
@@ -654,7 +655,7 @@ export function SettingsView() {
                       Clear Library Data
                     </span>
                     <span className={styles.rowDesc}>
-                      Permanently erase books, reading progress, bookmarks, annotations, and book-specific reader settings. General site preferences stay saved.
+                      Permanently erase ordinary Library books, reading progress, bookmarks, annotations, and book-specific reader settings. Private Mode and general site preferences are not cleared.
                     </span>
                   </div>
                   <Button
@@ -716,7 +717,7 @@ export function SettingsView() {
         onClose={() => setClearConfirmOpen(false)}
         onConfirm={handleClearDatabase}
         title="Clear Library Data?"
-        message="This permanently deletes imported books, reading progress, bookmarks, annotations, covers, and book-specific reader settings. General site preferences are stored separately in browser local storage and will remain saved."
+        message="This permanently deletes ordinary Library books, reading progress, bookmarks, annotations, covers, and book-specific reader settings. Private Mode data is stored separately and will not be cleared. General site preferences are stored separately in browser local storage and will remain saved."
         confirmLabel="Clear Library Data"
         variant="danger"
       />
