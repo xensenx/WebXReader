@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, us
 import { flushSync } from 'react-dom';
 import { UNSAFE_DataRouterContext, useNavigate } from 'react-router-dom';
 import { useWorkspace } from '../../app/workspace-context';
-import { DEFAULT_PRIVATE_RETENTION } from '../../core/private-storage/retention';
+import { DEFAULT_PRIVATE_RETENTION, type PrivateRetention } from '../../core/private-storage/retention';
 import { subscribeVaultEvents } from '../../features/private-mode/vault-events';
 import { usePrivateSessionController } from '../../features/private-mode/private-session-context';
 import { loadPrivateCatalog, type PrivateCatalog } from '../../features/private-mode/private-library';
@@ -101,7 +101,9 @@ export default function PrivateModePage() {
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   const dispatchKey = useCallback((event: KeyboardEvent) => keyHandler.current(event), []);
   const connection = useRef<Awaited<ReturnType<typeof unlockPrivateMode>> | null>(null);
+  const entryLifetime = useRef<AbortController | null>(null);
   const retention = useRef(DEFAULT_PRIVATE_RETENTION);
+  const getRetention = useCallback(() => retention.current, []);
   useLayoutEffect(() => {
     if (state.kind === 'ready') retention.current = state.configuration?.retention ?? DEFAULT_PRIVATE_RETENTION;
   }, [state]);
@@ -131,14 +133,21 @@ export default function PrivateModePage() {
   useLayoutEffect(() => {
     document.title = 'WebXReader';
     const lifetime = new AbortController();
-    // Strict Mode may restart this setup before the first microtask.
-    void Promise.resolve().then(() => resumeRetained(lifetime.signal));
+    entryLifetime.current = lifetime;
     return () => {
       lifetime.abort();
+      entryLifetime.current = null;
       const active = connection.current;
       connection.current = null;
       if (active) sessionOwner.release(active);
     };
+  }, [sessionOwner]);
+
+  useEffect(() => {
+    const lifetime = entryLifetime.current;
+    // Strict Mode can replay layout effects after their microtasks, during the passive
+    // effect flush. Claim the one-shot retained connection only after that flush.
+    if (lifetime) void Promise.resolve().then(() => resumeRetained(lifetime.signal));
   }, [sessionOwner]);
 
   function clearDraft() {
@@ -172,20 +181,25 @@ export default function PrivateModePage() {
     setStep('entry');
   }
 
-  function leavePrivateMode(lock: boolean) {
-    if (surface.current) surface.current.hidden = true;
-    document.getSelection()?.removeAllRanges();
+  function leavePrivateMode(lock: boolean, policy: PrivateRetention, authorizedOnly = false): boolean {
     const active = connection.current;
     connection.current = null;
     if (active) {
       if (lock) sessionOwner.release(active);
-      else sessionOwner.suspend(active, retention.current);
+      else if (!sessionOwner.suspend(active, policy, !authorizedOnly)) {
+        connection.current = active;
+        return false;
+      }
     }
+    if (surface.current) surface.current.hidden = true;
+    document.getSelection()?.removeAllRanges();
     if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
     clearDraft();
     setOpeningSession(undefined);
+    setResuming(false);
     setUnlocked(undefined);
     setReader(undefined);
+    return true;
   }
 
   const unlockedSession = unlocked?.session;
@@ -230,6 +244,17 @@ export default function PrivateModePage() {
     return () => setPresentation?.('ordinary');
   }, [presentation, setPresentation]);
 
+  function emergencyLock() {
+    escapeAt.current = undefined;
+    if (surface.current) surface.current.hidden = true;
+    document.getSelection()?.removeAllRanges();
+    flushSync(() => {
+      returnToEntry();
+      sessionOwner.lock();
+      navigate('/', { replace: true });
+    });
+  }
+
   const onPrivateKey = useEffectEvent((event: KeyboardEvent) => {
     if (reader && (event.ctrlKey || event.metaKey) && ['p', 's'].includes(event.key.toLowerCase())) {
       event.preventDefault();
@@ -245,13 +270,7 @@ export default function PrivateModePage() {
     escapeAt.current = undefined;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (surface.current) surface.current.hidden = true;
-    document.getSelection()?.removeAllRanges();
-    flushSync(() => {
-      returnToEntry();
-      sessionOwner.lock();
-      navigate('/', { replace: true });
-    });
+    emergencyLock();
   });
   const onPageHide = useEffectEvent(() => {
     if (surface.current) surface.current.hidden = true;
@@ -282,8 +301,12 @@ export default function PrivateModePage() {
         returnToEntry();
       }} />;
   }
-  if (resuming) {
-    return <PrivateModeFrame busy />;
+  if (resuming && !unlocked) {
+    return <>
+      <div ref={surface} className={styles.privateSurface}><PrivateModeFrame busy /></div>
+      {dataRouter && <PrivateExitPrompt surface={surface} onExit={leavePrivateMode} getRetention={getRetention}
+        canBlock={() => !!connection.current && !connection.current.session.signal.aborted} />}
+    </>;
   }
   if (unlocked) {
     const invalidate = () => {
@@ -295,6 +318,7 @@ export default function PrivateModePage() {
     return <>
       <div ref={surface} className={styles.privateSurface}>
       <PrivateLibraryWorkspace session={unlocked.session} initial={unlocked.catalog} initialOrganization={unlocked.organization}
+        onLockAndExit={emergencyLock}
         onOrdinaryChange={workspace?.refreshOrdinaryLibrary} onInvalidated={invalidate}
         onCatalogChange={(catalog) => setUnlocked((current) => current && { ...current, catalog })}
         onOpen={(id, ids) => {
@@ -316,7 +340,7 @@ export default function PrivateModePage() {
         onKeyDown={dispatchKey} onInvalidated={invalidate} />}
       </PrivateLibraryWorkspace>
       </div>
-      {dataRouter && <PrivateExitPrompt surface={surface} onExit={leavePrivateMode}
+      {dataRouter && <PrivateExitPrompt surface={surface} onExit={leavePrivateMode} getRetention={getRetention}
         canBlock={() => connection.current?.session === unlocked.session && !unlocked.session.signal.aborted} />}
     </>;
   }

@@ -437,6 +437,7 @@ export function ApplicationShell({ blocked, searchHistory, onRecordSearch }: App
           toolsHasActiveFilters={hasTools && toolsActiveFilters}
           toolsHasSelectedBooks={hasLibrary && toolsHasSelectedBooks}
           onToggleTools={hasTools ? () => setToolsVisibility(!toolsOpen) : undefined}
+          onLockAndExit={privateLibrary?.onLockAndExit}
         />}
 
         <div className={styles.body}>

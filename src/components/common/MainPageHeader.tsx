@@ -2,12 +2,14 @@
 import {
   ExternalLink,
   Menu,
+  LockKeyhole,
   PanelLeftClose,
   PanelLeftOpen,
   SlidersHorizontal,
 } from 'lucide-react';
 import { endLogoDrag, startLogoDrag } from '../../features/easter-egg/logo-drag';
 import { Modal } from './Modal';
+import { TooltipButton } from './TooltipButton';
 import styles from './MainPageHeader.module.css';
 
 interface MainPageHeaderProps {
@@ -25,6 +27,7 @@ interface MainPageHeaderProps {
   toolsExpanded?: boolean;
   toolsId?: string;
   onToggleTools?: () => void;
+  onLockAndExit?: () => void;
   toolsToggleRef?: Ref<HTMLButtonElement>;
   toolsHasActiveFilters?: boolean;
   toolsHasSelectedBooks?: boolean;
@@ -45,6 +48,7 @@ export function MainPageHeader({
   toolsExpanded = false,
   toolsId,
   onToggleTools,
+  onLockAndExit,
   toolsToggleRef,
   toolsHasActiveFilters = false,
   toolsHasSelectedBooks = false,
@@ -60,7 +64,7 @@ export function MainPageHeader({
   const showToolsDot = !toolsExpanded && (toolsHasActiveFilters || toolsHasSelectedBooks);
 
   return (
-    <header className={styles.header}>
+    <header className={styles.header} data-private-lock={onLockAndExit ? true : undefined}>
       <div className={styles.leading}>
         <button
           ref={toggleRef}
@@ -110,9 +114,13 @@ export function MainPageHeader({
         </div>
       )}
 
-      {(actions || onToggleTools) && (
+      {(actions || onToggleTools || onLockAndExit) && (
         <div className={styles.actions}>
           {actions}
+          {onLockAndExit && <TooltipButton className={styles.toggle} alignEnd label="Lock and exit Private Mode"
+            tooltip="Lock and exit — Press Esc twice to lock and exit Private Mode." onClick={onLockAndExit}>
+            <LockKeyhole size={18} aria-hidden="true" />
+          </TooltipButton>}
           {onToggleTools && (
             <button
               ref={toolsToggleRef}

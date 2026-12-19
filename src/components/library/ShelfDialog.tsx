@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { Info } from 'lucide-react';
 import { ordinaryLibraryOperations, type LibraryOperations } from '../../features/library/library-environment';
 import {
@@ -13,6 +13,7 @@ import type { BookShelf, LibraryLayout } from '../../types/book';
 import { BookPicker } from '../common/BookPicker';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
+import { TooltipButton } from '../common/TooltipButton';
 import styles from './ShelfDialog.module.css';
 
 export type ShelfDialogRequest =
@@ -29,42 +30,9 @@ const SHELF_TOOLTIP_TEXT =
 const noBooks: string[] = [];
 
 function ShelfInfoTooltip() {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const tooltipId = useId();
-  const open = (hovered || focused) && !dismissed;
-
-  return (
-    <span
-      className={styles.tooltipAnchor}
-      onMouseEnter={() => { setDismissed(false); setHovered(true); }}
-      onMouseLeave={() => { setHovered(false); setDismissed(false); }}
-    >
-      <button
-        type="button"
-        className={styles.infoButton}
-        aria-label="About shelves"
-        aria-describedby={open ? tooltipId : undefined}
-        onFocus={() => { setDismissed(false); setFocused(true); }}
-        onBlur={() => { setFocused(false); setDismissed(false); }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && open) {
-            event.stopPropagation();
-            event.nativeEvent.stopPropagation();
-            setDismissed(true);
-          }
-        }}
-      >
-        <Info size={16} aria-hidden="true" />
-      </button>
-      {open && (
-        <span id={tooltipId} role="tooltip" className={styles.tooltip}>
-          {SHELF_TOOLTIP_TEXT}
-        </span>
-      )}
-    </span>
-  );
+  return <TooltipButton className={styles.infoButton} label="About shelves" tooltip={SHELF_TOOLTIP_TEXT}>
+    <Info size={16} aria-hidden="true" />
+  </TooltipButton>;
 }
 
 export function ShelfDialog({ request, books, membership, shelves, layout, onClose, onSaved, operations = ordinaryLibraryOperations, privateMode }: {

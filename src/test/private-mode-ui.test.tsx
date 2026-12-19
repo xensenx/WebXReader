@@ -2,18 +2,22 @@ import { webcrypto } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { IDBFactory } from 'fake-indexeddb';
+import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WorkspaceRoutes from '../app/WorkspaceRoutes';
+import App from '../App';
+import { TERMS_VERSION } from '../app/legal';
+import { PRIVATE_RETENTION_OPTIONS } from '../core/private-storage/retention';
 import { SettingsProvider } from '../app/providers/SettingsContext';
 import { openIndexedDbVault, PRIVATE_VAULT_DB_NAME } from '../core/private-storage/indexeddb-vault';
 import { VaultSession } from '../core/private-storage/vault-session';
 import { RECOVERY_QUESTIONS } from '../features/private-mode/credentials';
 import { bookMetadata } from '../features/private-mode/private-library';
 import { DEFAULT_SETTINGS, type Book } from '../types/book';
-import { clearDatabase, createShelf, getBook, listBooks, listShelves, saveBookBundle, saveSettings } from '../core/storage/database';
+import { clearDatabase, createShelf, getBook, listBooks, listShelves, saveBookBundle, saveSettings, saveTermsAcceptance } from '../core/storage/database';
 import { configurePrivateMode, readPrivateConfiguration, setPrivateRetention, unlockPrivateMode } from '../features/private-mode/vault-access';
 import * as vaultAccess from '../features/private-mode/vault-access';
 import { CredentialWorker } from './private-vault-test-worker';
@@ -198,7 +202,9 @@ describe('Private Mode routes and settings', () => {
     expect(await readHeader()).toBeUndefined();
     fireEvent.click(acknowledgement());
     click('Configure Private Mode');
-    expect(await screen.findByRole('main', { name: 'Private Library' })).toHaveFocus();
+    const library = await screen.findByRole('main', { name: 'Private Library' });
+    expect(library).not.toHaveFocus();
+    expect(library).toHaveAttribute('tabindex', '0');
     expect(screen.getByText('Your private library is empty')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Import Book' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Import from Library' })).toBeEnabled();
@@ -586,6 +592,7 @@ describe('Private Mode routes and settings', () => {
     fireEvent.click(shelf);
     expect(view.router.state.location.pathname).toBe('/private-mode');
     const card = await screen.findByRole('button', { name: 'Private first sentinel by Private author' });
+    expect(screen.getByRole('main', { name: 'Private Library' })).not.toHaveFocus();
     fireEvent.contextMenu(card, { button: 2 });
     expect(screen.queryByRole('menuitem', { name: 'Export File' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Add to series' })).not.toBeInTheDocument();
@@ -731,13 +738,105 @@ describe('Private Mode routes and settings', () => {
     expect(screen.getByRole('banner').closest('.theme')).toBeNull();
     navigateLink('Private mode');
     expect((await screen.findByRole('main', { name: 'Private Library' })).closest('.theme')).not.toBeNull();
+    expect(screen.getByRole('main', { name: 'Private Library' })).not.toHaveFocus();
     expect(screen.getByText('Retained private book')).toBeInTheDocument();
     expect(unlock).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog', { name: 'Opening Private Mode' })).not.toBeInTheDocument();
     navigateLink('Library');
-    fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Lock and exit' }));
+    expect(view.router.state.location.pathname).toBe('/');
+    expect(screen.queryByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' })).not.toBeInTheDocument();
+    navigateLink('Private mode');
+    await screen.findByRole('main', { name: 'Private Library' });
+    const lockButton = screen.getByRole('button', { name: 'Lock and exit Private Mode' });
+    fireEvent.focus(lockButton);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Lock and exit — Press Esc twice to lock and exit Private Mode.');
+    fireEvent.click(lockButton);
+    expect(view.router.state.location.pathname).toBe('/');
+    expect(screen.queryByText('Retained private book')).not.toBeInTheDocument();
     navigateLink('Private mode');
     await waitPrompt();
+  }, 15000);
+
+  it.each(PRIVATE_RETENTION_OPTIONS)('retains authentication across production hash-router routes in Strict Mode (%s)', async (policy) => {
+    await seed('Hash route retention sentinel');
+    const config = (await readPrivateConfiguration(signal()))!;
+    await setPrivateRetention(config.vaultId, policy);
+    await saveTermsAcceptance({ accepted: true, termsVersion: TERMS_VERSION, acceptedAt: Date.now() });
+    window.history.replaceState(null, '', '/#/private-mode');
+    const view = render(<StrictMode><App /></StrictMode>);
+    const unlock = vi.spyOn(VaultSession, 'unlock');
+    const nativeNavigate = (name: string) => within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name }).click();
+    const waitNative = async (condition: () => boolean) => {
+      for (let attempt = 0; attempt < 150 && !condition(); attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(condition()).toBe(true);
+    };
+    const inPrivate = () => !!screen.queryByRole('main', { name: 'Private Library' });
+    const ordinaryAt = (name: string) => !inPrivate() && within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name }).getAttribute('aria-current') === 'page';
+    let time: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      await unlockFromPrompt();
+      navigateLink('Settings');
+      const expected = policy === 'manual' ? 'until you manually lock it, refresh, or close this page'
+        : policy === 60 ? '1 hour' : policy === 1 ? '1 minute' : `${policy} minutes`;
+      expect(exitDialog()).toHaveTextContent(expected);
+      const now = Date.now();
+      time = vi.spyOn(Date, 'now').mockReturnValue(now);
+      fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+      await screen.findByText('Application Theme');
+      // Real route clicks are concurrent React updates, not Testing Library's synchronous act flush.
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+      nativeNavigate('Private mode');
+      await waitNative(inPrivate);
+      expect(screen.getByText('Hash route retention sentinel')).toBeInTheDocument();
+      const destinations = policy === 'manual' ? ['Series', 'Stats', 'About', 'Privacy Policy', 'Terms of Use', 'Settings'] : ['Library'];
+      for (const name of destinations) {
+        nativeNavigate(name);
+        await waitNative(() => ordinaryAt(name));
+        expect(screen.queryByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' })).not.toBeInTheDocument();
+        nativeNavigate('Private mode');
+        await waitNative(inPrivate);
+      }
+      time.mockReturnValue(now + (policy === 'manual' ? 24 * 60 * 60_000 : policy * 60_000 - 1_000));
+      nativeNavigate('Library');
+      await waitNative(() => ordinaryAt('Library'));
+      if (policy !== 'manual') time.mockReturnValue(now + policy * 60_000 + 1);
+      nativeNavigate('Private mode');
+      await waitNative(policy === 'manual' ? inPrivate : () => !!screen.queryByRole('button', { name: 'Forgot password?' }));
+      expect(unlock).toHaveBeenCalledTimes(1);
+    } finally {
+      time?.mockRestore();
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      view.unmount();
+      window.history.replaceState(null, '', '/');
+    }
+  }, 15000);
+
+  it('requires confirmation for the next departure when the authorization expires inside Private Mode', async () => {
+    await seed('Active authorization sentinel');
+    const config = (await readPrivateConfiguration(signal()))!;
+    await setPrivateRetention(config.vaultId, 1);
+    const view = app();
+    await unlockFromPrompt();
+    const now = Date.now();
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      navigateLink('Library');
+      fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+      navigateLink('Private mode');
+      await screen.findByRole('main', { name: 'Private Library' });
+      time.mockReturnValue(now + 60_001);
+      expect(screen.getByText('Active authorization sentinel')).toBeInTheDocument();
+      navigateLink('Settings');
+      expect(exitDialog()).toBeInTheDocument();
+      expect(view.router.state.location.pathname).toBe('/private-mode');
+      fireEvent.click(within(exitDialog()).getByRole('button', { name: 'Exit' }));
+      expect(view.router.state.location.pathname).toBe('/settings');
+      navigateLink('Private mode');
+      await screen.findByRole('main', { name: 'Private Library' });
+      navigateLink('Library');
+      expect(view.router.state.location.pathname).toBe('/');
+      expect(screen.queryByRole('dialog', { name: 'Do you want to exit and lock Private Mode?' })).not.toBeInTheDocument();
+    } finally { time.mockRestore(); }
   }, 15000);
 
   it('honors the persisted duration even if an expired timer has not yet been delivered', async () => {

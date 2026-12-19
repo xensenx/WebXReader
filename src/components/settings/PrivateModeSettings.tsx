@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { usePrivateConfiguration, useVaultTask } from '../../features/private-mode/use-private-mode';
 import { clearPrivateMode, setPrivateRetention } from '../../features/private-mode/vault-access';
 import { subscribeVaultEvents } from '../../features/private-mode/vault-events';
-import { DEFAULT_PRIVATE_RETENTION, PRIVATE_RETENTION_OPTIONS, normalizePrivateRetention, type PrivateRetention } from '../../core/private-storage/retention';
+import { DEFAULT_PRIVATE_RETENTION, PRIVATE_RETENTION_OPTIONS, normalizePrivateRetention, formatPrivateRetention, type PrivateRetention } from '../../core/private-storage/retention';
 import { Button } from '../common/Button';
 import { DropdownSelect } from '../common/DropdownSelect';
 import { Modal } from '../common/Modal';
@@ -69,7 +69,7 @@ export default function PrivateModeSettings() {
             void changeRetention(normalizePrivateRetention(value === 'manual' ? value : Number(value)));
           }} options={PRIVATE_RETENTION_OPTIONS.map((option) => ({
             value: String(option),
-            label: option === 'manual' ? 'Until manually locked' : option === 60 ? '1 hour' : option === 1 ? '1 minute' : `${option} minutes`,
+            label: formatPrivateRetention(option),
           }))} />
       </div>}
       {preferenceError && <p role="alert">{preferenceError}</p>}

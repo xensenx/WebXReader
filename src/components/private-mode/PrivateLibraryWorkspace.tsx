@@ -21,11 +21,12 @@ type ImportPhase = 'preparing' | 'encrypting' | 'verifying';
 type ImportProgress = { item: number; total: number; phase: ImportPhase | 'cancelling' | 'refreshing'; fraction?: number };
 
 /** Owns only one active vault's library adapter, while LibraryView owns the shared UI. */
-export function PrivateLibraryWorkspace({ session, initial, initialOrganization, onInvalidated, onOrdinaryChange, onCatalogChange, onOpen, children }: {
+export function PrivateLibraryWorkspace({ session, initial, initialOrganization, onInvalidated, onOrdinaryChange, onCatalogChange, onOpen, onLockAndExit, children }: {
   session: VaultSession;
   initial: PrivateCatalog;
   initialOrganization: PrivateOrganization;
   onInvalidated: () => void;
+  onLockAndExit: () => void;
   onCatalogChange: (catalog: PrivateCatalog) => void;
   onOpen: (id: string, orderedIds: string[]) => void;
   onOrdinaryChange?: () => Promise<void>;
@@ -33,8 +34,8 @@ export function PrivateLibraryWorkspace({ session, initial, initialOrganization,
 }) {
   const workspace = useWorkspace();
   const register = workspace?.setPrivateLibraryEnvironment;
-  const callbacks = useRef({ onInvalidated, onOrdinaryChange, onCatalogChange, onOpen });
-  useLayoutEffect(() => { callbacks.current = { onInvalidated, onOrdinaryChange, onCatalogChange, onOpen }; }, [onInvalidated, onOrdinaryChange, onCatalogChange, onOpen]);
+  const callbacks = useRef({ onInvalidated, onOrdinaryChange, onCatalogChange, onOpen, onLockAndExit });
+  useLayoutEffect(() => { callbacks.current = { onInvalidated, onOrdinaryChange, onCatalogChange, onOpen, onLockAndExit }; }, [onInvalidated, onOrdinaryChange, onCatalogChange, onOpen, onLockAndExit]);
   const [catalog, setCatalog] = useState(initial);
   const [shelves, setShelves] = useState<BookShelf[]>(initialOrganization.shelves);
   const [settings, setSettings] = useState<UserSettings>({ ...DEFAULT_SETTINGS, ...initialOrganization.settings });
@@ -209,12 +210,13 @@ export function PrivateLibraryWorkspace({ session, initial, initialOrganization,
   const openImport = useCallback(() => { if (!work.current && !session.signal.aborted) fileInput.current?.click(); }, [session]);
   const importFromLibrary = useCallback(() => { if (!work.current && !session.signal.aborted) setPicker(true); }, [session]);
   const dropFiles = useCallback((files: File[]) => { void run({ operation: 'file', files }); }, [run]);
+  const lockAndExit = useCallback(() => { if (!session.signal.aborted) callbacks.current.onLockAndExit(); }, [session]);
   const environment = useMemo<PrivateLibraryEnvironment>(() => ({
     library, shelves, shelvesLoading, shelvesError, refreshShelves, settings, updateSettings, operations, viewState,
     shelfId, openShelf, librarySearch: query, setLibrarySearch, openBook, openImport, importFromLibrary, dropFiles,
-    importBusy: !!progress, signal: session.signal,
+    importBusy: !!progress, signal: session.signal, onLockAndExit: lockAndExit,
   }), [library, shelves, shelvesLoading, shelvesError, refreshShelves, settings, updateSettings, operations, viewState, shelfId,
-    openShelf, query, setLibrarySearch, openBook, openImport, importFromLibrary, dropFiles, progress, session]);
+    openShelf, query, setLibrarySearch, openBook, openImport, importFromLibrary, dropFiles, progress, session, lockAndExit]);
   useLayoutEffect(() => {
     if (!session.signal.aborted) register?.(environment);
     return () => register?.(undefined);

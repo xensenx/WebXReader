@@ -86,11 +86,6 @@ export function LibraryView({ onReady, shelfId, privateEnvironment, extraContent
   const { getLibraryViewState, saveLibraryViewState, updateLibraryScroll } = privateEnvironment?.viewState ?? ordinaryLibraryViewState;
   const { books, refreshBooks, removeBook, removeBooks, toggleFavorite, updateReadingStatus, toggleArchive } = library;
   const loading = library.loading || shelvesLoading;
-  const isPrivateLibrary = !!privateEnvironment;
-  const mainRef = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (isPrivateLibrary && !loading && document.activeElement === document.body) mainRef.current?.focus({ preventScroll: true });
-  }, [isPrivateLibrary, loading]);
   const shelfIndex = useMemo(() => indexShelves(books, shelves), [books, shelves]);
   const shelf = shelfId ? shelfIndex.byId.get(shelfId)?.shelf : undefined;
   const ordinarySettings = useSettingsContext();
@@ -719,7 +714,6 @@ export function LibraryView({ onReady, shelfId, privateEnvironment, extraContent
         filterExpansion={filterExpansion}
       />
       <main
-        ref={mainRef}
         className={styles.main}
         aria-label={privateEnvironment ? 'Private Library' : 'Library'}
         tabIndex={0}

@@ -30,5 +30,6 @@ export interface PrivateLibraryEnvironment extends ReturnType<typeof useShelves>
   importFromLibrary: () => void;
   dropFiles: (files: File[]) => void;
   importBusy: boolean;
+  onLockAndExit: () => void;
   signal: AbortSignal;
 }
