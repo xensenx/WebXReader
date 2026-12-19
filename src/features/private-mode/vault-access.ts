@@ -10,6 +10,7 @@ import { publishVaultEvent, subscribeVaultEvents } from './vault-events';
 export interface PrivateConfiguration {
   readonly questionIds: readonly RecoveryQuestionId[];
   readonly vaultId: string;
+  readonly revision: number;
   readonly retention: PrivateRetention;
 }
 
@@ -26,7 +27,12 @@ export interface VaultConnection {
 
 export async function readPrivateConfiguration(signal: AbortSignal): Promise<PrivateConfiguration | null> {
   const config = await readExistingVaultConfiguration(signal);
-  return config ? { questionIds: config.header.recovery.questionIds, vaultId: config.header.vaultId, retention: config.retention } : null;
+  return config ? {
+    questionIds: config.header.recovery.questionIds,
+    vaultId: config.header.vaultId,
+    revision: config.header.revision,
+    retention: config.retention,
+  } : null;
 }
 
 async function connect(
@@ -119,41 +125,83 @@ export async function setPrivateRetention(vaultId: string, retention: PrivateRet
   } finally { storage.close(); }
 }
 
-export async function clearPrivateMode(password: string, signal: AbortSignal): Promise<void> {
+export interface ExpectedVaultTarget {
+  readonly vaultId: string;
+  readonly revision?: number;
+}
+
+export async function clearPrivateMode(password: string, expected: ExpectedVaultTarget, signal: AbortSignal): Promise<void> {
   const storage = await openIndexedDbVault();
   try {
-    await VaultSession.reset(storage, password, { signal, onVerified: () => publishVaultEvent('revoking') });
+    await VaultSession.reset(storage, password, {
+      signal,
+      expectedVaultId: expected.vaultId,
+      expectedRevision: expected.revision,
+      onVerified: () => publishVaultEvent('revoking'),
+    });
     publishVaultEvent('reset');
   } finally { storage.close(); }
 }
 
 export interface CredentialChange {
+  readonly vaultId: string;
+  readonly revision: number;
+  readonly signal: AbortSignal;
   replace(replacement: VaultCredential, signal: AbortSignal): Promise<void>;
   dispose(): void;
 }
 
 export async function authorizeCredentialChange(credential: VaultCredential, signal: AbortSignal): Promise<CredentialChange> {
   const connection = await unlockPrivateMode(credential, signal);
+  const vaultId = connection.session.vaultId;
   const revision = connection.session.credentialRevision;
+  const revoked = new AbortController();
   // PM02 rechecks the authorizing credential when replacing a wrapper. Keep
   // the proof in this disposable closure, outside the forms and route state.
   let authorization: VaultCredential | undefined = credential;
+  let disposed = false;
+  let inFlight = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    authorization = undefined;
+    revoked.abort(new DOMException('Credential authorization ended.', 'AbortError'));
+    connection.session.signal.removeEventListener('abort', dispose);
+    globalThis.window?.removeEventListener('pagehide', dispose);
+    connection.dispose();
+  };
+  connection.session.signal.addEventListener('abort', dispose, { once: true });
+  globalThis.window?.addEventListener('pagehide', dispose);
+  if (connection.session.signal.aborted) {
+    dispose();
+    throw new DOMException('Credential authorization ended.', 'AbortError');
+  }
   return {
+    vaultId,
+    revision,
+    signal: revoked.signal,
     async replace(replacement, changeSignal) {
       const proof = authorization;
-      if (!proof) throw new DOMException('Credential authorization ended.', 'AbortError');
+      if (disposed || !proof) throw new DOMException('Credential authorization ended.', 'AbortError');
+      if (inFlight) throw new Error('A credential change is already in progress.');
       if (replacement.kind === 'password') validateNewPassword(replacement.password);
+      inFlight = true;
+      const combined = AbortSignal.any([revoked.signal, changeSignal]);
       try {
-        await connection.session.replaceCredential(revision, proof, replacement, changeSignal);
+        await connection.session.replaceCredential(revision, proof, replacement, combined);
+        dispose();
+      } catch (error) {
+        if (disposed || connection.session.signal.aborted || error instanceof VaultConflictError || error instanceof VaultAuthenticationError) {
+          dispose();
+        }
+        throw error;
       } finally {
+        inFlight = false;
         // Read the committed header even if cancellation raced with replacement.
         publishVaultEvent('configuration');
       }
     },
-    dispose() {
-      authorization = undefined;
-      connection.dispose();
-    },
+    dispose,
   };
 }
 

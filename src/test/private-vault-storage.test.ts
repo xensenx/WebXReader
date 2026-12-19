@@ -167,7 +167,7 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
     const before = await Promise.all(stores.map((name) => count(factory, name)));
     const verified = vi.fn();
 
-    await expect(VaultSession.reset(storage, 'wrong password', { exclusiveLock, onVerified: verified })).rejects.toThrow();
+    await expect(VaultSession.reset(storage, 'wrong password', { expectedVaultId: header.vaultId, exclusiveLock, onVerified: verified })).rejects.toThrow();
     expect(verified).not.toHaveBeenCalled();
     expect(await Promise.all(stores.map((name) => count(factory, name)))).toEqual(before);
     expect(await collect(session, id)).toEqual(Buffer.from(TEXT));
@@ -177,11 +177,11 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
       if (this.name === 'chunks') throw new DOMException('Simulated storage failure', 'QuotaExceededError');
       return clear.call(this);
     });
-    await expect(VaultSession.reset(storage, PASSWORD, { exclusiveLock })).rejects.toThrow();
+    await expect(VaultSession.reset(storage, PASSWORD, { expectedVaultId: header.vaultId, exclusiveLock })).rejects.toThrow();
     failure.mockRestore();
     expect(await Promise.all(stores.map((name) => count(factory, name)))).toEqual(before);
 
-    await VaultSession.reset(storage, PASSWORD, { exclusiveLock, onVerified: verified });
+    await VaultSession.reset(storage, PASSWORD, { expectedVaultId: header.vaultId, expectedRevision: header.revision, exclusiveLock, onVerified: verified });
     expect(verified).toHaveBeenCalledOnce();
     expect(await Promise.all(stores.map((name) => count(factory, name)))).toEqual(stores.map(() => 0));
     expect(await storage.readConfiguration()).toBeUndefined();
@@ -278,8 +278,9 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
     const writing = session.createDocument(source, SECRET_METADATA);
     const rejected = expect(writing).rejects.toThrow();
     await entered.promise;
+    const oldHeader = (await storage.readHeader())!;
     const second = await connect();
-    await VaultSession.reset(second, PASSWORD, { exclusiveLock });
+    await VaultSession.reset(second, PASSWORD, { expectedVaultId: oldHeader.vaultId, exclusiveLock });
     const fresh = await VaultSession.initialize(second, PASSWORD, ANSWERS, { exclusiveLock });
     sessions.push(fresh);
     pending.resolve();
@@ -539,4 +540,55 @@ describe('encrypted IndexedDB vault and revocable sessions', () => {
     expect(borrowed[1].every((byte) => byte === 0)).toBe(true);
     expect((await collect(session, otherId)).length).toBe(body.length);
   });
+
+  it('rejects a stale vault reset when a replacement vault shares the same password, including mid-verification', async () => {
+    const vaultA = (await storage.readHeader())!;
+    const second = await connect();
+    await VaultSession.reset(second, PASSWORD, { expectedVaultId: vaultA.vaultId, exclusiveLock });
+    const vaultBSession = await VaultSession.initialize(second, PASSWORD, ANSWERS, { exclusiveLock });
+    sessions.push(vaultBSession);
+    const vaultB = (await storage.readHeader())!;
+    expect(vaultB.vaultId).not.toBe(vaultA.vaultId);
+    const docB = await vaultBSession.createDocument(bytesSource(), SECRET_METADATA);
+    const verified = vi.fn();
+
+    await expect(VaultSession.reset(storage, PASSWORD, {
+      expectedVaultId: vaultA.vaultId, expectedRevision: vaultA.revision, exclusiveLock, onVerified: verified,
+    })).rejects.toMatchObject({ name: 'VaultConflictError' });
+    expect(verified).not.toHaveBeenCalled();
+    expect(vaultBSession.signal.aborted).toBe(false);
+    expect(await vaultBSession.listDocumentIds()).toEqual([docB]);
+    expect(await collect(vaultBSession, docB)).toEqual(Buffer.from(TEXT));
+    await expect(storage.clearVault(vaultA)).rejects.toMatchObject({ name: 'VaultConflictError' });
+    expect(await vaultBSession.listDocumentIds()).toEqual([docB]);
+
+    // Stale revision on the same vault is also rejected.
+    await vaultBSession.replaceCredential(vaultB.revision, recovery, password('changed password same vault'));
+    await expect(VaultSession.reset(storage, PASSWORD, {
+      expectedVaultId: vaultB.vaultId, expectedRevision: vaultB.revision, exclusiveLock, onVerified: verified,
+    })).rejects.toMatchObject({ name: 'VaultConflictError' });
+    expect(verified).not.toHaveBeenCalled();
+    expect(await vaultBSession.listDocumentIds()).toEqual([docB]);
+
+    // Replace the header directly during asynchronous verification (bypassing the lock) to verify pre-revoking + tx fences.
+    const latest = (await storage.readHeader())!;
+    const pause = deferred();
+    const entered = deferred();
+    const origPost = CredentialWorker.prototype.postMessage;
+    const workerSpy = vi.spyOn(CredentialWorker.prototype, 'postMessage').mockImplementation(function (this: CredentialWorker, ...args: Parameters<CredentialWorker['postMessage']>) {
+      entered.resolve();
+      void pause.promise.then(() => origPost.apply(this, args));
+    });
+    const resetPromise = VaultSession.reset(storage, 'changed password same vault', {
+      expectedVaultId: latest.vaultId, expectedRevision: latest.revision, exclusiveLock, onVerified: verified,
+    });
+    const rejected = expect(resetPromise).rejects.toMatchObject({ name: 'VaultConflictError' });
+    await entered.promise;
+    await put(factory, 'control', 'header', vaultA);
+    pause.resolve();
+    await rejected;
+    workerSpy.mockRestore();
+    expect(verified).not.toHaveBeenCalled();
+    expect((await storage.readHeader())?.vaultId).toBe(vaultA.vaultId);
+  }, 15000);
 });

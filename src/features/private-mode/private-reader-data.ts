@@ -182,39 +182,75 @@ export async function verifyPrivateReaderTransfer(readback: PrivateDocumentReadb
   await preparePrivateReader(readback, true);
 }
 
+export interface PrivateReaderHandle {
+  data: ReaderData;
+  release(): void;
+  hasPendingWrites(): boolean;
+  awaitPendingWrites(): Promise<void>;
+}
+
 /** Open just one committed book. The reader receives nothing until the complete stream authenticates. */
 export async function openPrivateReader(session: VaultSession, bookId: string, request: AbortSignal,
-  onWriteFailure?: (error: unknown) => void): Promise<{ data: ReaderData; release: () => void }> {
-  const signal = AbortSignal.any([session.signal, request]);
+  onWriteFailure?: (error: unknown) => void): Promise<PrivateReaderHandle> {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([session.signal, request, lifetime.signal]);
   const info = await session.getDocumentInfo(bookId, signal);
   if (!info) throw new PrivateReaderOpenError('This book is no longer in the private library.');
-  const { book, content, progress, bookmarks, annotations, baselineSettings, settings, release, validation }
+  const { book, content, progress, bookmarks, annotations, baselineSettings, settings, release: releaseBytes, validation }
     = await preparePrivateReader({
       info, signal,
       read: (consume) => session.readDocument(bookId, consume, signal),
       readState: () => session.readReaderState(bookId, signal),
     }, false);
-  const ensureBook = (id: string) => {
-    session.signal.throwIfAborted();
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    lifetime.abort(new DOMException('The private reader is closed.', 'AbortError'));
+    bookmarks.length = 0;
+    releaseBytes();
+  };
+  if (signal.aborted) {
+    release();
+    signal.throwIfAborted();
+  }
+  const pendingWrites = new Set<Promise<unknown>>();
+  const ensureBook = (id: string, operationSignal: AbortSignal = signal) => {
+    operationSignal.throwIfAborted();
     if (id !== bookId) throw new Error('Reader operation is outside the active book.');
   };
-  const update = async (callback: (current: PrivateMetadata) => PrivateMetadata) => {
-    try { await session.updateReaderState(bookId, callback); }
-    catch (error) { onWriteFailure?.(error); throw error; }
+  const update = (callback: (current: PrivateMetadata) => PrivateMetadata, operationSignal: AbortSignal = signal): Promise<void> => {
+    operationSignal.throwIfAborted();
+    const task = session.updateReaderState(bookId, (current) => {
+      operationSignal.throwIfAborted();
+      return callback(current);
+    }, operationSignal).catch((error) => {
+      if (!operationSignal.aborted) onWriteFailure?.(error);
+      throw error;
+    });
+    pendingWrites.add(task);
+    void task.finally(() => pendingWrites.delete(task)).catch(() => {});
+    return task;
   };
   const editEntity = (key: 'bookmarks' | 'annotations', id: string, value: Bookmark | Annotation | null) => update((current) => ({
     ...current, [key]: { ...(isPlainObject(current[key]) ? current[key] : {}), [id]: value && { ...value } },
   }));
   return {
     release,
+    hasPendingWrites: () => pendingWrites.size > 0,
+    async awaitPendingWrites() {
+      while (pendingWrites.size && !signal.aborted) {
+        await Promise.allSettled([...pendingWrites]);
+      }
+    },
     data: {
       kind: 'private',
       async load(id, active) {
-        ensureBook(id);
-        active.throwIfAborted();
+        const loadSignal = AbortSignal.any([signal, active]);
+        ensureBook(id, loadSignal);
         void update((current) => ({ ...current, libraryBook: {
           ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), lastOpenedAt: Date.now(),
-        } })).catch(() => {});
+        } }), loadSignal).catch(() => {});
         return { book, content };
       },
       async getProgress(id) { ensureBook(id); return progress ? { ...progress, bookId } : undefined; },
@@ -232,9 +268,9 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
       },
       async listBookmarks(id) { ensureBook(id); return [...bookmarks]; },
       async saveBookmark(value) { ensureBook(value.bookId); await editEntity('bookmarks', value.id, value); },
-      deleteBookmark: (id) => editEntity('bookmarks', id, null),
+      async deleteBookmark(id) { ensureBook(bookId); await editEntity('bookmarks', id, null); },
       async getSettings() { ensureBook(bookId); return { ...DEFAULT_SETTINGS, theme: 'midnight' }; },
-      async saveSettings() { throw new Error('Private reading settings belong to the active book.'); },
+      async saveSettings() { signal.throwIfAborted(); throw new Error('Private reading settings belong to the active book.'); },
       async getBookSettings(id) { ensureBook(id); return settings ? { ...settings, bookId } : undefined; },
       async saveBookSettings(value, replace) {
         ensureBook(value.bookId);
@@ -247,7 +283,7 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
       annotations: {
         initial: annotations,
         async save(value) { ensureBook(value.bookId); await editEntity('annotations', value.id, value); },
-        remove: (id) => editEntity('annotations', id, null),
+        async remove(id) { ensureBook(bookId); await editEntity('annotations', id, null); },
       },
     },
   };

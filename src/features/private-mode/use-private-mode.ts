@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { vaultErrorMessage, type VaultAction } from './vault-access';
 import { getPrivateConfiguration, refreshPrivateConfiguration, subscribePrivateConfiguration } from './private-configuration';
 
@@ -16,7 +16,7 @@ export function useVaultTask() {
 
   async function run<T>(
     action: VaultAction, operation: (signal: AbortSignal) => Promise<T>, success: (result: T) => void,
-    dispose?: (result: T) => void,
+    dispose?: (result: T) => void, onError?: (cause: unknown) => void,
   ) {
     if (active.current) return;
     const controller = new AbortController();
@@ -28,7 +28,10 @@ export function useVaultTask() {
       if (controller.signal.aborted) dispose?.(result);
       else success(result);
     } catch (cause) {
-      if (!controller.signal.aborted) setError(vaultErrorMessage(cause, action));
+      if (!controller.signal.aborted) {
+        setError(vaultErrorMessage(cause, action));
+        onError?.(cause);
+      }
     } finally {
       if (active.current === controller) {
         active.current = null;
@@ -37,12 +40,12 @@ export function useVaultTask() {
     }
   }
 
-  function cancel() {
+  const cancel = useCallback(() => {
     active.current?.abort();
     active.current = null;
     setPending(false);
     setError('');
-  }
+  }, []);
 
   return { run, cancel, pending, error };
 }

@@ -106,12 +106,22 @@ export class VaultSession {
   }
 
   /** Password proof is always fresh. The credentials lock excludes concurrent credential changes and Moves. */
-  static async reset(storage: VaultStorage, password: string, options: VaultSessionOptions & { onVerified?: () => void } = {}): Promise<void> {
-    const { signal = new AbortController().signal, exclusiveLock = browserVaultLock } = options;
+  static async reset(
+    storage: VaultStorage,
+    password: string,
+    options: VaultSessionOptions & { expectedVaultId: string; expectedRevision?: number; onVerified?: () => void },
+  ): Promise<void> {
+    const { signal = new AbortController().signal, exclusiveLock = browserVaultLock, expectedVaultId, expectedRevision } = options;
+    const matchesTarget = (header: VaultHeader | undefined): header is VaultHeader =>
+      !!header && header.vaultId === expectedVaultId && (expectedRevision === undefined || header.revision === expectedRevision);
+    if (!matchesTarget(await storage.readHeader(signal))) throw new VaultConflictError();
     await exclusiveLock('credentials', signal, async () => {
       const header = await storage.readHeader(signal);
-      if (!header) throw new VaultConflictError();
+      if (!matchesTarget(header)) throw new VaultConflictError();
       await unlockVault(header, { kind: 'password', password }, signal);
+      signal.throwIfAborted();
+      // Recheck before emitting 'revoking' so a header swap outside the lock cannot revoke a replacement vault.
+      await storage.checkHeader(header, signal);
       signal.throwIfAborted();
       options.onVerified?.();
       // Once the confirmed reset starts, let its atomic transaction finish even if the dialog closes.
@@ -121,6 +131,11 @@ export class VaultSession {
 
   get signal(): AbortSignal {
     return this.#controller.signal;
+  }
+
+  get vaultId(): string {
+    this.signal.throwIfAborted();
+    return this.#header.vaultId;
   }
 
   get credentialRevision(): number {

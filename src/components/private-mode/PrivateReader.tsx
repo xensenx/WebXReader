@@ -20,10 +20,12 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
   onInvalidated: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const [opened, setOpened] = useState<Awaited<ReturnType<typeof openPrivateReader>>>();
+  const [opened, setOpened] = useState<{ bookId: string; session: VaultSession; handle: Awaited<ReturnType<typeof openPrivateReader>> }>();
   const [error, setError] = useState('');
   const [writeError, setWriteError] = useState('');
   const disposeReader = useRef<() => void>(undefined);
+  const activeSignal = useRef<AbortSignal | undefined>(undefined);
+  const closing = useRef(false);
   const invalidated = useRef(onInvalidated);
   useLayoutEffect(() => { invalidated.current = onInvalidated; }, [onInvalidated]);
   const onEpubLoadFailure = useCallback(() => {
@@ -40,6 +42,8 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
   useEffect(() => {
     const lifetime = new AbortController();
     const active = AbortSignal.any([lifetime.signal, session.signal]);
+    activeSignal.current = active;
+    closing.current = false;
     let release: (() => void) | undefined;
     void openPrivateReader(session, bookId, active, (failure) => {
       if (active.aborted) return;
@@ -48,7 +52,7 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
     }).then((next) => {
       if (active.aborted) { next.release(); return; }
       release = next.release;
-      setOpened(next);
+      setOpened({ bookId, session, handle: next });
     }).catch((failure) => {
       if (active.aborted) return;
       if (failure instanceof VaultConflictError) invalidated.current();
@@ -64,8 +68,24 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
     return () => {
       dispose();
       if (disposeReader.current === dispose) disposeReader.current = undefined;
+      if (activeSignal.current === active) activeSignal.current = undefined;
     };
   }, [bookId, session]);
+
+  const current = opened && opened.bookId === bookId && opened.session === session ? opened.handle : undefined;
+  const closeReader = useCallback((navigate: () => void) => {
+    if (closing.current) return;
+    if (!current || !current.hasPendingWrites()) {
+      navigate();
+      return;
+    }
+    const active = activeSignal.current;
+    closing.current = true;
+    void current.awaitPendingWrites().finally(() => {
+      closing.current = false;
+      if (!active?.aborted) navigate();
+    });
+  }, [current]);
 
   const backLabel = 'Back to Private Library';
   const loading = <main className={styles.readerMessage}>
@@ -76,9 +96,9 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
     {writeError && <p className={styles.readerNotice} role="alert">{writeError}</p>}
     {error ? <main className={styles.readerMessage}>
       <p role="alert">{error}</p><Button onClick={onBack}>{backLabel}</Button>
-    </main> : opened ? <ReaderPrivacy.Provider value={true}>
-      <ReaderSurface bookId={bookId} data={opened.data} goBack={onBack} backLabel={backLabel}
-        onAdjacent={onAdjacent} canGoPrevious={canGoPrevious} canGoNext={canGoNext} onEpubLoadFailure={onEpubLoadFailure} />
+    </main> : current ? <ReaderPrivacy.Provider value={true}>
+      <ReaderSurface bookId={bookId} data={current.data} goBack={() => closeReader(onBack)} backLabel={backLabel}
+        onAdjacent={(direction) => closeReader(() => onAdjacent(direction))} canGoPrevious={canGoPrevious} canGoNext={canGoNext} onEpubLoadFailure={onEpubLoadFailure} />
     </ReaderPrivacy.Provider> : loading}
   </div>;
 }

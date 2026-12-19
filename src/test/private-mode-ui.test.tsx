@@ -1083,7 +1083,8 @@ describe('Private Mode routes and settings', () => {
     const sender = new BroadcastChannel('webxreader-private-vault-events');
     const storage = await openIndexedDbVault();
     try {
-      await VaultSession.reset(storage, PASSWORD, { onVerified: () => sender.postMessage('revoking') });
+      const target = (await storage.readHeader())!;
+      await VaultSession.reset(storage, PASSWORD, { expectedVaultId: target.vaultId, onVerified: () => sender.postMessage('revoking') });
       sender.postMessage('reset');
       if (mode === 'suspended') {
         await screen.findByText('Private Mode is not configured.');
@@ -1165,5 +1166,98 @@ describe('Private Mode routes and settings', () => {
     ] }, signal());
     authorized.dispose();
     expect(screen.queryByText('hidden private title')).not.toBeInTheDocument();
+  }, 15000);
+
+  it('dismisses a stale reset confirmation and leaves a replacement vault with the same password untouched', async () => {
+    const docA = (await seed('Vault A sentinel'))!;
+    app('/settings?section=private-mode');
+    expect(await screen.findByText('Private Mode is configured on this device.')).toBeInTheDocument();
+    click('Clear Private Mode');
+    const modal = screen.getByRole('dialog', { name: 'Clear Private Mode?' });
+    fill('Password', PASSWORD);
+    fireEvent.click(within(modal).getByRole('checkbox'));
+
+    // Replace vault A with vault B using the exact same password before the UI refreshes.
+    const sender = new BroadcastChannel('webxreader-private-vault-events');
+    const storage = await openIndexedDbVault();
+    try {
+      const vaultA = (await storage.readHeader())!;
+      await VaultSession.reset(storage, PASSWORD, { expectedVaultId: vaultA.vaultId });
+      const vaultBSession = await VaultSession.initialize(storage, PASSWORD, ANSWERS);
+      const docB = await vaultBSession.createDocument(
+        { size: 4, read: async () => new Uint8Array([1, 2, 3, 4]) },
+        bookMetadata({
+          title: 'Vault B sentinel', author: 'Author', description: '', language: '', publisher: '', publicationDate: '',
+          identifiers: {}, sourceFormat: 'txt', originalFilename: 'b.txt', fileSize: 4, importedAt: 1, updatedAt: 1,
+          userTags: [], userRating: null, favorite: false, archived: false, readingStatus: 'unread', lastOpenedAt: null, totalChapters: 1,
+        }, 4, 'file'),
+      );
+      const vaultB = (await storage.readHeader())!;
+      expect(vaultB.vaultId).not.toBe(vaultA.vaultId);
+      expect(docB).not.toBe(docA);
+
+      // Submitting the stale dialog must reject against vault B without clearing or revoking vault B.
+      const clearSpy = vi.spyOn(vaultAccess, 'clearPrivateMode');
+      fireEvent.click(within(modal).getByRole('button', { name: 'Clear Private Mode' }));
+      await waitFor(() => expect(clearSpy).toHaveBeenCalledTimes(1));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Private Mode changed in another tab.');
+      expect(screen.queryByRole('dialog', { name: 'Clear Private Mode?' })).not.toBeInTheDocument();
+      expect(vaultBSession.signal.aborted).toBe(false);
+      expect((await storage.readHeader())?.vaultId).toBe(vaultB.vaultId);
+      expect(await vaultBSession.listDocumentIds()).toEqual([docB]);
+
+      // Opening a fresh confirmation against vault B and receiving a remote configured event dismisses it.
+      click('Clear Private Mode');
+      const secondModal = screen.getByRole('dialog', { name: 'Clear Private Mode?' });
+      expect(within(secondModal).getByLabelText('Password', { exact: true })).toHaveValue('');
+      fill('Password', PASSWORD);
+      await act(async () => { sender.postMessage('configured'); });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Clear Private Mode?' })).not.toBeInTheDocument());
+      click('Clear Private Mode');
+      expect(within(screen.getByRole('dialog', { name: 'Clear Private Mode?' })).getByLabelText('Password', { exact: true })).toHaveValue('');
+      vaultBSession.lock();
+    } finally {
+      sender.close();
+      storage.close();
+    }
+  }, 15000);
+
+  it('enforces single-use, pagehide, and revision invalidation on temporary credential-change authorization', async () => {
+    await seed('hidden credential sentinel');
+    const change = await vaultAccess.authorizeCredentialChange({ kind: 'password', password: PASSWORD }, signal());
+    const replacing = change.replace({ kind: 'password', password: NEW_PASSWORD }, signal());
+    await expect(change.replace({ kind: 'password', password: PASSWORD }, signal())).rejects.toThrow('already in progress');
+    await replacing;
+    expect(change.signal.aborted).toBe(true);
+    await expect(change.replace({ kind: 'password', password: PASSWORD }, signal())).rejects.toMatchObject({ name: 'AbortError' });
+
+    const onPageHide = await vaultAccess.authorizeCredentialChange({ kind: 'password', password: NEW_PASSWORD }, signal());
+    expect(onPageHide.signal.aborted).toBe(false);
+    fireEvent(window, new Event('pagehide'));
+    expect(onPageHide.signal.aborted).toBe(true);
+    await expect(onPageHide.replace({ kind: 'password', password: PASSWORD }, signal())).rejects.toMatchObject({ name: 'AbortError' });
+
+    app('/settings?section=private-mode');
+    expect(await screen.findByText('Private Mode is configured on this device.')).toBeInTheDocument();
+    click('Change password');
+    fill('Password', NEW_PASSWORD);
+    click('Unlock');
+    await screen.findByLabelText('New password', { exact: true });
+
+    // Another tab changes the password (same vaultId and questionIds, new revision) while on the replace step.
+    const sender = new BroadcastChannel('webxreader-private-vault-events');
+    const storage = await openIndexedDbVault();
+    try {
+      const other = await VaultSession.unlock(storage, { kind: 'password', password: NEW_PASSWORD });
+      await other.replaceCredential(other.credentialRevision, { kind: 'password', password: NEW_PASSWORD }, { kind: 'password', password: PASSWORD });
+      other.lock();
+      await act(async () => { sender.postMessage('configuration'); });
+      expect(await screen.findByRole('alert')).toHaveTextContent('Private Mode changed in another tab. Authenticate again to continue.');
+      expect(screen.getByLabelText('Password', { exact: true })).toHaveValue('');
+      expect(screen.queryByLabelText('New password', { exact: true })).not.toBeInTheDocument();
+    } finally {
+      sender.close();
+      storage.close();
+    }
   }, 15000);
 });

@@ -699,3 +699,102 @@ it('does not make a document available when the requested decryption is cancelle
   await result;
   expect(await session.listDocumentIds()).toEqual([id]);
 });
+
+it('revokes an individual reader capability idempotently without affecting sibling readers or the parent session', async () => {
+  await seedOrdinary();
+  await transferLibraryBook(session, BOOK.id, 'copy', request(), report);
+  const [id] = await session.listDocumentIds();
+  const onWriteFailure = vi.fn();
+  const first = await openPrivateReader(session, id, request(), onWriteFailure);
+  const second = await openPrivateReader(session, id, request());
+  const progress = (await first.data.getProgress(id))!;
+  const bookmark = (await first.data.listBookmarks(id))[0];
+  const annotation = first.data.annotations!.initial[0];
+
+  first.release();
+  first.release();
+  expect(session.signal.aborted).toBe(false);
+
+  const loadAbort = new AbortController();
+  await expect(first.data.load(id, loadAbort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.getProgress(id)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.saveProgress({ ...progress, overallProgress: 0.9, lastUpdatedAt: 100 })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.listBookmarks(id)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.saveBookmark({ ...bookmark, id: 'revoked-bm' })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.deleteBookmark(bookmark.id)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.getSettings()).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.saveSettings({} as never)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.getBookSettings(id)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.saveBookSettings({ bookId: id, updatedAt: 100, fontSize: 30 })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.annotations!.save({ ...annotation, note: 'revoked note' })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(first.data.annotations!.remove(annotation.id)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(onWriteFailure).not.toHaveBeenCalled();
+
+  // Sibling reader for the same document remains usable, and closing/reopening does not revive the first.
+  await second.data.saveProgress({ ...progress, overallProgress: 0.75, lastUpdatedAt: 50 });
+  expect((await second.data.getProgress(id))?.overallProgress).toBe(0.6);
+  const reopened = await openPrivateReader(session, id, request());
+  expect((await reopened.data.getProgress(id))?.overallProgress).toBe(0.75);
+  await expect(first.data.getProgress(id)).rejects.toMatchObject({ name: 'AbortError' });
+
+  // Parent session revocation still invalidates all remaining capabilities.
+  session.lock();
+  await expect(second.data.getProgress(id)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(reopened.data.getProgress(id)).rejects.toMatchObject({ name: 'AbortError' });
+  reopened.release();
+  second.release();
+});
+
+it('cancels pending asynchronous reader writes and untracked lastOpenedAt updates on reader revocation', async () => {
+  await seedOrdinary();
+  await transferLibraryBook(session, BOOK.id, 'copy', request(), report);
+  const [id] = await session.listDocumentIds();
+  const onWriteFailure = vi.fn();
+  const reader = await openPrivateReader(session, id, request(), onWriteFailure);
+  const progress = (await reader.data.getProgress(id))!;
+
+  let enteredWrite!: () => void;
+  const writeStarted = new Promise<void>((resolve) => { enteredWrite = resolve; });
+  let releaseWrite!: () => void;
+  const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  const originalWrite = storage.writeReaderState.bind(storage);
+  const readState = session.readReaderState.bind(session);
+  const readSpy = vi.spyOn(storage, 'readReaderState').mockImplementationOnce(async () => {
+    enteredWrite();
+    await writeGate;
+    return undefined;
+  });
+  const pendingSave = reader.data.saveProgress({ ...progress, overallProgress: 0.99, lastUpdatedAt: 200 });
+  const rejected = expect(pendingSave).rejects.toMatchObject({ name: 'AbortError' });
+  await writeStarted;
+  expect(reader.hasPendingWrites()).toBe(true);
+  reader.release();
+  releaseWrite();
+  await rejected;
+  readSpy.mockRestore();
+  expect(onWriteFailure).not.toHaveBeenCalled();
+  expect(await readState(id)).toEqual({});
+
+  // Aborting load's signal cancels the untracked lastOpenedAt update too.
+  const second = await openPrivateReader(session, id, request());
+  let enteredLoad!: () => void;
+  const loadStarted = new Promise<void>((resolve) => { enteredLoad = resolve; });
+  let releaseLoad!: () => void;
+  const loadGate = new Promise<void>((resolve) => { releaseLoad = resolve; });
+  const writeSpy = vi.spyOn(storage, 'writeReaderState').mockImplementation(originalWrite);
+  const loadReadSpy = vi.spyOn(storage, 'readReaderState').mockImplementationOnce(async () => {
+    enteredLoad();
+    await loadGate;
+    return undefined;
+  });
+  const loadController = new AbortController();
+  await second.data.load(id, loadController.signal);
+  await loadStarted;
+  loadController.abort();
+  releaseLoad();
+  await second.awaitPendingWrites();
+  loadReadSpy.mockRestore();
+  writeSpy.mockRestore();
+  expect(await readState(id)).toEqual({});
+  second.release();
+});
