@@ -1278,4 +1278,127 @@ describe('Private Mode routes and settings', () => {
       storage.close();
     }
   }, 15000);
+
+  it('invalidates pending and active credential-change authorization on pagehide, abort, and failed auth', async () => {
+    await seed('pagehide auth sentinel');
+    const lockSpy = vi.spyOn(VaultSession.prototype, 'lock');
+
+    // 1. Pagehide while authentication is pending must abort and never issue a usable capability.
+    let releaseAuth!: () => void;
+    const authGate = new Promise<void>((resolve) => { releaseAuth = resolve; });
+    let authEntered!: () => void;
+    const authStarted = new Promise<void>((resolve) => { authEntered = resolve; });
+    const origPost = TestWorker.prototype.postMessage;
+    const authWorkerSpy = vi.spyOn(TestWorker.prototype, 'postMessage').mockImplementationOnce(function (this: TestWorker, ...args: Parameters<TestWorker['postMessage']>) {
+      authEntered();
+      void authGate.then(() => origPost.apply(this, args));
+    });
+    const pendingAuth = vaultAccess.authorizeCredentialChange({ kind: 'password', password: PASSWORD }, signal());
+    const authRejected = expect(pendingAuth).rejects.toMatchObject({ name: 'AbortError' });
+    await authStarted;
+    fireEvent(window, new Event('pagehide'));
+    releaseAuth();
+    await authRejected;
+    authWorkerSpy.mockRestore();
+    expect((await readHeader())?.revision).toBe(1);
+
+    // 2. Request cancellation during pending authentication cleans up without issuing a capability.
+    const reqAbort = new AbortController();
+    let releaseCancel!: () => void;
+    const cancelGate = new Promise<void>((resolve) => { releaseCancel = resolve; });
+    let cancelEntered!: () => void;
+    const cancelStarted = new Promise<void>((resolve) => { cancelEntered = resolve; });
+    const cancelWorkerSpy = vi.spyOn(TestWorker.prototype, 'postMessage').mockImplementationOnce(function (this: TestWorker, ...args: Parameters<TestWorker['postMessage']>) {
+      cancelEntered();
+      void cancelGate.then(() => origPost.apply(this, args));
+    });
+    const cancelledAuth = vaultAccess.authorizeCredentialChange({ kind: 'password', password: PASSWORD }, reqAbort.signal);
+    const cancelledRejected = expect(cancelledAuth).rejects.toMatchObject({ name: 'AbortError' });
+    await cancelStarted;
+    reqAbort.abort();
+    releaseCancel();
+    await cancelledRejected;
+    cancelWorkerSpy.mockRestore();
+
+    // 3. Failed auth cleans up listeners and allows a subsequent valid auth + replacement.
+    await expect(vaultAccess.authorizeCredentialChange({ kind: 'password', password: 'wrong password' }, signal())).rejects.toThrow();
+
+    // 4. Pagehide during credential replacement cancels replacement and preserves header revision.
+    const midReplace = await vaultAccess.authorizeCredentialChange({ kind: 'password', password: PASSWORD }, signal());
+    let releaseReplace!: () => void;
+    const replaceGate = new Promise<void>((resolve) => { releaseReplace = resolve; });
+    let replaceEntered!: () => void;
+    const replaceStarted = new Promise<void>((resolve) => { replaceEntered = resolve; });
+    const replaceWorkerSpy = vi.spyOn(TestWorker.prototype, 'postMessage').mockImplementationOnce(function (this: TestWorker, ...args: Parameters<TestWorker['postMessage']>) {
+      replaceEntered();
+      void replaceGate.then(() => origPost.apply(this, args));
+    });
+    const replacing = midReplace.replace({ kind: 'password', password: NEW_PASSWORD }, signal());
+    const replaceRejected = expect(replacing).rejects.toMatchObject({ name: 'AbortError' });
+    await replaceStarted;
+    fireEvent(window, new Event('pagehide'));
+    releaseReplace();
+    await replaceRejected;
+    replaceWorkerSpy.mockRestore();
+    expect(midReplace.signal.aborted).toBe(true);
+    expect((await readHeader())?.revision).toBe(1);
+    expect(lockSpy).toHaveBeenCalled();
+
+    // 5. Normal auth + replacement still succeeds.
+    const valid = await vaultAccess.authorizeCredentialChange({ kind: 'password', password: PASSWORD }, signal());
+    await valid.replace({ kind: 'password', password: NEW_PASSWORD }, signal());
+    expect(valid.signal.aborted).toBe(true);
+    expect((await readHeader())?.revision).toBe(2);
+  }, 15000);
+
+  it('completes Back and adjacent-book navigation when a write stalls and locks immediately on double Escape', async () => {
+    await seed('First stalled book');
+    const open = privateReaderData.openPrivateReader;
+    let releaseStall!: () => void;
+    const stallGate = new Promise<void>((resolve) => { releaseStall = resolve; });
+    const openSpy = vi.spyOn(privateReaderData, 'openPrivateReader').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      return {
+        ...handle,
+        hasPendingWrites: () => true,
+        close: () => handle.close(30),
+      };
+    });
+    const updateSpy = vi.spyOn(VaultSession.prototype, 'updateReaderState').mockImplementation(async () => {
+      await stallGate;
+    });
+    try {
+      app();
+      await unlockFromPrompt();
+      fireEvent.change(field('Private files'), { target: { files: [new File(['Second body'], 'second-stalled.txt')] } });
+      await screen.findByRole('button', { name: /second stalled by/i });
+      fireEvent.click(screen.getByRole('button', { name: /first stalled book by/i }));
+      await screen.findByText('encrypted document');
+
+      // Adjacent navigation completes cleanly after the bounded grace period even with a stalled write and repeated clicks.
+      const prevBtn = screen.getByRole('button', { name: 'Previous private book' });
+      fireEvent.click(prevBtn);
+      fireEvent.click(prevBtn);
+      expect(await screen.findByText('Second body')).toBeInTheDocument();
+
+      // Back navigation also completes after grace period expiry.
+      const backBtn = screen.getByRole('button', { name: 'Return to Private Library' });
+      fireEvent.click(backBtn);
+      fireEvent.click(backBtn);
+      expect(await screen.findByRole('main', { name: 'Private Library' })).toBeInTheDocument();
+
+      // Emergency double-Escape during closing conceals immediately without waiting for the grace period.
+      fireEvent.click(screen.getByRole('button', { name: /first stalled book by/i }));
+      await screen.findByText('encrypted document');
+      fireEvent.click(screen.getByRole('button', { name: 'Return to Private Library' }));
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByText('encrypted document')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Import Book' })).toBeInTheDocument();
+    } finally {
+      releaseStall();
+      updateSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  }, 15000);
 });

@@ -76,14 +76,15 @@ export function PrivateReader({ session, bookId, onBack, onAdjacent, canGoPrevio
   const closeReader = useCallback((navigate: () => void) => {
     if (closing.current) return;
     if (!current || !current.hasPendingWrites()) {
+      current?.release();
       navigate();
       return;
     }
     const active = activeSignal.current;
     closing.current = true;
-    void current.awaitPendingWrites().finally(() => {
+    void current.close().then((outcome) => {
       closing.current = false;
-      if (!active?.aborted) navigate();
+      if (outcome !== 'aborted' && !active?.aborted) navigate();
     });
   }, [current]);
 

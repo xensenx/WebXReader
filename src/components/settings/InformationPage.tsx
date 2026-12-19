@@ -278,9 +278,10 @@ function PrivacyPolicy() {
             General site preferences, including your theme, default reading settings, library
             layout, sort order, and import preferences, are stored separately in this browser's
             local storage. If the browser blocks local storage, WebXReader uses a separate
-            preferences record in IndexedDB. Clearing ordinary library data in WebXReader leaves these
-            preferences and any separate Private Mode data in place. To remove everything, clear
-            Private Mode separately or clear this site's data in your browser.
+            preferences record in IndexedDB. Clearing ordinary Library data in WebXReader leaves
+            general site preferences and any separate Private Mode data in place. Clearing Private
+            Mode leaves ordinary Library data and general site preferences in place. Clearing this
+            site's data in your browser removes both libraries and your site preferences.
           </p>
           <p>
             The offline feature may also save the application shell and static app files in Cache

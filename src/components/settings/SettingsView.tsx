@@ -201,7 +201,7 @@ export function SettingsView() {
         }
       }
       setStatusMessage([
-        `Restored ${result.booksRestored} books, ${result.bookmarksRestored} bookmarks, ${result.annotationsRestored} annotations, ${result.seriesRestored} series and ${result.shelvesRestored} shelves.`,
+        `Restored ${result.booksRestored} ordinary Library books, ${result.bookmarksRestored} bookmarks, ${result.annotationsRestored} annotations, ${result.seriesRestored} series and ${result.shelvesRestored} shelves.`,
         result.duplicateBooks ? `${result.duplicateBooks} duplicate books skipped.` : '',
         result.missingContent ? `${result.missingContent} books have metadata only.` : '',
         result.metadataOnlyBooks ? `${result.metadataOnlyBooks} books were intentionally restored as reading data only.` : '',

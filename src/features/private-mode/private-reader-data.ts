@@ -182,11 +182,24 @@ export async function verifyPrivateReaderTransfer(readback: PrivateDocumentReadb
   await preparePrivateReader(readback, true);
 }
 
+/**
+ * Maximum grace period allowed for already-queued readerState writes to commit
+ * during intentional Back / adjacent-book navigation.
+ *
+ * A single readerState read-modify-write performs one small AES-GCM encryption
+ * and one strict-durability IndexedDB transaction (typically <100 ms locally,
+ * occasionally a few hundred ms under mobile I/O pressure). 1,500 ms lets normal
+ * final progress flushes commit without allowing a contended document Web Lock
+ * to stall navigation indefinitely.
+ */
+export const PRIVATE_READER_CLOSE_GRACE_MS = 1_500;
+export type PrivateReaderCloseResult = 'clean' | 'timed-out' | 'aborted';
+
 export interface PrivateReaderHandle {
   data: ReaderData;
   release(): void;
   hasPendingWrites(): boolean;
-  awaitPendingWrites(): Promise<void>;
+  close(graceMs?: number): Promise<PrivateReaderCloseResult>;
 }
 
 /** Open just one committed book. The reader receives nothing until the complete stream authenticates. */
@@ -203,9 +216,12 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
       readState: () => session.readReaderState(bookId, signal),
     }, false);
   let released = false;
+  let closing = false;
+  let closePromise: Promise<PrivateReaderCloseResult> | undefined;
   const release = () => {
     if (released) return;
     released = true;
+    closing = true;
     lifetime.abort(new DOMException('The private reader is closed.', 'AbortError'));
     bookmarks.length = 0;
     releaseBytes();
@@ -219,8 +235,12 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
     operationSignal.throwIfAborted();
     if (id !== bookId) throw new Error('Reader operation is outside the active book.');
   };
-  const update = (callback: (current: PrivateMetadata) => PrivateMetadata, operationSignal: AbortSignal = signal): Promise<void> => {
+  const ensureWritable = (operationSignal: AbortSignal = signal) => {
     operationSignal.throwIfAborted();
+    if (closing) throw new DOMException('The private reader is closing.', 'AbortError');
+  };
+  const update = (callback: (current: PrivateMetadata) => PrivateMetadata, operationSignal: AbortSignal = signal): Promise<void> => {
+    ensureWritable(operationSignal);
     const task = session.updateReaderState(bookId, (current) => {
       operationSignal.throwIfAborted();
       return callback(current);
@@ -235,19 +255,49 @@ export async function openPrivateReader(session: VaultSession, bookId: string, r
   const editEntity = (key: 'bookmarks' | 'annotations', id: string, value: Bookmark | Annotation | null) => update((current) => ({
     ...current, [key]: { ...(isPlainObject(current[key]) ? current[key] : {}), [id]: value && { ...value } },
   }));
+  const close = (graceMs = PRIVATE_READER_CLOSE_GRACE_MS): Promise<PrivateReaderCloseResult> => {
+    if (closePromise) return closePromise;
+    closing = true;
+    if (signal.aborted) {
+      release();
+      closePromise = Promise.resolve('aborted');
+      return closePromise;
+    }
+    const snapshot = [...pendingWrites];
+    if (!snapshot.length) {
+      release();
+      closePromise = Promise.resolve('clean');
+      return closePromise;
+    }
+    const waitMs = Math.max(0, graceMs);
+    closePromise = new Promise<PrivateReaderCloseResult>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (outcome: PrivateReaderCloseResult) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        release();
+        resolve(outcome);
+      };
+      const onAbort = () => finish('aborted');
+      signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => finish('timed-out'), waitMs);
+      void Promise.allSettled(snapshot).then(() => finish(signal.aborted ? 'aborted' : 'clean'));
+    });
+    return closePromise;
+  };
   return {
     release,
     hasPendingWrites: () => pendingWrites.size > 0,
-    async awaitPendingWrites() {
-      while (pendingWrites.size && !signal.aborted) {
-        await Promise.allSettled([...pendingWrites]);
-      }
-    },
+    close,
     data: {
       kind: 'private',
       async load(id, active) {
         const loadSignal = AbortSignal.any([signal, active]);
         ensureBook(id, loadSignal);
+        ensureWritable(loadSignal);
         void update((current) => ({ ...current, libraryBook: {
           ...(isPlainObject(current.libraryBook) ? current.libraryBook : {}), lastOpenedAt: Date.now(),
         } }), loadSignal).catch(() => {});

@@ -792,9 +792,94 @@ it('cancels pending asynchronous reader writes and untracked lastOpenedAt update
   await loadStarted;
   loadController.abort();
   releaseLoad();
-  await second.awaitPendingWrites();
+  expect(await second.close()).toBe('clean');
   loadReadSpy.mockRestore();
   writeSpy.mockRestore();
   expect(await readState(id)).toEqual({});
   second.release();
+});
+
+it('bounds reader closing on stalled writes, blocks new mutations, supports abort, and preserves siblings', async () => {
+  await seedOrdinary();
+  await transferLibraryBook(session, BOOK.id, 'copy', request(), report);
+  const [id] = await session.listDocumentIds();
+  const onWriteFailure = vi.fn();
+  const reader = await openPrivateReader(session, id, request(), onWriteFailure);
+  const sibling = await openPrivateReader(session, id, request());
+  const progress = (await reader.data.getProgress(id))!;
+  const bookmark = (await reader.data.listBookmarks(id))[0];
+  const annotation = reader.data.annotations!.initial[0];
+
+  // 1. Clean close waits for an in-flight final progress write and then revokes the handle.
+  const finalSave = reader.data.saveProgress({ ...progress, overallProgress: 0.72, lastUpdatedAt: 100 });
+  const closingClean = reader.close(200);
+  expect(await closingClean).toBe('clean');
+  await finalSave;
+  expect(await session.readReaderState(id)).toMatchObject({ progress: { overallProgress: 0.72 } });
+  await expect(reader.data.getProgress(id)).rejects.toMatchObject({ name: 'AbortError' });
+
+  // 2. Stalled write times out, blocks mutations and duplicate closes, cancels uncommitted write, and keeps sibling valid.
+  const stalled = await openPrivateReader(session, id, request(), onWriteFailure);
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+  const readSpy = vi.spyOn(storage, 'readReaderState').mockImplementationOnce(async () => {
+    entered();
+    await gate;
+    return undefined;
+  });
+  const pendingWrite = stalled.data.saveProgress({ ...progress, overallProgress: 0.99, lastUpdatedAt: 200 });
+  const pendingRejected = expect(pendingWrite).rejects.toMatchObject({ name: 'AbortError' });
+  await started;
+
+  const firstClose = stalled.close(30);
+  const duplicateClose = stalled.close(5_000);
+  expect(duplicateClose).toBe(firstClose);
+
+  // Additional mutations and loads cannot extend closing.
+  const loadAbort = new AbortController();
+  await expect(stalled.data.load(id, loadAbort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(stalled.data.saveProgress({ ...progress, overallProgress: 0.8, lastUpdatedAt: 210 })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(stalled.data.saveBookmark({ ...bookmark, id: 'closing-bm' })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(stalled.data.deleteBookmark(bookmark.id)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(stalled.data.saveBookSettings({ bookId: id, updatedAt: 210, fontSize: 28 })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(stalled.data.annotations!.save({ ...annotation, note: 'closing note' })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(stalled.data.annotations!.remove(annotation.id)).rejects.toMatchObject({ name: 'AbortError' });
+
+  expect(await firstClose).toBe('timed-out');
+  releaseGate();
+  await pendingRejected;
+  readSpy.mockRestore();
+  expect(onWriteFailure).not.toHaveBeenCalled();
+  // Previously committed state is preserved and the sibling reader remains usable.
+  expect(await session.readReaderState(id)).toMatchObject({ progress: { overallProgress: 0.72 } });
+  expect(session.signal.aborted).toBe(false);
+  expect((await sibling.data.getProgress(id))?.overallProgress).toBe(0.6);
+  await sibling.data.saveProgress({ ...progress, overallProgress: 0.78, lastUpdatedAt: 250 });
+  expect(await session.readReaderState(id)).toMatchObject({ progress: { overallProgress: 0.78 } });
+  sibling.release();
+
+  // 3. External abort (emergency lock / unmount) ends close immediately with 'aborted'.
+  const abortController = new AbortController();
+  const abortable = await openPrivateReader(session, id, abortController.signal);
+  let enteredAbort!: () => void;
+  const startedAbort = new Promise<void>((resolve) => { enteredAbort = resolve; });
+  let releaseAbortGate!: () => void;
+  const abortGate = new Promise<void>((resolve) => { releaseAbortGate = resolve; });
+  const abortReadSpy = vi.spyOn(storage, 'readReaderState').mockImplementationOnce(async () => {
+    enteredAbort();
+    await abortGate;
+    return undefined;
+  });
+  const abortWrite = abortable.data.saveProgress({ ...progress, overallProgress: 0.95, lastUpdatedAt: 300 });
+  const abortWriteRejected = expect(abortWrite).rejects.toMatchObject({ name: 'AbortError' });
+  await startedAbort;
+  const abortClose = abortable.close(5_000);
+  abortController.abort();
+  expect(await abortClose).toBe('aborted');
+  releaseAbortGate();
+  await abortWriteRejected;
+  abortReadSpy.mockRestore();
+  expect(await session.readReaderState(id)).toMatchObject({ progress: { overallProgress: 0.78 } });
 });
