@@ -5,6 +5,7 @@
 
 import type { Chapter, BookMetadata } from '../../types/book';
 import { generateId } from '../../utils';
+import { ZIP_LIMITS } from './archive-size-limits';
 
 export interface ComicInfoBookmark {
   imageIndex: number;
@@ -135,7 +136,7 @@ function getXmlTagValue(doc: Document | null, xmlText: string, tagName: string):
 /**
  * Parses ComicInfo.xml metadata.
  */
-export function parseComicInfoXml(xmlText: string): {
+export function parseComicInfoXml(xmlText: string, quiet = false): {
   metadata: Partial<BookMetadata>;
   readingDirection?: 'ltr' | 'rtl';
   coverImageIndex?: number;
@@ -229,7 +230,7 @@ export function parseComicInfoXml(xmlText: string): {
       });
     }
   } catch (err) {
-    console.warn('Could not parse ComicInfo.xml:', err);
+    if (!quiet) console.warn('Could not parse ComicInfo.xml:', err);
   }
 
   return { metadata, readingDirection, coverImageIndex, bookmarks };
@@ -313,12 +314,21 @@ export function buildTableOfContents(
 /**
  * Extracts a cover image data URL from image bytes or a Blob.
  */
-import { COVER_LIMITS, validateImageDimensionValues, validateRasterBytes } from './embedded-raster';
+import { COVER_LIMITS, IMAGE_LIMITS, validateImageDimensionValues, validateRasterBytes } from './embedded-raster';
 import { computeSafeCanvasSize, releaseCanvas } from '../../formats/engines/page-raster-budget';
+
+export function validateComicPage(bytes: Uint8Array) {
+  return validateRasterBytes(bytes, {
+    maxBytes: ZIP_LIMITS.entryBytes,
+    maxDimension: IMAGE_LIMITS.maxDimension,
+    maxPixels: IMAGE_LIMITS.maxPixels,
+  });
+}
 
 export async function extractCoverDataUrl(
   source: Blob | Uint8Array,
-  mimeType: string = 'image/jpeg'
+  mimeType: string = 'image/jpeg',
+  quiet = false,
 ): Promise<string | undefined> {
   let canvas: HTMLCanvasElement | undefined;
   try {
@@ -396,7 +406,7 @@ export async function extractCoverDataUrl(
 
     return undefined;
   } catch (err) {
-    console.warn('Could not extract comic cover:', err);
+    if (!quiet) console.warn('Could not extract comic cover:', err);
     return undefined;
   }
 }

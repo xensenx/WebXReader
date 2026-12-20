@@ -1,6 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { useSettings } from '../hooks/useSettings';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import * as database from '../core/storage/database';
 import {
   addBook,
   getBook,
@@ -10,6 +11,8 @@ import {
   updateBookAndCover,
   deleteBook,
   deleteBooks,
+  deleteVerifiedLibraryOriginal,
+  getLibraryTransferSnapshot,
   saveProgress,
   getProgress,
   markBookOpened,
@@ -30,6 +33,7 @@ import {
   clearDatabase,
   clearSettings,
 } from '../core/storage/database';
+import { ordinaryReaderData } from '../features/reader/reader-data';
 import { DEFAULT_SETTINGS, type Book, type BookSettings, type ReadingProgress, type Bookmark, type UserSettings } from '../types/book';
 
 describe('IndexedDB Storage Operations', () => {
@@ -173,6 +177,7 @@ describe('IndexedDB Storage Operations', () => {
   });
 
   it('saves, lists, and deletes bookmarks', async () => {
+    await addBook(dummyBook);
     const bm: Bookmark = {
       id: 'bm-1',
       bookId: 'book-1',
@@ -191,6 +196,66 @@ describe('IndexedDB Storage Operations', () => {
     await deleteBookmark('bm-1');
     const afterDelete = await listBookmarks('book-1');
     expect(afterDelete.length).toBe(0);
+  });
+
+  it('serializes competing bookmark writes and guarded deletion in both transaction orders', async () => {
+    await addBook(dummyBook);
+    const signal = new AbortController().signal;
+    const bookmark: Bookmark = {
+      id: 'late-bookmark', bookId: dummyBook.id, chapterId: 'ch-1', position: 0.35,
+      selectedText: '', label: 'A reader bookmark', createdAt: 2000,
+    };
+    const beforeBookmark = await getLibraryTransferSnapshot(dummyBook.id, true, signal);
+
+    const [, refused] = await Promise.all([
+      saveBookmark(bookmark),
+      deleteVerifiedLibraryOriginal(beforeBookmark, signal),
+    ]);
+    expect(refused).toBe('changed');
+    expect(await getBook(dummyBook.id)).toEqual(dummyBook);
+    expect(await listBookmarks(dummyBook.id)).toEqual([bookmark]);
+
+    const afterBookmark = await getLibraryTransferSnapshot(dummyBook.id, true, signal);
+    const [deleted] = await Promise.all([
+      deleteVerifiedLibraryOriginal(afterBookmark, signal),
+      saveBookmark({ ...bookmark, id: 'after-deletion' }),
+    ]);
+    expect(deleted).toBe('deleted');
+    expect(await getBook(dummyBook.id)).toBeUndefined();
+    expect(await listBookmarks(dummyBook.id)).toEqual([]);
+  });
+
+  it.each(['metadata edited', 'original deleted'])('fences the delayed legacy MHTML reader migration when the %s', async (change) => {
+    const book = { ...dummyBook, sourceFormat: 'mht' as const, originalFilename: 'legacy.mht' };
+    const html = `<h1>First section</h1><p>${'Old ordinary text. '.repeat(1400)}</p><h1>Second section</h1><p>More text.</p>`;
+    await addBook(book);
+    await saveBookContent({
+      bookId: book.id, format: 'mht', chapters: [{ ...book.tableOfContents[0], content: html }],
+    });
+    const migrate = database.saveMhtmlChapterMigration;
+    const spy = vi.spyOn(database, 'saveMhtmlChapterMigration').mockResolvedValue(undefined);
+    try {
+      const signal = new AbortController().signal;
+      const opened = await ordinaryReaderData.load(book.id, signal);
+      expect(opened.book?.tableOfContents.map(({ title }) => title)).toEqual(['First section', 'Second section']);
+      expect(opened.content?.chapters?.[0].id).toBe(book.tableOfContents[0].id);
+      expect(spy).toHaveBeenCalledOnce();
+      const [migration] = spy.mock.calls;
+      if (change === 'original deleted') {
+        const snapshot = await getLibraryTransferSnapshot(book.id, true, signal);
+        expect(await deleteVerifiedLibraryOriginal(snapshot, signal)).toBe('deleted');
+      } else {
+        await updateBookAndCover({ ...book, title: 'New Library title' });
+      }
+      await migrate(...migration);
+      if (change === 'original deleted') {
+        expect(await getBook(book.id)).toBeUndefined();
+        expect(await getBookContent(book.id)).toBeUndefined();
+      } else {
+        expect(await getBook(book.id)).toMatchObject({ title: 'New Library title', tableOfContents: opened.book?.tableOfContents });
+        expect((await getBookContent(book.id))?.chapters).toEqual(opened.content?.chapters);
+      }
+    } finally { spy.mockRestore(); }
   });
 
   it('starts new users in Midnight Blue and honors a saved Dark preference', async () => {

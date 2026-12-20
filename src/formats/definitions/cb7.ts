@@ -28,10 +28,10 @@ export const cb7Format: FormatDefinition = {
     pageGap: true,
     customTypography: false,
   },
-  async parse(file: File): Promise<FormatParsedData> {
+  async parse(file: File, context): Promise<FormatParsedData> {
     const { parseCb7 } = await import('../../core/parsing/cb7-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
-    const { metadata, tableOfContents, coverImage, readingDirection } = await parseCb7(arrayBuffer);
+    const { metadata, tableOfContents, coverImage, readingDirection } = await parseCb7(arrayBuffer, context.privateImport);
 
     const identifiers = { ...(metadata.identifiers || {}) };
     if (readingDirection) {

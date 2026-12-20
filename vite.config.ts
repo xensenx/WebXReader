@@ -7,6 +7,15 @@ import { resolve } from 'path'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), {
+    name: 'epub-diagnostic-privacy',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.split('?', 1)[0].replaceAll('\\', '/');
+      if (!/\/node_modules\/epubjs\/(?:src|lib)\/.*\.js$/.test(file) || !code.includes('console.')) return;
+      // EPUB.js logs publication URLs, CFIs and raw errors internally. Keep those diagnostics local to this module.
+      return { code: `const console = { log() {}, warn() {}, error() {} };\n${code}`, map: null };
+    },
+  }, {
     name: 'static-hosting-csp',
     apply: 'build',
     transformIndexHtml(html) {
@@ -38,7 +47,19 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    exclude: ['djvu-rs', '7z-wasm'],
+    exclude: ['djvu-rs', '7z-wasm', 'epubjs'],
+    // Keep EPUB.js source available to the diagnostic privacy transform.
+    // Its CommonJS dependencies still need browser-compatible prebundles.
+    include: [
+      'epubjs > @xmldom/xmldom',
+      'epubjs > event-emitter',
+      'epubjs > jszip/dist/jszip',
+      'epubjs > localforage',
+      'epubjs > lodash/debounce',
+      'epubjs > lodash/throttle',
+      'epubjs > marks-pane',
+      'epubjs > path-webpack',
+    ],
   },
   build: {
     target: 'es2022',

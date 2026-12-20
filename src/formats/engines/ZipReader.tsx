@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * General-purpose Archive Reader & Container Engine (ZIP & RAR).
  *
@@ -69,14 +70,11 @@ import { parseDocx } from '../../core/parsing/docx-parser';
 import { parseDoc } from '../../core/parsing/doc-parser';
 import { parseMht } from '../../core/parsing/mht-parser';
 import { openRarArchiveSession } from '../../core/parsing/rar-parser';
+import { LazyEpubReader } from './LazyEpubReader';
 
 const PdfReader = lazy(async () => {
   const module = await import('./PdfReader');
   return { default: module.PdfReader };
-});
-const EpubReader = lazy(async () => {
-  const module = await import('./EpubReader');
-  return { default: module.EpubReader };
 });
 const CbzReader = lazy(async () => {
   const module = await import('./CbzReader');
@@ -120,6 +118,7 @@ export interface ArchiveReaderProps {
   zoomAnchor?: any;
   onProgressUpdate?: (chapterId: string, progressFraction: number, pageIndex: number) => void;
   onToggleControls?: () => void;
+  onEpubLoadFailure?: () => void;
 }
 
 export type ZipReaderProps = ArchiveReaderProps;
@@ -162,7 +161,9 @@ export const ArchiveReader = memo(function ArchiveReader({
   zoomAnchor,
   onProgressUpdate,
   onToggleControls,
+  onEpubLoadFailure,
 }: ArchiveReaderProps) {
+  const privateReader = useReaderPrivacy();
   const effectiveType: 'zip' | 'rar' = archiveType || (book?.sourceFormat === 'rar' ? 'rar' : 'zip');
   const [archiveSession, setArchiveSession] = useState<GenericArchiveSession | null>(null);
   const sessionRef = useRef<GenericArchiveSession | null>(null);
@@ -395,6 +396,7 @@ export const ArchiveReader = memo(function ArchiveReader({
           const rarBudget = createArchiveBudget('RAR archive', MAX_ZIP_DECOMPRESSED_SIZE);
           const rarSession = await openRarArchiveSession(fileData, {
             filename: book?.originalFilename || book?.title,
+            quiet: privateReader,
             budgetOptions: {
               budget: rarBudget,
               totalBytes: MAX_ZIP_DECOMPRESSED_SIZE,
@@ -477,7 +479,7 @@ export const ArchiveReader = memo(function ArchiveReader({
       sessionRef.current = null;
       revokeActiveBlobUrls();
     };
-  }, [fileData, effectiveType]);
+  }, [fileData, effectiveType, privateReader]);
 
   // Open an image collection for the current folder or whole archive
   const openImageCollection = (folderFilter = currentFolder) => {
@@ -720,7 +722,13 @@ export const ArchiveReader = memo(function ArchiveReader({
               zoomAnchor={zoomAnchor}
             />
           ) : entry.kind === 'epub' && fileBuffer ? (
-            <EpubReader
+            <LazyEpubReader
+              onLoadFailure={() => {
+                if (privateReader) new Uint8Array(fileBuffer).fill(0);
+                closeSubReader();
+                if (onEpubLoadFailure) onEpubLoadFailure();
+                else setToastMessage('Could not load the EPUB reader.');
+              }}
               ref={registerSubReader}
               fileData={fileBuffer}
               settings={readerSettings}
@@ -956,6 +964,10 @@ export const ArchiveReader = memo(function ArchiveReader({
                 type="text"
                 className={styles.searchInput}
                 placeholder="Search archive files…"
+                autoComplete={privateReader ? 'off' : undefined}
+                autoCorrect={privateReader ? 'off' : undefined}
+                autoCapitalize={privateReader ? 'off' : undefined}
+                spellCheck={privateReader ? false : undefined}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />

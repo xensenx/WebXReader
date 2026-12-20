@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import type { ReadingProgress } from '../types/book';
-import { getProgress, saveProgress } from '../core/storage/database';
+import { ordinaryReaderData, type ReaderData } from '../features/reader/reader-data';
 import { debounce } from '../utils';
 import { BOOK_COMPLETION_THRESHOLD } from '../features/series/series';
 
@@ -16,7 +16,7 @@ interface UseReadingProgressResult {
   getCurrentProgress: () => ReadingProgress | null;
 }
 
-export function useReadingProgress(bookId: string): UseReadingProgressResult {
+export function useReadingProgress(bookId: string, data: ReaderData = ordinaryReaderData): UseReadingProgressResult {
   const [progress, setProgress] = useState<ReadingProgress | null>(null);
   const [loading, setLoading] = useState(true);
   const progressRef = useRef<ReadingProgress | null>(null);
@@ -25,11 +25,11 @@ export function useReadingProgress(bookId: string): UseReadingProgressResult {
   // Persist progress to IndexedDB
   const persistProgress = useCallback(async (p: ReadingProgress) => {
     try {
-      await saveProgress(p);
+      await data.saveProgress(p);
     } catch (err) {
-      console.error('Failed to persist reading progress:', err);
+      if (data.kind === 'library') console.error('Failed to persist reading progress:', err);
     }
-  }, []);
+  }, [data]);
 
   // Debounced save (2 second delay)
   const debouncedSave = useMemo(
@@ -50,13 +50,13 @@ export function useReadingProgress(bookId: string): UseReadingProgressResult {
 
     async function load() {
       try {
-        const saved = await getProgress(bookId);
+        const saved = await data.getProgress(bookId);
         if (!cancelled) {
           progressRef.current = saved ?? null;
           setProgress(saved ?? null);
         }
       } catch (err) {
-        console.error('Failed to load reading progress:', err);
+        if (data.kind === 'library') console.error('Failed to load reading progress:', err);
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -71,7 +71,7 @@ export function useReadingProgress(bookId: string): UseReadingProgressResult {
       debouncedSave.flush();
       debouncedSave.cancel();
     };
-  }, [bookId, debouncedSave]);
+  }, [bookId, data, debouncedSave]);
 
   const updateProgressFn = useCallback(
     (partial: Partial<ReadingProgress>) => {

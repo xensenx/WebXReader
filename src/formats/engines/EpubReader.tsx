@@ -1,3 +1,4 @@
+import { registerPrivateEpubLocator, useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * EPUB Reader component powered by epub.js.
  */
@@ -762,6 +763,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
     { fileData, settings, initialCfi, onProgressUpdate, onToggleControls, readerZoom = 1, zoomAnchor, onZoomGesture, onZoomTo, budgetOptions },
     ref
   ) {
+    const privateReader = useReaderPrivacy();
     const viewerRef = useRef<HTMLDivElement>(null);
     const renditionRef = useRef<Rendition | null>(null);
     const [loading, setLoading] = useState(true);
@@ -1571,17 +1573,25 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
 
         if (!linkedDocuments.has(document)) {
           linkedDocuments.add(document);
+          if (privateReader && contents.cfiFromRange) {
+            registerPrivateEpubLocator(document, contents.cfiFromRange.bind(contents));
+          }
           // epub.js installs its own link behavior during the rendition hook.
-          for (const anchor of document.querySelectorAll('a')) sanitizeReaderLink(anchor);
+          for (const anchor of document.querySelectorAll('a')) {
+            sanitizeReaderLink(anchor);
+            if (privateReader && documentLink(anchor.getAttribute('href') ?? '')?.kind !== 'internal') {
+              anchor.removeAttribute('href');
+            }
+          }
           const openExternalLink = (event: MouseEvent) => {
             if (!event.isTrusted || (event.button !== 0 && event.button !== 1)) return;
             const anchor = (event.target as Element | null)?.closest?.('a');
             if (!anchor) return;
             const link = documentLink(anchor.getAttribute('href') ?? '');
-            if (link?.kind === 'mail') return;
+            if (!privateReader && link?.kind === 'mail') return;
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (link?.kind === 'external') {
+            if (!privateReader && link?.kind === 'external') {
               // The EPUB iframe keeps its no-popups sandbox.
               window.open(link.href, '_blank', 'noopener,noreferrer');
             } else if (link?.kind === 'internal' && event.button === 0) {
@@ -2003,7 +2013,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
               await rendition.display(candidate);
               displayed = true;
             } catch (err) {
-              console.warn('Could not display candidate EPUB location, trying fallback:', candidate, err);
+              if (!privateReader) console.warn('Could not display candidate EPUB location, trying fallback:', candidate, err);
             }
 
             if (!displayed) {
@@ -2021,7 +2031,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
             try {
               await rendition.display();
             } catch (err) {
-              console.warn('Could not display default EPUB location:', err);
+              if (!privateReader) console.warn('Could not display default EPUB location:', err);
             }
           }
         })
@@ -2032,7 +2042,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
           }
         })
         .catch((err) => {
-          console.warn('Could not initialize EPUB rendition display:', err);
+          if (!privateReader) console.warn('Could not initialize EPUB rendition display:', err);
           if (active) setLoading(false);
         });
 
@@ -2082,7 +2092,7 @@ const EpubScrollReader = forwardRef<EpubReaderHandle, EpubReaderProps>(
           // ignore cleanup errors
         }
       };
-    }, [ensureLocations, fileData, isScrolled, isDoubleSided]);
+    }, [ensureLocations, fileData, isScrolled, isDoubleSided, privateReader]);
 
     // Update themes and views when settings change
     useEffect(() => {

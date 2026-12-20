@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * Renders an individual PDF page into a high-DPI HTML5 canvas with a selectable text layer.
  *
@@ -113,6 +114,7 @@ export const PdfPageView = memo(function PdfPageView({
   className,
   invertColors = false,
 }: PdfPageViewProps) {
+  const privateReader = useReaderPrivacy();
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerContainerRef = useRef<HTMLDivElement>(null);
@@ -273,7 +275,7 @@ export const PdfPageView = memo(function PdfPageView({
         let textLayerReady = true;
         const textLayerPromise = textLayer.render().catch((textError: unknown) => {
           textLayerReady = false;
-          if (active) console.warn(`Failed to render PDF text layer ${pageNumber}:`, textError);
+          if (active && !privateReader) console.warn(`Failed to render PDF text layer ${pageNumber}:`, textError);
         });
 
         // Device-pixel transform as part of the PDF.js render pipeline
@@ -319,7 +321,7 @@ export const PdfPageView = memo(function PdfPageView({
         if (error && typeof error === 'object' && 'name' in error && error.name === 'RenderingCancelledException') {
           return;
         }
-        console.error(`Failed to render PDF page ${pageNumber}:`, error);
+        if (!privateReader) console.error(`Failed to render PDF page ${pageNumber}:`, error);
       }
     };
 
@@ -343,6 +345,7 @@ export const PdfPageView = memo(function PdfPageView({
     };
   }, [
     pdfDoc,
+    privateReader,
     pageNumber,
     shouldRender,
     readerZoom,

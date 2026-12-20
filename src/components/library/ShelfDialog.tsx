@@ -1,6 +1,6 @@
-import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { Info } from 'lucide-react';
-import { createShelf, dissolveShelf, editShelf, moveBooksToShelf, removeBooksFromShelf } from '../../core/storage/database';
+import { ordinaryLibraryOperations, type LibraryOperations } from '../../features/library/library-environment';
 import {
   DEFAULT_SHELF_LABEL,
   getNextUntitledShelfName,
@@ -13,6 +13,7 @@ import type { BookShelf, LibraryLayout } from '../../types/book';
 import { BookPicker } from '../common/BookPicker';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
+import { TooltipButton } from '../common/TooltipButton';
 import styles from './ShelfDialog.module.css';
 
 export type ShelfDialogRequest =
@@ -29,45 +30,14 @@ const SHELF_TOOLTIP_TEXT =
 const noBooks: string[] = [];
 
 function ShelfInfoTooltip() {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const tooltipId = useId();
-  const open = (hovered || focused) && !dismissed;
-
-  return (
-    <span
-      className={styles.tooltipAnchor}
-      onMouseEnter={() => { setDismissed(false); setHovered(true); }}
-      onMouseLeave={() => { setHovered(false); setDismissed(false); }}
-    >
-      <button
-        type="button"
-        className={styles.infoButton}
-        aria-label="About shelves"
-        aria-describedby={open ? tooltipId : undefined}
-        onFocus={() => { setDismissed(false); setFocused(true); }}
-        onBlur={() => { setFocused(false); setDismissed(false); }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && open) {
-            event.stopPropagation();
-            event.nativeEvent.stopPropagation();
-            setDismissed(true);
-          }
-        }}
-      >
-        <Info size={16} aria-hidden="true" />
-      </button>
-      {open && (
-        <span id={tooltipId} role="tooltip" className={styles.tooltip}>
-          {SHELF_TOOLTIP_TEXT}
-        </span>
-      )}
-    </span>
-  );
+  return <TooltipButton className={styles.infoButton} label="About shelves" tooltip={SHELF_TOOLTIP_TEXT}>
+    <Info size={16} aria-hidden="true" />
+  </TooltipButton>;
 }
 
-export function ShelfDialog({ request, books, membership, shelves, layout, onClose, onSaved }: {
+export function ShelfDialog({ request, books, membership, shelves, layout, onClose, onSaved, operations = ordinaryLibraryOperations, privateMode }: {
+  operations?: LibraryOperations;
+  privateMode?: boolean;
   request: ShelfDialogRequest;
   books: readonly LibraryBook[];
   membership: ReadonlyMap<string, BookShelf>;
@@ -106,12 +76,12 @@ export function ShelfDialog({ request, books, membership, shelves, layout, onClo
     setSaving(true);
     setError('');
     try {
-      if (kind === 'create') await createShelf(name, ids, moves, label);
+      if (kind === 'create') await operations.createShelf(name, ids, moves, label);
       else if (target) {
-        if (kind === 'move' || kind === 'add') await moveBooksToShelf(target.id, ids, moves);
-        else if (kind === 'edit') await editShelf(target.id, name, label);
-        else if (kind === 'dissolve') await dissolveShelf(target.id);
-        else if (kind === 'remove') await removeBooksFromShelf(target.id, ids);
+        if (kind === 'move' || kind === 'add') await operations.moveBooksToShelf(target.id, ids, moves);
+        else if (kind === 'edit') await operations.editShelf(target.id, name, label);
+        else if (kind === 'dissolve') await operations.dissolveShelf(target.id);
+        else if (kind === 'remove') await operations.removeBooksFromShelf(target.id, ids);
       }
       await onSaved();
       onClose();
@@ -174,6 +144,8 @@ export function ShelfDialog({ request, books, membership, shelves, layout, onClo
       <input
         ref={nameRef}
         type="text"
+        autoComplete={privateMode ? 'off' : undefined}
+        spellCheck={privateMode ? false : undefined}
         className={styles.input}
         value={name}
         placeholder={kind === 'create' ? defaultName : undefined}
@@ -193,6 +165,8 @@ export function ShelfDialog({ request, books, membership, shelves, layout, onClo
       <input
         ref={labelRef}
         type="text"
+        autoComplete={privateMode ? 'off' : undefined}
+        spellCheck={privateMode ? false : undefined}
         className={styles.input}
         value={label}
         placeholder={DEFAULT_SHELF_LABEL}
@@ -243,6 +217,7 @@ export function ShelfDialog({ request, books, membership, shelves, layout, onClo
             </div>
           )}
           <BookPicker
+            privateMode={privateMode}
             books={pickerBooks}
             selectedIds={picked}
             initialLayout={layout}
@@ -262,7 +237,7 @@ export function ShelfDialog({ request, books, membership, shelves, layout, onClo
           <p>{count} {count === 1 ? 'book' : 'books'}</p>
         </div>
       ) : (
-        <form className={styles.content} onSubmit={submitForm}>
+        <form className={styles.content} onSubmit={submitForm} autoComplete={privateMode ? 'off' : undefined} spellCheck={privateMode ? false : undefined}>
           {kind === 'edit' && nameField}
           {kind === 'edit' && labelField}
           {kind === 'move' && (shelves.length ? (

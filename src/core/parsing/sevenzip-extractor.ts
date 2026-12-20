@@ -38,9 +38,10 @@ export async function parseSevenZipComic(
   arrayBuffer: ArrayBuffer,
   fileExtension: 'cbr' | 'cb7',
   budgetOptions?: SevenZipBudgetOptions,
+  quiet = false,
 ): Promise<ComicParseResult> {
   const listing: string[] = [];
-  const sevenZip = await createSevenZipInstance((line) => listing.push(line));
+  const sevenZip = await createSevenZipInstance((line) => listing.push(line), quiet);
   const FS = sevenZip.FS;
 
   const sessionId = `parse_${Date.now()}_${++sessionCounter}`;
@@ -85,7 +86,7 @@ export async function parseSevenZipComic(
     const info = entries.find(({ path }) => /(?:^|[\\/])ComicInfo\.xml$/i.test(path));
     const { metadata, readingDirection, coverImageIndex, bookmarks } =
       info && info.size <= 1024 * 1024
-        ? parseComicInfoXml(new TextDecoder().decode(extractEntry(info, 1024 * 1024)))
+        ? parseComicInfoXml(new TextDecoder().decode(extractEntry(info, 1024 * 1024)), quiet)
         : { metadata: {}, bookmarks: [] };
 
     const preferredCover = coverImageIndex !== undefined ? images[coverImageIndex] : undefined;
@@ -99,10 +100,11 @@ export async function parseSevenZipComic(
         coverImage = await extractCoverDataUrl(
           extractEntry(candidate, ZIP_LIMITS.coverBytes),
           getImageMimeType(candidate.path),
+          quiet,
         );
         if (coverImage) break;
       } catch (error) {
-        console.warn('Could not extract comic cover:', error);
+        if (!quiet) console.warn('Could not extract comic cover:', error);
       }
     }
     const imagePaths = images.map(({ path }) => path.replace(/\\/g, '/'));
@@ -127,9 +129,10 @@ export async function openComicArchiveSession(
   arrayBuffer: ArrayBuffer,
   fileExtension: string = '7z',
   budgetOptions?: SevenZipBudgetOptions,
+  quiet = false,
 ): Promise<ComicArchiveSession> {
   const listing: string[] = [];
-  const sevenZip = await createSevenZipInstance((line) => listing.push(line));
+  const sevenZip = await createSevenZipInstance((line) => listing.push(line), quiet);
   const FS = sevenZip.FS;
 
   const sessionId = `session_${Date.now()}_${++sessionCounter}`;

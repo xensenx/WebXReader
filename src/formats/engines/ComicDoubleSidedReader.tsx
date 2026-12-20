@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * Double-sided Comic Reader (CBZ, CBR, CB7) powered by PageFlip.
  *
@@ -62,6 +63,7 @@ export const ComicDoubleSidedReader = forwardRef<CbzReaderHandle, ComicDoubleSid
     },
     ref
   ) {
+    const privateReader = useReaderPrivacy();
     const containerRef = useRef<HTMLDivElement>(null);
     const bookStageRef = useRef<HTMLDivElement>(null);
     const bookContainerRef = useRef<HTMLDivElement>(null);
@@ -156,10 +158,10 @@ export const ComicDoubleSidedReader = forwardRef<CbzReaderHandle, ComicDoubleSid
             loadedPagesRef.current.delete(pageNum);
             imageRequestsRef.current.delete(pageNum);
           }
-          console.error(`Failed to load comic page ${pageNum} image:`, err);
+          if (!privateReader) console.error(`Failed to load comic page ${pageNum} image:`, err);
         }
       },
-      [loadUrl, totalPages]
+      [loadUrl, privateReader, totalPages]
     );
 
     /**

@@ -45,6 +45,7 @@ interface DjvuReaderProps {
   initialProgressFraction?: number;
   initialProgressMode?: string;
   readingMode?: 'scroll' | 'paginated';
+  onPageCount?: (count: number) => void;
   onProgressUpdate: (chapterId: string, progressFraction: number, pageIndex: number) => void;
   onToggleControls?: () => void;
   readerZoom?: number;
@@ -173,6 +174,7 @@ export const DjvuReader = forwardRef<DjvuReaderHandle, DjvuReaderProps>(function
     initialProgressFraction = 0,
     initialProgressMode,
     readingMode = 'scroll',
+    onPageCount,
     onProgressUpdate,
     onToggleControls,
     readerZoom = 1,
@@ -182,6 +184,7 @@ export const DjvuReader = forwardRef<DjvuReaderHandle, DjvuReaderProps>(function
 ) {
   const [session, setSession] = useState<DjvuRenderSession | null>(null);
   const [totalPages, setTotalPages] = useState<number>(0);
+  useEffect(() => { if (totalPages > 0) onPageCount?.(totalPages); }, [totalPages, onPageCount]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(initialPage);

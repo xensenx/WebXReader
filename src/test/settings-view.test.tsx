@@ -32,16 +32,17 @@ describe('SettingsView master-detail browser-style navigation', () => {
     vi.clearAllMocks();
   });
 
-  it('renders all 5 dedicated navigation options on the left sidebar', () => {
+  it('renders all six dedicated navigation options on the left sidebar', () => {
     renderSettingsView();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs).toHaveLength(5);
+    expect(tabs).toHaveLength(6);
 
     expect(screen.getByRole('tab', { name: 'Appearance' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Reading options' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Keyboard shortcuts' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Local storage and privacy' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Private Mode' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Backup and restoration' })).toBeInTheDocument();
   });
 

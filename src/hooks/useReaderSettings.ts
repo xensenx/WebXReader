@@ -16,12 +16,7 @@ import type {
 } from '../types/book';
 import { DEFAULT_SETTINGS } from '../types/book';
 import { normalizeReaderTypography } from '../core/security/reader-typography';
-import {
-  getSettings,
-  saveSettings,
-  getBookSettings,
-  saveBookSettings,
-} from '../core/storage/database';
+import { ordinaryReaderData, type ReaderData } from '../features/reader/reader-data';
 
 /** The effective reader settings after merging global + per-book overrides */
 export interface EffectiveReaderSettings {
@@ -146,7 +141,7 @@ function mergeSettings(
   }, true);
 }
 
-export function useReaderSettings(bookId: string, format?: BookFormat): UseReaderSettingsResult {
+export function useReaderSettings(bookId: string, format?: BookFormat, source: ReaderData = ordinaryReaderData): UseReaderSettingsResult {
   const [globalSettings, setGlobalSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [bookOverrides, setBookOverrides] = useState<BookSettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -160,8 +155,8 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
     async function load() {
       try {
         const [global, bookSetting] = await Promise.all([
-          getSettings(),
-          getBookSettings(bookId),
+          source.getSettings(),
+          source.getBookSettings(bookId),
         ]);
 
         if (!cancelled) {
@@ -169,7 +164,7 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
           setBookOverrides(bookSetting ?? null);
         }
       } catch (err) {
-        console.error('Failed to load reader settings:', err);
+        if (source.kind === 'library') console.error('Failed to load reader settings:', err);
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -182,16 +177,15 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
     return () => {
       cancelled = true;
     };
-  }, [bookId]);
+  }, [bookId, source]);
 
   const settings = useMemo(
-    () => mergeSettings(globalSettings, bookOverrides, format),
-    [globalSettings, bookOverrides, format]
+    () => mergeSettings(globalSettings, source.kind === 'private' && bookOverrides?.isCustomOverride !== false && bookOverrides
+      ? { ...bookOverrides, isCustomOverride: true } : bookOverrides, format),
+    [globalSettings, bookOverrides, format, source]
   );
 
-  const isCustomBook = format
-    ? Boolean(bookOverrides?.isCustomOverride)
-    : true;
+  const isCustomBook = source.kind === 'private' || !format || Boolean(bookOverrides?.isCustomOverride);
 
   const updateReaderSettings = useCallback(
     async (partial: ReaderSettingsUpdate) => {
@@ -212,9 +206,9 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
         setGlobalSettings(updatedGlobal);
 
         try {
-          await saveSettings(updatedGlobal);
+          await source.saveSettings(updatedGlobal);
         } catch (err) {
-          console.error('Failed to save format settings:', err);
+          if (source.kind === 'library') console.error('Failed to save format settings:', err);
         }
       } else {
         // Book-specific override
@@ -226,20 +220,25 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
           updatedAt: Date.now(),
         };
 
-        setBookOverrides(newOverrides);
+        if (source.kind === 'private') {
+          setBookOverrides((current) => ({ ...current, ...partial, bookId,
+            updatedAt: newOverrides.updatedAt, isCustomOverride: true }));
+        } else setBookOverrides(newOverrides);
 
         try {
-          await saveBookSettings(newOverrides);
+          await source.saveBookSettings(source.kind === 'private'
+            ? { ...partial, bookId, updatedAt: newOverrides.updatedAt } : newOverrides);
         } catch (err) {
-          console.error('Failed to save book settings:', err);
+          if (source.kind === 'library') console.error('Failed to save book settings:', err);
         }
       }
     },
-    [bookId, bookOverrides, isCustomBook, format, globalSettings]
+    [bookId, bookOverrides, isCustomBook, format, globalSettings, source]
   );
 
   const setIsCustomBook = useCallback(
     async (custom: boolean) => {
+      if (source.kind === 'private') return;
       if (custom) {
         const snapshot: BookSettings = {
           bookId,
@@ -265,9 +264,9 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
         setBookOverrides(snapshot);
 
         try {
-          await saveBookSettings(snapshot);
+          await source.saveBookSettings(snapshot);
         } catch (err) {
-          console.error('Failed to enable custom book settings:', err);
+          if (source.kind === 'library') console.error('Failed to enable custom book settings:', err);
         }
       } else {
         const reset: BookSettings = {
@@ -279,13 +278,13 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
         setBookOverrides(null);
 
         try {
-          await saveBookSettings(reset);
+          await source.saveBookSettings(reset);
         } catch (err) {
-          console.error('Failed to disable custom book settings:', err);
+          if (source.kind === 'library') console.error('Failed to disable custom book settings:', err);
         }
       }
     },
-    [bookId, settings]
+    [bookId, settings, source]
   );
 
   const resetBookSettings = useCallback(async () => {
@@ -299,9 +298,9 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
       };
       setGlobalSettings(updatedGlobal);
       try {
-        await saveSettings(updatedGlobal);
+        await source.saveSettings(updatedGlobal);
       } catch (err) {
-        console.error('Failed to reset format settings:', err);
+        if (source.kind === 'library') console.error('Failed to reset format settings:', err);
       }
       return;
     }
@@ -315,11 +314,11 @@ export function useReaderSettings(bookId: string, format?: BookFormat): UseReade
     setBookOverrides(null);
 
     try {
-      await saveBookSettings(empty);
+      await source.saveBookSettings(empty, true);
     } catch (err) {
-      console.error('Failed to reset book settings:', err);
+      if (source.kind === 'library') console.error('Failed to reset book settings:', err);
     }
-  }, [bookId, format, isCustomBook, globalSettings]);
+  }, [bookId, format, isCustomBook, globalSettings, source]);
 
   return {
     settings,

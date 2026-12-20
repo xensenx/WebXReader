@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 import { handleReaderLink } from '../../core/security/reader-links';
 import { epubLinkPage, measureEpubFragments } from './epub-navigation';
 import { embeddedImageUrl } from '../../core/security/url-policy';
@@ -128,6 +129,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
     },
     ref
   ) {
+    const privateReader = useReaderPrivacy();
     const containerRef = useRef<HTMLDivElement>(null);
     const bookStageRef = useRef<HTMLDivElement>(null);
     const bookContainerRef = useRef<HTMLDivElement>(null);
@@ -845,7 +847,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
                 styleKey: body.getAttribute('data-epub-style') ?? undefined,
               });
             } catch (err) {
-              console.warn('Failed to parse spine section:', section.href, err);
+              if (!privateReader) console.warn('Failed to parse spine section:', section.href, err);
             } finally {
               try {
                 section.unload();
@@ -860,7 +862,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
           parsedSectionsRef.current = parsedList;
           layoutFlipBook(parsedList, dimensions, settingsRef.current, undefined, initialProgressFractionRef.current);
         } catch (err) {
-          console.error('Failed to parse EPUB publication:', err);
+          if (!privateReader) console.error('Failed to parse EPUB publication:', err);
         } finally {
           if (isMounted) setLoading(false);
         }
@@ -883,7 +885,7 @@ export const EpubDoubleSidedReader = forwardRef<EpubReaderHandle, EpubDoubleSide
         }
         void initialization.then(() => openedBook?.destroy()).catch(() => {});
       };
-    }, [fileData, layoutFlipBook]);
+    }, [fileData, layoutFlipBook, privateReader]);
 
     // Re-layout when typography settings change without re-reading the publication files
     useEffect(() => {

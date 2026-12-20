@@ -1,3 +1,4 @@
+import { useReaderPrivacy } from '../../features/reader/reader-privacy';
 /**
  * Double-sided PDF Reader powered by PageFlip and PDF.js.
  *
@@ -63,6 +64,7 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
     },
     ref
   ) {
+    const privateReader = useReaderPrivacy();
     const containerRef = useRef<HTMLDivElement>(null);
     const bookStageRef = useRef<HTMLDivElement>(null);
     const bookContainerRef = useRef<HTMLDivElement>(null);
@@ -192,10 +194,10 @@ export const PdfDoubleSidedReader = forwardRef<PdfReaderHandle, PdfDoubleSidedRe
           if (jobs.get(pageNum) !== job) return;
           jobs.delete(pageNum);
           if (err instanceof Error && err.name === 'RenderingCancelledException') return;
-          console.error(`Failed to render page ${pageNum} in double-sided mode:`, err);
+          if (!privateReader) console.error(`Failed to render page ${pageNum} in double-sided mode:`, err);
         }
       },
-      [pdfDoc, totalPages, spreadDimensions]
+      [pdfDoc, privateReader, totalPages, spreadDimensions]
     );
 
     /**

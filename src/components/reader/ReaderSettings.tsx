@@ -43,6 +43,7 @@ interface ReaderSettingsProps {
   format?: BookFormat;
   /** Whether reader settings are isolated for this specific book only */
   isCustomBook?: boolean;
+  bookOnly?: boolean;
   /** Callback to toggle between universal format settings and per-book isolation */
   onToggleCustomBook?: (custom: boolean) => void;
 }
@@ -78,6 +79,7 @@ export function ReaderSettings({
   fixedLayout = false,
   format,
   isCustomBook = false,
+  bookOnly = false,
   onToggleCustomBook,
 }: ReaderSettingsProps) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -129,7 +131,7 @@ export function ReaderSettings({
           </div>
 
           {/* Scope / Per-Book Isolation Toggle */}
-          <div className={styles.section}>
+          {!bookOnly && <div className={styles.section}>
             <div className={styles.toggleRow}>
               <div className={styles.toggleInfo}>
                 <label
@@ -157,7 +159,7 @@ export function ReaderSettings({
                 <span className={styles.toggleThumb} />
               </button>
             </div>
-          </div>
+          </div>}
           {/* Page Canvas / Sheet Background or Color Inversion for PDF and Comic formats */}
           {format === 'pdf' || format === 'cbz' || format === 'cbr' || format === 'cb7' ? (
             <div className={styles.section}>

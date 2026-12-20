@@ -110,6 +110,10 @@ describe('Common UI Components', () => {
       );
 
       const input = screen.getByRole('textbox', { name: 'Search…' });
+      expect(input).not.toHaveAttribute('autocomplete');
+      expect(input).not.toHaveAttribute('autocorrect');
+      expect(input).not.toHaveAttribute('autocapitalize');
+      expect(input).not.toHaveAttribute('spellcheck');
       fireEvent.focus(input);
       expect(screen.getByRole('listbox', { name: 'Recent searches' })).toBeInTheDocument();
 
@@ -140,6 +144,10 @@ describe('Common UI Components', () => {
         />
       );
       const privateInput = screen.getByRole('textbox', { name: 'Search…' });
+      expect(privateInput).toHaveAttribute('autocomplete', 'off');
+      expect(privateInput).toHaveAttribute('autocorrect', 'off');
+      expect(privateInput).toHaveAttribute('autocapitalize', 'off');
+      expect(privateInput).toHaveAttribute('spellcheck', 'false');
       fireEvent.focus(privateInput);
       expect(screen.queryByRole('listbox', { name: 'Recent searches' })).not.toBeInTheDocument();
       fireEvent.change(privateInput, { target: { value: 'Secret' } });

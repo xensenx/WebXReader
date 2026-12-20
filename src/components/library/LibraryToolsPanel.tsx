@@ -67,7 +67,7 @@ interface LibraryToolsPanelProps {
   onArchiveSelected: () => void;
   onMarkCompleted: () => void;
   onMarkUnread: () => void;
-  onAddSelectedToSeries: () => void;
+  onAddSelectedToSeries?: () => void;
   onCreateShelf?: () => void;
   onMoveToShelf: () => void;
   onRemoveFromShelf?: () => void;
@@ -257,7 +257,7 @@ export function LibraryToolsPanel({
               >
                 {allSelectedArchived ? 'Unarchive' : 'Archive'}
               </Button>
-              <Button
+              {onAddSelectedToSeries && <Button
                 className={styles.selectionActionBtn}
                 size="sm"
                 variant="secondary"
@@ -266,7 +266,7 @@ export function LibraryToolsPanel({
                 disabled={selectedCount === 0}
               >
                 Add to series
-              </Button>
+              </Button>}
               {onCreateShelf && <Button className={styles.selectionActionBtn} size="sm" variant="secondary"
                 icon={<FolderPlus size={14} />} onClick={onCreateShelf} disabled={!selectedCount}>Create shelf</Button>}
               <Button className={styles.selectionActionBtn} size="sm" variant="secondary"

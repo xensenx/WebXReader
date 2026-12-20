@@ -23,6 +23,12 @@
   grid-template-columns: var(--workspace-sidebar-width) minmax(0, 1fr) var(--workspace-tools-width);
 }
 
+.shell[data-private-reading] .body {
+  display: block;
+  min-height: 100dvh;
+  transition: none;
+}
+
 .sidebar,
 .toolsSidebar {
   position: sticky;
@@ -30,7 +36,7 @@
   align-self: start;
   height: var(--workspace-viewport-height);
   min-width: 0;
-  background: var(--shell-bg);
+  background: var(--shell-sidebar-bg, var(--shell-bg));
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: thin;

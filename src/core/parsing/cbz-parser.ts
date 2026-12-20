@@ -28,7 +28,7 @@ export type { ComicParseResult as CbzParseResult };
  * Parses ComicInfo.xml metadata if present in the zip.
  */
 async function parseComicInfo(
-  zip: JSZip
+  zip: JSZip, quiet: boolean,
 ): Promise<{
   metadata: Partial<BookMetadata>;
   readingDirection?: 'ltr' | 'rtl';
@@ -48,9 +48,9 @@ async function parseComicInfo(
 
   try {
     const xmlText = new TextDecoder().decode(await readZipEntryLimited(comicInfoEntry as JSZip.JSZipObject, 1024 * 1024));
-    return parseComicInfoXml(xmlText);
+    return parseComicInfoXml(xmlText, quiet);
   } catch (err) {
-    console.warn('Could not parse ComicInfo.xml:', err);
+    if (!quiet) console.warn('Could not parse ComicInfo.xml:', err);
     return { metadata: {}, bookmarks: [] };
   }
 }
@@ -61,7 +61,7 @@ async function parseComicInfo(
  * @param arrayBuffer - The binary CBZ content
  * @returns Metadata, Table of Contents, cover image, and page filenames
  */
-export async function parseCbz(arrayBuffer: ArrayBuffer): Promise<ComicParseResult> {
+export async function parseCbz(arrayBuffer: ArrayBuffer, quiet = false): Promise<ComicParseResult> {
   const zip = await openBudgetedZip(arrayBuffer, COMIC_ARCHIVE_TOTAL_BYTES);
 
   // 1. Gather all valid image file entries
@@ -83,7 +83,7 @@ export async function parseCbz(arrayBuffer: ArrayBuffer): Promise<ComicParseResu
   const totalPages = pageFileNames.length;
 
   // 3. Parse ComicInfo.xml metadata
-  const { metadata, readingDirection, coverImageIndex, bookmarks } = await parseComicInfo(zip);
+  const { metadata, readingDirection, coverImageIndex, bookmarks } = await parseComicInfo(zip, quiet);
 
   // 4. Build Table of Contents
   const tableOfContents = buildTableOfContents(pageFileNames, bookmarks);
@@ -107,13 +107,13 @@ export async function parseCbz(arrayBuffer: ArrayBuffer): Promise<ComicParseResu
     }
     try {
       const coverBlob = new Blob([await readZipEntryLimited(candidate, ZIP_LIMITS.coverBytes) as BlobPart]);
-      coverImage = await extractCoverDataUrl(coverBlob, getImageMimeType(candidate.name));
+      coverImage = await extractCoverDataUrl(coverBlob, getImageMimeType(candidate.name), quiet);
       if (coverImage) break;
     } catch (err) {
       if (err instanceof Error && err.name === 'ParserResourceError') {
         throw err;
       }
-      console.warn('Could not extract CBZ cover:', err);
+      if (!quiet) console.warn('Could not extract CBZ cover:', err);
     }
   }
 

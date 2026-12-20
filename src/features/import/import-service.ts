@@ -9,11 +9,9 @@ import type { Book, BookFormat, Chapter } from '../../types/book';
 import {
   generateId,
   computeHash,
-  getFileExtension,
   readFileAsArrayBuffer,
   reuseImportBuffer,
   releaseImportBuffer,
-  formatFileSize,
 } from '../../utils';
 import {
   findBookByHash,
@@ -21,15 +19,8 @@ import {
   getSettings,
   saveBookBundle,
 } from '../../core/storage/database';
-import {
-  detectFormatFromFilename,
-  detectFormatFromMimeType,
-  getFormat,
-  getAllSupportedExtensions,
-  type FormatParsedData,
-  type FormatDefinition,
-} from '../../formats';
-import { getFormatImportLimit } from '../../formats/import-limits';
+import type { FormatParsedData } from '../../formats';
+import { configuredFileLimitError, titleFromFilename, validateImportFile } from './import-file-validation';
 import { BROWSER_QUOTA_ERROR, MAX_JSON_BACKUP_BYTES, isStorageQuotaError, libraryLimitError } from '../../core/storage/storage-limits';
 
 /** Options for the import process */
@@ -59,19 +50,6 @@ export interface ImportError {
 
 /** Union type for import results */
 export type ImportResult = ImportSuccess | ImportError;
-
-/**
- * Derives a human-readable title from the filename by stripping the extension
- * and normalizing common separator characters.
- */
-function titleFromFilename(filename: string): string {
-  const ext = getFileExtension(filename);
-  let name = filename;
-  if (ext) {
-    name = filename.slice(0, -(ext.length + 1));
-  }
-  return name.replace(/[_\-.]+/g, ' ').trim() || 'Untitled';
-}
 
 /**
  * Creates a normalized Book record from parsed metadata.
@@ -129,45 +107,15 @@ export async function importFile(
   };
 
   try {
-    // 1. File size sanity check
-    if (file.size === 0) {
-      return {
-        success: false,
-        error: 'The selected file is empty (0 bytes).',
-      };
-    }
-    // Resolve the format and enforce its ceiling before buffering the full file.
-    let formatDef: FormatDefinition | null = detectFormatFromFilename(file.name) ?? detectFormatFromMimeType(file.type);
-    if (!formatDef && file.size >= 8) {
-      try {
-        const header = await readFileAsArrayBuffer(file.slice(0, 32));
-        const { validateAndDetectImageFormat } = await import('../../core/parsing/image-parser');
-        formatDef = getFormat(validateAndDetectImageFormat(new Uint8Array(header))) ?? null;
-      } catch {
-        // Not a recognized binary format
-      }
-    }
-
-    if (!formatDef) {
-      const ext = getFileExtension(file.name) || (file.type ? file.type.split('/')[1] : 'unknown');
-      return {
-        success: false,
-        error: `Unsupported file type: "${ext}". Supported formats: ${getAllSupportedExtensions().join(', ')}`,
-      };
-    }
-
-    const formatLimit = getFormatImportLimit(formatDef.id);
-    if (file.size > formatLimit) {
-      return { success: false, error: `${formatDef.label} files have a ${formatFileSize(formatLimit)} import limit.` };
+    let formatDef;
+    try {
+      formatDef = await validateImportFile(file);
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
     const settings = await getSettings();
-    const fileLimit = settings?.importFileLimitBytes;
-    if (fileLimit != null && file.size > fileLimit) {
-      return {
-        success: false,
-        error: `This file exceeds your ${formatFileSize(fileLimit)} per-file limit. Change it in Settings → Local storage and privacy.`,
-      };
-    }
+    const limitError = configuredFileLimitError(file.size, settings?.importFileLimitBytes);
+    if (limitError) return { success: false, error: limitError };
 
     let arrayBuffer: ArrayBuffer;
     try {

@@ -29,10 +29,10 @@ export const cbrFormat: FormatDefinition = {
     pageGap: true,
     customTypography: false,
   },
-  async parse(file: File): Promise<FormatParsedData> {
+  async parse(file: File, context): Promise<FormatParsedData> {
     const { parseCbr } = await import('../../core/parsing/cbr-parser');
     const arrayBuffer = await readFileAsArrayBuffer(file);
-    const { metadata, tableOfContents, coverImage, readingDirection } = await parseCbr(arrayBuffer);
+    const { metadata, tableOfContents, coverImage, readingDirection } = await parseCbr(arrayBuffer, context.privateImport);
 
     const identifiers = { ...(metadata.identifiers || {}) };
     if (readingDirection) {
